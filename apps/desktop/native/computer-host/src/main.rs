@@ -23,11 +23,6 @@ mod windows;
 
 #[cfg(windows)]
 fn main() {
-    // 第一个参数选择运行方式：文件拖放的接收方式不读取 stdin，也不提供桌面控制。
-    let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some(windows::file_drop::MODE) {
-        windows::file_drop::run(args)
-    }
     serve::run::<windows::Uia>()
 }
 

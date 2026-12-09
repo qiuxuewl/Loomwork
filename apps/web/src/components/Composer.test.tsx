@@ -756,9 +756,9 @@ describe('仅子 agent 运行中时主按钮仍是停止', () => {
 describe('系统拖入的文件', () => {
   /**
    * 原始失败形状：把文件拖到输入框，期望输入框中出现该文件的路径，实际只成为附件，正文没有变化；
-   * 外壳以管理员身份运行时系统不投递 Tauri 的拖放事件，没有任何反应。
+   * 外壳以管理员身份运行时从资源管理器拖入文件，没有任何反应。
    */
-  test('路径写入正文而不成为附件；管理员模式下外壳另发的事件走同一处理', async () => {
+  test('路径写入正文而不成为附件；管理员模式下外壳送回的路径走同一处理', async () => {
     const store = await import('../lib/store/index.ts')
     const g = globalThis as Record<string, unknown>
     const callbacks: ((raw: unknown) => void)[] = []
@@ -778,6 +778,8 @@ describe('系统拖入的文件', () => {
         return null
       },
     }
+    const realFetch = globalThis.fetch
+    store.installShellDrop(window)
     store.setState({ activeConversation: 'cv_drop_paths' })
     const { dispose, host, textarea } = await mountComposer(false)
     try {
@@ -798,7 +800,29 @@ describe('系统拖入的文件', () => {
 
       drop('qywork://file-drop', ['D:\\b.txt'])
       expect(textarea.value).toBe('"D:\\资料\\需求 文档.md" D:\\资料\\图 D:\\b.txt ')
+
+      // 外壳不截获时文件经 HTML5 事件到达输入框：只交给外壳换取路径，输入框为浏览器界面登记的处理不把它作为附件上传。
+      const posted: string[] = []
+      g.chrome = { webview: { postMessageWithAdditionalObjects: (m: string) => posted.push(m) } }
+      const requested: string[] = []
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        requested.push(String(input))
+        throw new Error('offline')
+      }) as unknown as typeof fetch
+      const html5 = new Event('drop', { bubbles: true, cancelable: true })
+      Object.defineProperty(html5, 'dataTransfer', {
+        value: { types: ['Files'], files: [new File(['x'], 'c.txt')] },
+      })
+      textarea.dispatchEvent(html5)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(html5.defaultPrevented).toBe(true)
+      expect(posted.map((m) => JSON.parse(m).type)).toEqual(['qywork-file-drop'])
+      expect(requested.filter((url) => url.includes('/api/attachments'))).toEqual([])
+      drop('qywork://file-drop', ['D:\\c.txt'])
+      expect(textarea.value).toBe('"D:\\资料\\需求 文档.md" D:\\资料\\图 D:\\b.txt D:\\c.txt ')
     } finally {
+      globalThis.fetch = realFetch
+      delete g.chrome
       dispose()
       delete g.__TAURI_INTERNALS__
       store.setState({ activeConversation: null })

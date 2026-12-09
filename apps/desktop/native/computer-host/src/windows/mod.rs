@@ -17,7 +17,6 @@
 //!    求路径时只用 TreeWalker 取父节点，下标仍取自缓存子节点。
 
 mod capture;
-pub mod file_drop;
 mod foreground;
 mod keys;
 mod popup;

@@ -316,7 +316,7 @@ export function Composer(props: { empty: boolean }) {
    * - 系统拖入的文件与文件夹：把绝对路径写入正文的光标处（输入框没有焦点时写在末尾），不作为附件。
    *   文件夹不能作为附件，而路径写在正文中时两者写法相同，并可以写在句子中间。
    * - 从文件树拖入的文件：作为附件，以路径引用，不传输字节，按工作区换算为绝对路径。
-   * 机制以及不使用 HTML5 `ondrop` 的原因，见 `registerDropSink` 的注释。
+   * 两种来源的投递方式见 `DropSink` 的注释。
    */
   onMount(() => {
     const unregister = registerDropSink({
@@ -339,7 +339,6 @@ export function Composer(props: { empty: boolean }) {
         })
       },
       file: (path) => takePaths([absPath(path)]),
-      fallback: true,
     })
     onCleanup(unregister)
   })

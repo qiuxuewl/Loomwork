@@ -230,6 +230,7 @@ export {
   type DropSink,
   dropFile,
   hoverDropSinks,
+  installShellDrop,
   isDesktopShell,
   registerDropSink,
   tauriInvoke,

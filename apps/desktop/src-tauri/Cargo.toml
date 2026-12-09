@@ -69,8 +69,6 @@ windows = { version = "0.61", features = [
   "Win32_System_Memory",
   # 浏览器 profile 的本机占用锁（CreateMutexW）与宿主凭据的随机数（BCryptGenRandom）。
   "Win32_Security",
-  # 管理员模式下的文件拖放：管道的安全描述符与用户 SID 的字符串形式，见 file_drop.rs。
-  "Win32_Security_Authorization",
   "Win32_Security_Cryptography",
   "Win32_System_Threading",
   # worker 加入设置了「关闭作业时终止进程」的作业对象：宿主被强制终止时 worker 随之结束。

@@ -55,12 +55,7 @@ windows = { version = "0.61", features = [
   "Win32_Graphics_Dxgi_Common",
   # WIC 负责缩放与 PNG 编码，不引入第三方图像库。
   "Win32_Graphics_Imaging",
-  # 文件拖放的接收方式：`IDropTarget` 的按键状态参数位于 SystemServices，拖入的文件清单经 Shell 的 DragQueryFileW 读取。
-  "Win32_System_SystemServices",
-  "Win32_UI_Shell",
 ] }
-# `#[implement]` 生成的代码按 crate 名 `windows_core` 引用，须声明为直接依赖。版本与 windows 0.61 所依赖的一致，已在依赖树中。
-windows-core = "0.61"
 
 # Linux 后端：控件树与语义动作经 AT-SPI，窗口清单与几何经 X11。
 [target.'cfg(target_os = "linux")'.dependencies]

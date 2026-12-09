@@ -123,25 +123,16 @@ pub struct DesktopHost {
 ///
 /// 失败时只写日志并停用该能力：电脑控制无法启动时不应阻止整个应用启动。
 pub fn start(app: &AppHandle, port: u16, key: String) {
-    match worker_program(app) {
-        Ok(path) => {
-            start_with_worker(path, port, key);
+    // 与 `qy` sidecar 使用同一套定位方式：`externalBin` 的产物位于可执行文件旁，
+    // 开发态与安装态由插件自行判定。不要改为自行拼接路径：自行拼接会形成第二处声明。
+    let command: std::process::Command = match app.shell().sidecar(WORKER_NAME) {
+        Ok(command) => command.into(),
+        Err(e) => {
+            log::error!("未找到随包的 {WORKER_NAME}，电脑控制未启用：{e}");
+            return;
         }
-        Err(e) => log::error!("未找到随包的 {WORKER_NAME}，电脑控制未启用：{e}"),
-    }
-}
-
-/// 随包 worker 的可执行文件。电脑控制与 Windows 上管理员模式的文件拖放（`file_drop.rs`）都启动它。
-///
-/// 与 `qy` sidecar 使用同一套定位方式：`externalBin` 的产物位于可执行文件旁，
-/// 开发态与安装态由插件自行判定。不要改为自行拼接路径：自行拼接会形成第二处声明。
-pub fn worker_program(app: &AppHandle) -> Result<PathBuf, String> {
-    let command: std::process::Command = app
-        .shell()
-        .sidecar(WORKER_NAME)
-        .map_err(|e| e.to_string())?
-        .into();
-    Ok(PathBuf::from(command.get_program()))
+    };
+    start_with_worker(PathBuf::from(command.get_program()), port, key);
 }
 
 /// 同上，但直接传入 worker 可执行文件的路径。`start` 与端到端夹具共用该实现。

@@ -259,6 +259,13 @@ fn build_main_window(app: &AppHandle, script: &str) -> tauri::Result<()> {
         Some(dir) => window.data_directory(dir),
         None => window,
     };
+    // 以管理员身份运行时 Tauri 的拖放处理无法接收资源管理器的拖放，改由 WebView2 交给页面，见 `file_drop.rs`。
+    #[cfg(windows)]
+    let window = if file_drop::elevated() {
+        window.disable_drag_drop_handler()
+    } else {
+        window
+    };
     let window = window.build()?;
 
     // `build()` 返回 Ok 不代表窗口存在：运行时把创建失败写入日志后仍返回 Ok。
@@ -284,14 +291,8 @@ fn build_main_window(app: &AppHandle, script: &str) -> tauri::Result<()> {
 
     #[cfg(windows)]
     extend_frame_for_shadow(&window);
-    // 以管理员身份运行时系统不把资源管理器的拖放交给本进程的窗口，改由接收进程转交，见 `file_drop.rs`。
     #[cfg(windows)]
-    if file_drop::elevated() {
-        match desktop::worker_program(app) {
-            Ok(receiver) => file_drop::attach(&window, &receiver),
-            Err(e) => log::warn!("未找到随包的 worker，管理员模式下的文件拖放未启用：{e}"),
-        }
-    }
+    file_drop::attach(&window);
 
     #[cfg(desktop)]
     if let Some(main) = app.get_window("main") {

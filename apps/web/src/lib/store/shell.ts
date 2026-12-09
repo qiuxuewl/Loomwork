@@ -81,15 +81,18 @@ export function tauriEmitTo(label: string, event: string, payload: unknown): Pro
 }
 
 /**
- * 拖放的接收方（输入区、画布区）：按落点交给命中测试为真的接收方。两个来源：
+ * 拖放的接收方（输入区、画布区）：按落点交给命中测试为真的接收方。三个来源：
  *
- * - 系统拖入的文件：Tauri 的 `drag_drop_handler_enabled` 默认为真，系统拖放被外壳截获，HTML5 的 `ondrop` 在桌面端不触发，
- *   外壳 emit 的载荷中是绝对路径。Windows 上外壳以管理员身份运行时系统不投递这组事件，外壳改发 `FILE_DROP_EVENT`
- *   （`apps/desktop/src-tauri/src/file_drop.rs`）：载荷相同，只有落下的一次，没有拖动经过时的位置。
+ * - 系统拖入的文件，由外壳截获：Tauri 的 `drag_drop_handler_enabled` 默认为真，外壳 emit 的载荷中是绝对路径。
+ *   截获时页面的 HTML5 拖放事件不触发，页面内部的 HTML5 拖放同样不触发 `drop`。
+ * - 系统拖入的文件，由 WebView2 交给页面：Windows 上外壳以管理员身份运行时关闭截获
+ *   （`apps/desktop/src-tauri/src/file_drop.rs`），拖放经页面的 HTML5 事件到达。页面无法读取文件的绝对路径，
+ *   落下时把文件交给外壳，外壳以 `FILE_DROP_EVENT` 送回路径。
  * - 从文件树拖出的工作区文件：由文件树以指针事件实现（`side-panel/tree-drag.ts`），经 `hoverDropSinks` 与 `dropFile` 投递。
- *   不要改用 HTML5 拖放：外壳截获拖放时，Windows 上页面内部的 HTML5 拖放同样不触发 `drop` 事件。
+ *   不要改用 HTML5 拖放：外壳截获拖放时它不触发 `drop`。
  *
- * 外壳的监听位于模块级且只注册一次：`tauriListen` 不提供退订。接收方挂载时登记、卸载时注销；监听持续接收事件，没有接收方时丢弃。
+ * 监听由 `installShellDrop` 在启动时注册一次：`tauriListen` 不提供退订。接收方挂载时登记、卸载时注销；
+ * 监听持续接收事件，没有接收方时丢弃。
  */
 export interface DropSink {
   /** 坐标统一为 CSS 像素，与 `getBoundingClientRect()`、画布定位使用同一坐标系。 */
@@ -99,12 +102,6 @@ export interface DropSink {
   paths(paths: string[], pos: { x: number; y: number }): void
   /** 从文件树拖入的文件，工作区相对路径。 */
   file(path: string, pos: { x: number; y: number }): void
-  /**
-   * 为真时接收 `FILE_DROP_EVENT` 中落点没有命中任何接收方的文件（输入区）。
-   * 这组事件只有落下的一次，拖动经过时界面无法标出接收方，用户无法得知文件将落在何处；落在接收方之外时不丢弃。
-   * Tauri 的拖放事件不使用它：拖动经过时接收方已高亮，落在高亮之外即不接收。
-   */
-  fallback?: boolean
 }
 
 const dropSinks = new Set<DropSink>()
@@ -125,10 +122,17 @@ export function dropFile(path: string, pos: { x: number; y: number }): boolean {
 
 export function registerDropSink(sink: DropSink): () => void {
   dropSinks.add(sink)
-  wireShellDrop()
   return () => {
     dropSinks.delete(sink)
   }
+}
+
+/** 把系统拖入的文件交给落点（CSS 像素）处的接收方；落点处没有接收方时不接收。 */
+function dropPaths(paths: string[] | undefined, pos: { x: number; y: number } | undefined): void {
+  hoverDropSinks(null)
+  if (!pos) return
+  const target = [...dropSinks].find((sink) => sink.hit(pos))
+  target?.paths(paths ?? [], pos)
 }
 
 /**
@@ -143,14 +147,50 @@ function dropClientPosition(position: { x: number; y: number } | undefined) {
   return { x: position.x / scale, y: position.y / scale }
 }
 
-/** 外壳以管理员身份运行时发出的文件落下事件，名称与外壳的 `file_drop.rs` 一致。 */
+/**
+ * 外壳送回页面所交文件的路径时发出的事件，名称与外壳 `file_drop.rs` 的 `DROP_EVENT` 一致。
+ * 落点是页面传入文件时给出的 CSS 像素，原样送回。
+ */
 const FILE_DROP_EVENT = 'qywork://file-drop'
+/** 页面向外壳传入拖入的文件时消息的 `type`，与外壳 `file_drop.rs` 的 `DROP_MESSAGE` 一致。 */
+const FILE_DROP_MESSAGE = 'qywork-file-drop'
+
+/** WebView2 向页面提供的宿主通道；其他内核中不存在。 */
+interface WebViewHost {
+  /**
+   * `message` 必须是字符串：外壳中先登记的 Tauri 处理遇到非字符串消息时返回错误，其后登记的拖放处理不再被调用。
+   * 字符串消息同时被 Tauri 按命令调用解析，解析失败时页面控制台记录一条错误。
+   */
+  postMessageWithAdditionalObjects(message: string, objects: ArrayLike<File>): void
+}
+
+function webViewHost(): WebViewHost | undefined {
+  return (globalThis as { chrome?: { webview?: WebViewHost } }).chrome?.webview
+}
+
+function carriesFiles(e: DragEvent): boolean {
+  return !!e.dataTransfer?.types.includes('Files')
+}
+
+/** 按属性判断，不使用 `instanceof HTMLElement`：外壳之外的运行环境（测试）中没有这组全局构造函数。 */
+function editable(target: EventTarget | null): boolean {
+  const el = target as Partial<HTMLElement> | null
+  return (
+    !!el && (el.isContentEditable === true || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')
+  )
+}
 
 /**
- * 只在桌面外壳中监听：系统拖放只由外壳发出。手机与浏览器中的界面同样登记接收方，在此处监听会得到
- * 三个无人处理的拒绝。
+ * 注册系统拖放的监听，启动时调用一次。只在桌面外壳中注册：系统拖放只经外壳到达；手机与浏览器中的界面在此处
+ * 监听外壳事件会得到三个无人处理的拒绝。
+ *
+ * HTML5 事件只在外壳不截获拖放时到达（见 `DropSink`），在窗口的捕获阶段处理：
+ * - 含文件的拖动由本处处理并停止传播。输入区、画布与反馈对话框为浏览器中的界面登记了 HTML5 的 `drop`，
+ *   把文件作为附件上传；桌面外壳中系统拖入的文件一律经接收方按路径处理，传播下去即同一次落下被处理两次。
+ * - 拖入的文字落在可编辑元素上时交给元素与浏览器的默认处理；其余落下取消默认处理：WebView2 对拖入的文件与链接的
+ *   默认处理是在当前页打开它，主窗口的界面随之被替换。因此必须在启动时注册，不要推迟到接收方登记时。
  */
-function wireShellDrop(): void {
+export function installShellDrop(win: Window): void {
   if (dropWired || !isDesktopShell()) return
   dropWired = true
   type DropPayload = { paths?: string[]; position?: { x: number; y: number } }
@@ -160,16 +200,58 @@ function wireShellDrop(): void {
   void tauriListen<DropPayload>('tauri://drag-leave', () => {
     hoverDropSinks(null)
   })
-  const dropped = (pl: DropPayload, lenient: boolean) => {
-    hoverDropSinks(null)
-    const pos = dropClientPosition(pl.position)
-    if (!pos) return
-    const sinks = [...dropSinks]
-    const target =
-      sinks.find((sink) => sink.hit(pos)) ??
-      (lenient ? sinks.find((sink) => sink.fallback) : undefined)
-    target?.paths(pl.paths ?? [], pos)
-  }
-  void tauriListen<DropPayload>('tauri://drag-drop', (pl) => dropped(pl, false))
-  void tauriListen<DropPayload>(FILE_DROP_EVENT, (pl) => dropped(pl, true))
+  void tauriListen<DropPayload>('tauri://drag-drop', (pl) =>
+    dropPaths(pl.paths, dropClientPosition(pl.position)),
+  )
+  void tauriListen<DropPayload>(FILE_DROP_EVENT, (pl) => dropPaths(pl.paths, pl.position))
+
+  // 经过子元素时 `dragleave` 与 `dragenter` 成对出现，计数归零即拖动离开了页面。
+  let entered = 0
+  win.addEventListener(
+    'dragenter',
+    () => {
+      entered += 1
+    },
+    true,
+  )
+  win.addEventListener(
+    'dragleave',
+    () => {
+      entered = Math.max(0, entered - 1)
+      if (entered === 0) hoverDropSinks(null)
+    },
+    true,
+  )
+  win.addEventListener(
+    'dragover',
+    (e) => {
+      const files = carriesFiles(e)
+      if (!files && editable(e.target)) return
+      e.preventDefault()
+      if (files) e.stopPropagation()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = files ? 'copy' : 'none'
+      hoverDropSinks(files ? { x: e.clientX, y: e.clientY } : null)
+    },
+    true,
+  )
+  win.addEventListener(
+    'drop',
+    (e) => {
+      entered = 0
+      const files = carriesFiles(e)
+      if (!files && editable(e.target)) return
+      e.preventDefault()
+      hoverDropSinks(null)
+      if (!files) return
+      e.stopPropagation()
+      const dropped = e.dataTransfer?.files
+      const host = webViewHost()
+      if (!dropped?.length || !host) return
+      host.postMessageWithAdditionalObjects(
+        JSON.stringify({ type: FILE_DROP_MESSAGE, x: e.clientX, y: e.clientY }),
+        dropped,
+      )
+    },
+    true,
+  )
 }

@@ -1,6 +1,7 @@
 /**
  * 覆盖 `store/shell.ts`：只有外壳界面窗口按桌面端运行；外壳拖放与从文件树拖出的文件按落点交给命中的接收方，悬停状态广播给全部接收方，注销后不再接收；
- * 落点在 Windows 上按物理像素换算，在 macOS 与 Linux 上即 CSS 像素。
+ * 落点在 Windows 上按物理像素换算，在 macOS 与 Linux 上即 CSS 像素；外壳不截获拖放时，页面把 HTML5 拖放中的文件交给外壳，
+ * 外壳送回的路径按页面给出的落点分发，其余落下取消默认处理。
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
@@ -71,9 +72,12 @@ describe('只有外壳界面窗口按桌面端运行', () => {
     const onRejection = (reason: unknown) => rejections.push(reason)
     process.on('unhandledRejection', onRejection)
     try {
-      const { isDesktopShell, registerDropSink, tauriInvoke } = await import('./shell.ts')
+      const { installShellDrop, isDesktopShell, registerDropSink, tauriInvoke } = await import(
+        './shell.ts'
+      )
       expect(isDesktopShell()).toBe(false)
       await expect(tauriInvoke('remember_workspace')).rejects.toThrow('该功能仅在桌面端可用')
+      installShellDrop(new EventTarget() as unknown as Window)
       const dispose = registerDropSink({
         hit: () => false,
         over: () => {},
@@ -99,7 +103,42 @@ describe('只有外壳界面窗口按桌面端运行', () => {
   })
 })
 
+/** 页面窗口的桩：只承载事件监听。 */
+const page = new EventTarget()
+
+/**
+ * HTML5 拖放事件。`types` 中含 `Files` 即拖动的内容含文件，与浏览器相同。`stopped` 记录是否停止了传播：
+ * 派发结束后 DOM 清除停止传播的标记，`cancelBubble` 无法在派发之后读取。
+ */
+const dragEvent = (
+  type: string,
+  init: { types: string[]; files?: unknown[]; x?: number; y?: number; target?: object },
+) => {
+  const e = new Event(type, { cancelable: true })
+  let stopped = false
+  Object.defineProperties(e, {
+    dataTransfer: { value: { types: init.types, files: init.files ?? [], dropEffect: 'none' } },
+    clientX: { value: init.x ?? 0 },
+    clientY: { value: init.y ?? 0 },
+    stopPropagation: {
+      value: () => {
+        stopped = true
+        Event.prototype.stopPropagation.call(e)
+      },
+    },
+    stopped: { get: () => stopped },
+    ...(init.target ? { target: { value: init.target } } : {}),
+  })
+  page.dispatchEvent(e)
+  return e as DragEvent & { readonly stopped: boolean }
+}
+
 describe('外壳拖放分发', () => {
+  beforeAll(async () => {
+    const { installShellDrop } = await import('./shell.ts')
+    installShellDrop(page as unknown as Window)
+  })
+
   test('拖放交给落点所在区域的接收方；悬停状态广播给全部接收方；注销后不再接收', async () => {
     const { registerDropSink } = await import('./shell.ts')
     const got: string[] = []
@@ -131,33 +170,125 @@ describe('外壳拖放分发', () => {
     left()
   })
 
-  /** 来由：外壳以管理员身份运行时从资源管理器拖入文件，输入区没有任何反应，失败的环节未确认。落点不可靠时文件仍须进入输入区。 */
-  test('管理员模式的落下事件按落点分发；落点没有命中任何接收方时交给标记为兜底的接收方', async () => {
+  /**
+   * 原始失败形状：外壳以管理员身份运行时从资源管理器拖入文件，输入区没有任何反应。此时外壳不截获拖放，
+   * 文件经页面的 HTML5 事件到达，页面无法读取路径，须交给外壳换取。
+   */
+  test('外壳不截获时：拖动经过时标出接收方，落下的文件交给外壳；外壳送回的路径按页面给出的落点交给接收方', async () => {
     const { registerDropSink } = await import('./shell.ts')
+    const g = globalThis as Record<string, unknown>
+    const posted: { message: unknown; files: ArrayLike<unknown> }[] = []
+    g.chrome = {
+      webview: {
+        postMessageWithAdditionalObjects: (message: string, files: ArrayLike<unknown>) =>
+          posted.push({ message: JSON.parse(message), files }),
+      },
+    }
+    // 送回的落点已是 CSS 像素：Windows 上不再按缩放比例换算。
+    setPlatform('Win32')
+    setPixelRatio(2)
     const got: string[] = []
+    const over: string[] = []
     const composer = registerDropSink({
       hit: (p) => p.y >= 500,
-      over: () => {},
-      paths: (paths) => got.push(`composer:${paths.join(',')}`),
+      over: (on) => over.push(`composer:${on}`),
+      paths: (paths, pos) => got.push(`composer:${paths.join(',')}@${pos.y}`),
       file: () => {},
-      fallback: true,
     })
     const canvas = registerDropSink({
       hit: (p) => p.y < 100,
       over: () => {},
-      paths: (paths, pos) => got.push(`canvas:${paths.join(',')}@${pos.y}`),
+      paths: (paths) => got.push(`canvas:${paths.join(',')}`),
       file: () => {},
     })
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    try {
+      const file = { name: 'a.txt' }
+      dragEvent('dragenter', { types: ['Files'] })
+      const overEvent = dragEvent('dragover', { types: ['Files'], x: 10, y: 600 })
+      expect(overEvent.defaultPrevented).toBe(true)
+      expect(overEvent.dataTransfer?.dropEffect).toBe('copy')
+      expect(over).toEqual(['composer:true'])
+      const dropEvent = dragEvent('drop', { types: ['Files'], files: [file], x: 10, y: 600 })
+      expect(dropEvent.defaultPrevented).toBe(true)
+      // 停止传播：元素上为浏览器界面登记的 `drop`（把文件作为附件上传）不再处理同一次落下。
+      expect(dropEvent.stopped).toBe(true)
+      expect(over).toEqual(['composer:true', 'composer:false'])
+      expect(posted).toEqual([
+        { message: { type: 'qywork-file-drop', x: 10, y: 600 }, files: [file] },
+      ])
+      expect(got).toEqual([])
 
-    fire('qywork://file-drop', { paths: ['C:/a.txt'], position: { x: 10, y: 600 } })
-    fire('qywork://file-drop', { paths: ['C:/b.txt'], position: { x: 10, y: 50 } })
-    // 落在两个接收方之外：管理员模式的事件交给输入区，Tauri 的拖放事件不接收。
-    fire('qywork://file-drop', { paths: ['C:/c.txt'], position: { x: 10, y: 300 } })
-    fire('tauri://drag-drop', { paths: ['C:/d.txt'], position: { x: 10, y: 300 } })
-    expect(got).toEqual(['composer:C:/a.txt', 'canvas:C:/b.txt@50', 'composer:C:/c.txt'])
-    composer()
-    canvas()
+      fire('qywork://file-drop', { paths: ['C:/a.txt'], position: { x: 10, y: 600 } })
+      fire('qywork://file-drop', { paths: ['C:/b.txt'], position: { x: 10, y: 50 } })
+      // 落在两个接收方之外：不接收。
+      fire('qywork://file-drop', { paths: ['C:/c.txt'], position: { x: 10, y: 300 } })
+      expect(got).toEqual(['composer:C:/a.txt@600', 'canvas:C:/b.txt'])
+    } finally {
+      composer()
+      canvas()
+      delete g.chrome
+    }
+  })
+
+  /** WebView2 对拖入的文件与链接的默认处理是在当前页打开它，主窗口的界面随之被替换。 */
+  test('拖入的文字落在可编辑元素上交给浏览器处理；其余落下取消默认处理，不含文件时不交给外壳', async () => {
+    const g = globalThis as Record<string, unknown>
+    const posted: unknown[] = []
+    g.chrome = { webview: { postMessageWithAdditionalObjects: (m: unknown) => posted.push(m) } }
+    try {
+      const link = { types: ['text/uri-list'], target: { tagName: 'DIV' } }
+      const overLink = dragEvent('dragover', link)
+      expect(overLink.defaultPrevented).toBe(true)
+      expect(overLink.dataTransfer?.dropEffect).toBe('none')
+      const dropLink = dragEvent('drop', link)
+      expect(dropLink.defaultPrevented).toBe(true)
+      expect(dropLink.stopped).toBe(false)
+
+      for (const target of [
+        { tagName: 'TEXTAREA' },
+        { tagName: 'INPUT' },
+        { isContentEditable: true },
+      ]) {
+        const text = { types: ['text/plain'], target }
+        expect(dragEvent('dragover', text).defaultPrevented).toBe(false)
+        expect(dragEvent('drop', text).defaultPrevented).toBe(false)
+      }
+      // 文件落在输入框上同样由页面处理，不由浏览器插入。
+      const onTextarea = { types: ['Files'], files: [{}], target: { tagName: 'TEXTAREA' } }
+      expect(dragEvent('drop', onTextarea).defaultPrevented).toBe(true)
+      expect(posted).toHaveLength(1)
+      // 内容含文件但列表为空（目录项无法读取等）：不交给外壳。
+      expect(dragEvent('drop', { types: ['Files'] }).defaultPrevented).toBe(true)
+      expect(posted).toHaveLength(1)
+    } finally {
+      delete g.chrome
+    }
+  })
+
+  test('拖动经过子元素时保持悬停状态，离开页面时清除', async () => {
+    const { registerDropSink } = await import('./shell.ts')
+    let hovered = false
+    const unregister = registerDropSink({
+      hit: () => true,
+      over: (on) => {
+        hovered = on
+      },
+      paths: () => {},
+      file: () => {},
+    })
+    try {
+      dragEvent('dragenter', { types: ['Files'] })
+      dragEvent('dragover', { types: ['Files'], x: 5, y: 5 })
+      expect(hovered).toBe(true)
+      // 进入子元素：先 `dragenter` 子元素，再 `dragleave` 父元素。
+      dragEvent('dragenter', { types: ['Files'] })
+      dragEvent('dragleave', { types: ['Files'] })
+      expect(hovered).toBe(true)
+      dragEvent('dragleave', { types: ['Files'] })
+      expect(hovered).toBe(false)
+    } finally {
+      unregister()
+    }
   })
 
   test('从文件树拖出的文件交给落点所在区域的接收方，悬停状态与外壳拖放相同；落点处没有接收方时返回 false', async () => {
