@@ -58,7 +58,7 @@ export function workspacePythonReady(workspaceRoot: string): boolean {
 
 /**
  * 解释器 `python` 所在虚拟环境的根目录与 site-packages；`python` 不在虚拟环境中时为 null。
- * macOS 与 Linux 上 Qiuxue 把文档库装在自己的虚拟环境中（`globalPythonDir`），`python` 即该环境的解释器。
+ * macOS 与 Linux 上 Loomwork 把文档库装在自己的虚拟环境中（`globalPythonDir`），`python` 即该环境的解释器。
  */
 async function inheritedEnv(python: string): Promise<{ root: string; site: string } | null> {
   const root = dirname(dirname(python))
@@ -89,7 +89,7 @@ const INHERIT_PTH = 'qywork-inherit.pth'
  * 不要改为带 pip 创建：安装 pip 需 2.5–4.7 秒，每个新工作区的首轮都要等待；继承全局包时基础解释器的 pip 可以导入，
  * 以本环境的解释器运行即装入本环境。
  *
- * `python` 本身在虚拟环境中时（macOS 与 Linux 上 Qiuxue 的 Python 环境），`--system-site-packages` 继承的是该环境的
+ * `python` 本身在虚拟环境中时（macOS 与 Linux 上 Loomwork 的 Python 环境），`--system-site-packages` 继承的是该环境的
  * 基础解释器的包，不含该环境中的包：另写 `INHERIT_PTH` 把该环境的 site-packages 加入导入路径。缺少该文件时，
  * 自动审批模式下命令中的 python 无法导入文档库（Pillow、python-pptx），技能脚本以缺少 Python 模块失败。
  * 每次调用都补写缺少的文件：环境被重建（`venv --clear`）后同样恢复。返回失败原因；成功或无需处理时为 null。
@@ -185,7 +185,7 @@ function capped(items: string[], max: number): string {
 /**
  * Office 文档库一行。不可用时写明原因与安装方式，模型据此处理，不推测解释器或设置项。
  * 安装命令与设置页的「安装」是同一条（`officeInstallCommand`）；它写入用户目录（Windows 的 `--user` 目录
- * 或 Qiuxue 的虚拟环境），「自动审批」模式下这类写入被拒绝，由用户在设置页安装。
+ * 或 Loomwork 的虚拟环境），「自动审批」模式下这类写入被拒绝，由用户在设置页安装。
  *
  * 未找到 Python 时同样给出安装命令，解释器写为命令名：`findPython` 每次调用重新查找
  * （Windows 上含注册表中的 `Path`），本轮中安装的 Python 在后续命令中即为 `python`（`commandEnv`）。
@@ -212,7 +212,7 @@ export function officeLine(office: OfficeStatus, mode: PermissionMode): string {
       `随后执行以下命令安装文档库（在 ${dir} 中执行）：${command}`
     : arch
       ? '- Office 文档库：不可用，本轮没有 office 工具。' +
-        `Python 环境的处理器架构（${arch.have}）与 Qiuxue 不一致（${arch.need}），环境中的包无法加载。` +
+        `Python 环境的处理器架构（${arch.have}）与 Loomwork 不一致（${arch.need}），环境中的包无法加载。` +
         `执行以下命令重建环境（在 ${dir} 中执行）：${command}`
       : office.missing.length
         ? '- Office 文档库：不可用，本轮没有 office 工具。' +

@@ -89,13 +89,13 @@ describe('处理器架构不一致', () => {
 })
 
 describe('沙箱拒绝', () => {
-  test('全局数据目录中的启动被拒绝：写明原文，需由 Qiuxue 修复', () => {
+  test('全局数据目录中的启动被拒绝：写明原文，需由 Loomwork 修复', () => {
     process.env.QYWORK_HOME = '/Users/u/.qywork'
     const line =
       ': realpath: /Users/u/.qywork/workspaces/默认工作区/.tmp/python/bin/: Operation not permitted'
     expect(failureNote(1, `${line}\n`, ctx())).toBe(
       '。系统安全策略拒绝了 /Users/u/.qywork/workspaces/默认工作区/.tmp/python/bin/ 的启动或文件访问' +
-        `（原文：${line.trim()}）。该问题需由 Qiuxue 修复；将本条原文告知用户，并建议用户更新至最新版本。`,
+        `（原文：${line.trim()}）。该问题需由 Loomwork 修复；将本条原文告知用户，并建议用户更新至最新版本。`,
     )
     const exec =
       "sandbox-exec: execvp() of '/Users/u/.qywork/python/bin/python3' failed: Operation not permitted"
@@ -119,7 +119,7 @@ describe('沙箱拒绝', () => {
 
   /** 原始失败形状：`mkdir ~/Desktop/…` 被沙箱拒绝，模型三次请用户在系统设置中授权桌面访问。 */
   test.skipIf(WIN)(
-    '自动审批模式下写入可写根以外、Qiuxue 进程自身可写：写明写入边界与处理方式',
+    '自动审批模式下写入可写根以外、Loomwork 进程自身可写：写明写入边界与处理方式',
     async () => {
       const dir = await mkdtemp(join(tmpdir(), 'qywork-denied-'))
       const target = join(dir, 'Desktop', 'MBTI_12页')
@@ -138,7 +138,7 @@ describe('沙箱拒绝', () => {
   )
 
   test.skipIf(WIN || process.getuid?.() === 0)(
-    'Qiuxue 进程自身同样无法写入时，拒绝来自系统或文件权限，不附加',
+    'Loomwork 进程自身同样无法写入时，拒绝来自系统或文件权限，不附加',
     async () => {
       const dir = await mkdtemp(join(tmpdir(), 'qywork-denied-ro-'))
       await chmod(dir, 0o500)

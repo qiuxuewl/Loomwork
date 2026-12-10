@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Qiuxue 一键启动。
+  Loomwork 一键启动。
 
 .DESCRIPTION
   两种模式：
@@ -42,10 +42,10 @@ function Warn($msg) { Write-Host "  $msg" -ForegroundColor Yellow }
 
 # --- 端口清理 -----------------------------------------------------------------
 # 只清理开发进程（node / bun / vite / qy / qywork-dev），以及 WSL 中经 wslrelay 转发的
-# Qiuxue 开发进程。端口被其他进程占用时停止并报告给用户：由脚本推测并结束进程，比端口冲突本身危险得多。
+# Loomwork 开发进程。端口被其他进程占用时停止并报告给用户：由脚本推测并结束进程，比端口冲突本身危险得多。
 
-# 按 WSL 进程的命令行与工作目录包名，判定其是否为 Qiuxue 的开发进程。
-function Test-WslQiuxueProcess([string]$CmdLine, [string]$PkgName) {
+# 按 WSL 进程的命令行与工作目录包名，判定其是否为 Loomwork 的开发进程。
+function Test-WslLoomworkProcess([string]$CmdLine, [string]$PkgName) {
   if (-not $CmdLine) { return $false }
   if ($PkgName -in @('@qywork/web', 'qywork') -and $CmdLine -match '(^|[/\s])(vite(\.js)?|packages/cli/src/index\.ts|qy(\s|$))') {
     return $true
@@ -117,19 +117,19 @@ function Stop-WslProcess([string]$Distro, [int]$ProcessId) {
   & wsl.exe -d $Distro -u root -- sh -c "echo $encodedStop | base64 -d | sh -s -- $ProcessId" 2>$null | Out-Null
 }
 
-# 端口被 wslrelay 占用时只结束 WSL 内的 Qiuxue 开发进程，不直接结束 wslrelay。
+# 端口被 wslrelay 占用时只结束 WSL 内的 Loomwork 开发进程，不直接结束 wslrelay。
 function Clear-WslDevPort([int]$Port, [int]$RelayPid) {
   $owners = @(Get-WslPortOwners $Port)
   if (-not $owners.Count) {
     throw "端口 $Port 被 wslrelay (pid $RelayPid) 占用，未能查到对应的 WSL 进程，脚本不结束该进程。请自行确认后处理。"
   }
-  $foreign = @($owners | Where-Object { -not (Test-WslQiuxueProcess $_.CmdLine $_.Package) })
+  $foreign = @($owners | Where-Object { -not (Test-WslLoomworkProcess $_.CmdLine $_.Package) })
   if ($foreign.Count) {
     $desc = ($foreign | ForEach-Object { "WSL ($($_.Distro)) 中的 $($_.CmdLine) (pid $($_.Pid))" }) -join '；'
-    throw "端口 $Port 被 $desc 占用，判定不是 Qiuxue 的开发进程，脚本不结束该进程。请自行确认后处理。"
+    throw "端口 $Port 被 $desc 占用，判定不是 Loomwork 的开发进程，脚本不结束该进程。请自行确认后处理。"
   }
   foreach ($o in $owners) {
-    Warn "端口 $Port 被 WSL ($($o.Distro)) 中的 Qiuxue 开发进程 (pid $($o.Pid)) 占用，正在结束该进程"
+    Warn "端口 $Port 被 WSL ($($o.Distro)) 中的 Loomwork 开发进程 (pid $($o.Pid)) 占用，正在结束该进程"
     Stop-WslProcess $o.Distro $o.Pid
   }
   $deadline = (Get-Date).AddSeconds(5)
@@ -139,7 +139,7 @@ function Clear-WslDevPort([int]$Port, [int]$RelayPid) {
     }
     Start-Sleep -Milliseconds 200
   }
-  throw "已结束 WSL 中的 Qiuxue 开发进程，但端口 $Port 仍被 wslrelay (pid $RelayPid) 占用，请稍后重试。"
+  throw "已结束 WSL 中的 Loomwork 开发进程，但端口 $Port 仍被 wslrelay (pid $RelayPid) 占用，请稍后重试。"
 }
 
 function Clear-DevPort([int]$Port) {
@@ -157,7 +157,7 @@ function Clear-DevPort([int]$Port) {
       continue
     }
     if ($proc -and $proc.ProcessName -notin @('node', 'bun', 'vite', 'qy', 'qywork-dev')) {
-      throw "端口 $Port 被 $name (pid $($c.OwningProcess)) 占用，判定不是 Qiuxue 的开发进程，脚本不结束该进程。请自行确认后处理。"
+      throw "端口 $Port 被 $name (pid $($c.OwningProcess)) 占用，判定不是 Loomwork 的开发进程，脚本不结束该进程。请自行确认后处理。"
     }
     Warn "端口 $Port 被 $name (pid $($c.OwningProcess)) 占用，正在结束该进程"
     try { Stop-Process -Id $c.OwningProcess -Force -ErrorAction Stop } catch { }

@@ -61,7 +61,7 @@ import {
 import { type ApiHandler, json } from './types.ts'
 
 /**
- * 一次探测读取的外部状态：Python 按配置查找（`officePython`、Qiuxue 的虚拟环境或 PATH），
+ * 一次探测读取的外部状态：Python 按配置查找（`officePython`、Loomwork 的虚拟环境或 PATH），
  * 文档库缺项取自 Office 宿主最近一次探测的结果；`restartBrowser` 在内置浏览器安装完成后请求宿主换用它，
  * 没有浏览器宿主时为 `null`（不提供内置浏览器的安装）。
  */
@@ -107,7 +107,7 @@ interface DepSpec {
  * PATH 上的可执行文件。
  *
  * 探测方式必须与调用方式一致：git、rg、node 的调用方都按 `currentPath()` 解析（子进程的 `env` 或 `whichCurrent`），
- * 此处同样使用 `whichCurrent`。安装完成后无需重启 Qiuxue 即可检测到，调用方随即可以启动该程序。
+ * 此处同样使用 `whichCurrent`。安装完成后无需重启 Loomwork 即可检测到，调用方随即可以启动该程序。
  */
 function onPath(cmd: string): string | null {
   return whichCurrent(cmd)
@@ -226,7 +226,7 @@ const DEPS: DepSpec[] = [
       winget: ['Python.Python.3.12'],
       brew: ['python@3.12'],
       xcode: [],
-      // 文档库安装在 Qiuxue 的虚拟环境中（`officeInstallCommand`），Debian 系另需 venv 模块。
+      // 文档库安装在 Loomwork 的虚拟环境中（`officeInstallCommand`），Debian 系另需 venv 模块。
       apt: ['python3', 'python3-venv', 'python3-pip'],
       dnf: ['python3', 'python3-pip'],
       pacman: ['python', 'python-pip'],
@@ -437,7 +437,7 @@ export const handleHostApi: ApiHandler = async (url, req, d) => {
     return json({
       started: true,
       command: command.display,
-      // 文档库安装到解释器自身或 Qiuxue 的虚拟环境，不修改 PATH；重新检测即可生效。
+      // 文档库安装到解释器自身或 Loomwork 的虚拟环境，不修改 PATH；重新检测即可生效。
       note: '安装窗口已打开。安装完成后重新打开本页即显示结果。',
     })
   }

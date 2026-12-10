@@ -13,7 +13,7 @@ import type { ToolContext } from '@qywork/agent'
 import { NO_RENDERER, type RenderedSheet, type RenderFormat, RenderPort } from './render-port.ts'
 
 /** 清单中记录的渲染器，与 worker 中办公软件渲染时记录的字段相同。 */
-const RENDERER = { progid: 'qywork-ooxml', product: 'Qiuxue', version: null }
+const RENDERER = { progid: 'qywork-ooxml', product: 'Loomwork', version: null }
 
 /** 渲染结果的摘要：页数（xlsx 为各工作表的页数）、未显示的内容与主机缺少的字体。 */
 export interface RenderSummary {

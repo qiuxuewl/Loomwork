@@ -1,5 +1,5 @@
 name: Import macOS signing certificate
-description: 把 Qiuxue 的自签代码签名证书导入临时钥匙串并信任其用于代码签名，输出签名身份（证书的 SHA-1 指纹）。发布与更新检查两条工作流共用此 action。
+description: 把 Loomwork 的自签代码签名证书导入临时钥匙串并信任其用于代码签名，输出签名身份（证书的 SHA-1 指纹）。发布与更新检查两条工作流共用此 action。
 
 # 自签证书的用途是使授权在更新后保留：辅助功能与屏幕录制的授权记录授权时应用的指定要求。没有证书时指定要求是程序文件的 cdhash，
 # 每个版本都不同，更新后授权失效；以同一证书签名时指定要求为「标识符 + 证书」，各版本相同。它不能代替 Apple 的签名与公证，
@@ -47,7 +47,7 @@ runs:
         # 不设置时 codesign 读取私钥需要用户在弹窗中允许，无人值守时签名失败。
         security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
         security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-        security find-certificate -c "Qiuxue Code Signing" -p "$keychain" > "$dir/cert.pem"
+        security find-certificate -c "Loomwork Code Signing" -p "$keychain" > "$dir/cert.pem"
         # 自签证书不被信任时 find-identity -v 不列出它，codesign 拒绝以它签名；信任设置只针对代码签名。
         sudo security add-trusted-cert -d -r trustRoot -p codeSign -k "$keychain" "$dir/cert.pem"
         identity="$(openssl x509 -in "$dir/cert.pem" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')"

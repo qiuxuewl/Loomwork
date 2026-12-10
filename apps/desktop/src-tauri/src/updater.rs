@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 /// 本仓库 GitHub 最新正式版本附带的更新清单 `latest.json`。没有更新公钥的本地构建不检查更新，不访问该地址。
-const ENDPOINT: &str = "https://github.com/qiuxuewl/Qiuxue/releases/latest/download/latest.json";
+const ENDPOINT: &str = "https://github.com/qiuxuewl/Loomwork/releases/latest/download/latest.json";
 const CHECK_INTERVAL: u64 = 6 * 60 * 60 * 1000;
 
 #[derive(Clone, Serialize)]
@@ -96,7 +96,7 @@ const INSTALLS: bool = cfg!(any(windows, target_os = "macos", target_os = "linux
 /// 应用所在位置无法原地替换时的说明。
 #[cfg(target_os = "macos")]
 const NOT_IN_APPLICATIONS: &str =
-    "Qiuxue 未位于「应用程序」文件夹，无法自动安装更新。请将 Qiuxue 移至「应用程序」文件夹后重新打开。";
+    "Loomwork 未位于「应用程序」文件夹，无法自动安装更新。请将 Loomwork 移至「应用程序」文件夹后重新打开。";
 
 /// 应用包能否原地替换：从下载位置直接打开的应用由系统在隔离路径（AppTranslocation）中运行，
 /// 从磁盘映像中打开的应用位于映像的挂载卷，两处都是只读的，安装在替换应用时失败。
@@ -483,14 +483,14 @@ mod tests {
         assert!(!super::platform_absent(&Error::ReleaseNotFound));
     }
 
-    /// 原始失败形状：从下载位置直接打开的应用运行在 `/private/var/folders/…/AppTranslocation/…/Qiuxue.app`，
+    /// 原始失败形状：从下载位置直接打开的应用运行在 `/private/var/folders/…/AppTranslocation/…/Loomwork.app`，
     /// 安装无法替换它；从磁盘映像中打开时位于只读的挂载卷。
     #[cfg(target_os = "macos")]
     #[test]
     fn translocated_or_read_only_bundles_are_not_replaced_in_place() {
         use std::path::Path;
         assert!(!super::replaceable(Path::new(
-            "/private/var/folders/xy/abc/T/AppTranslocation/0A1B2C3D/d/Qiuxue.app"
+            "/private/var/folders/xy/abc/T/AppTranslocation/0A1B2C3D/d/Loomwork.app"
         )));
         // 系统卷以只读方式挂载。
         assert!(super::read_only_volume(Path::new("/System")));

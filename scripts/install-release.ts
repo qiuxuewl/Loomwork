@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * 把已公开的版本安装到本机：从本仓库的 GitHub 发布版下载 `VERSION` 对应的 Windows 安装包，按 SHA256SUMS 核对，
- * 备份数据库后静默安装到已安装 Qiuxue 的位置。发布版公开之后运行：
+ * 备份数据库后静默安装到已安装 Loomwork 的位置。发布版公开之后运行：
  *
  *   bun run install:release
  *
@@ -19,10 +19,10 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 const ROOT = join(import.meta.dir, '..')
-const DOWNLOAD = 'https://github.com/qiuxuewl/Qiuxue/releases/download'
+const DOWNLOAD = 'https://github.com/qiuxuewl/Loomwork/releases/download'
 const UNINSTALL_KEYS = [
-  'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Qiuxue',
-  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Qiuxue',
+  'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Loomwork',
+  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Loomwork',
 ]
 /** 安装前的数据库备份只保留最近一份：数据库有数百 MB，每次发版各留一份会持续占用磁盘。 */
 const BACKUP_PREFIX = 'qywork-before-install-'
@@ -109,14 +109,14 @@ async function main(): Promise<void> {
   if (process.platform !== 'win32') fail('只支持 Windows')
   const version = (await Bun.file(join(ROOT, 'VERSION')).text()).trim()
   const current = installed()
-  if (!current) fail('本机没有安装 Qiuxue，未找到安装位置')
+  if (!current) fail('本机没有安装 Loomwork，未找到安装位置')
   // NSIS 的 /D= 必须是最后一个参数且不加引号，进程启动时含空格的参数会被加上引号。
   if (/\s/.test(current.dir)) fail(`安装位置含空格，无法静默安装：${current.dir}`)
   const running = runningIn(current.dir)
   if (running.length)
-    fail(`安装版正在运行（进程 ${running.join('、')}），先退出 ${current.dir} 中的 Qiuxue`)
+    fail(`安装版正在运行（进程 ${running.join('、')}），先退出 ${current.dir} 中的 Loomwork`)
 
-  const file = `Qiuxue_${version}_x64-setup.exe`
+  const file = `Loomwork_${version}_x64-setup.exe`
   const sums = new TextDecoder().decode(
     await download(`${DOWNLOAD}/v${version}/SHA256SUMS-windows-x86_64.txt`),
   )

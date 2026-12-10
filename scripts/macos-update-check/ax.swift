@@ -1,4 +1,4 @@
-// 经辅助功能接口操作 Qiuxue 的窗口，供 macOS 应用内更新的检查使用（`.github/workflows/macos-update-check.yml`）。
+// 经辅助功能接口操作 Loomwork 的窗口，供 macOS 应用内更新的检查使用（`.github/workflows/macos-update-check.yml`）。
 //
 //   ax press <按钮名称> <最长等待秒数>
 //     查找名称等于参数的按钮并执行按下动作。名称按标题与描述比较：网页按钮的文字是标题，aria-label 是描述。

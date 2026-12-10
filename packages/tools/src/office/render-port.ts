@@ -45,4 +45,4 @@ export const RenderPort = definePort<RenderPort>('render')
 
 /** 没有渲染窗口时的答复：命令行运行，或服务不是由桌面端启动。 */
 export const NO_RENDERER =
-  '页面渲染需要 Qiuxue 桌面端提供的渲染窗口。当前以命令行方式运行，无法渲染页面；文件的读取、制作与结构检查不受影响。'
+  '页面渲染需要 Loomwork 桌面端提供的渲染窗口。当前以命令行方式运行，无法渲染页面；文件的读取、制作与结构检查不受影响。'

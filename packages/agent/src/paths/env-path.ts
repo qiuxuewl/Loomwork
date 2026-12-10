@@ -4,7 +4,7 @@
  * Bun 在启动时缓存环境：本进程运行期间安装的程序（winget 安装时把目录写入注册表中的 `Path`）不在 `process.env.PATH` 中；
  * 修改 `process.env.PATH` 也不改变 `Bun.which` 与 `Bun.spawn` 对命令名的解析，只有显式传入的 PATH
  * （`Bun.which` 的 `PATH` 参数、子进程的 `env`）生效。查找或启动外部程序时一律使用本文件的函数，不读取 `process.env.PATH`：
- * 读取它时，重启 Qiuxue 之前设置页、命令与各项工具都无法找到新安装的程序。
+ * 读取它时，重启 Loomwork 之前设置页、命令与各项工具都无法找到新安装的程序。
  */
 
 import { dlopen, FFIType } from 'bun:ffi'

@@ -172,7 +172,7 @@ jobs:
           tauriScript: bun run tauri
           args: --verbose --target universal-apple-darwin --bundles app,dmg --config ../../.tmp/updater-config.json
           tagName: v__VERSION__
-          releaseName: Qiuxue v__VERSION__
+          releaseName: Loomwork v__VERSION__
           releaseCommitish: ${{ github.sha }}
           releaseDraft: true
           prerelease: false
@@ -183,7 +183,7 @@ jobs:
       - name: Check architectures
         shell: bash
         run: |
-          app=".tmp/cargo-target/universal-apple-darwin/release/bundle/macos/Qiuxue.app"
+          app=".tmp/cargo-target/universal-apple-darwin/release/bundle/macos/Loomwork.app"
           [ -d "$app" ] || { echo "Missing $app" >&2; exit 1; }
           status=0
           count=0
@@ -203,7 +203,7 @@ jobs:
         if: steps.apple.outputs.suffix == '-unsigned'
         shell: bash
         run: |
-          app=".tmp/cargo-target/universal-apple-darwin/release/bundle/macos/Qiuxue.app"
+          app=".tmp/cargo-target/universal-apple-darwin/release/bundle/macos/Loomwork.app"
           status=0
           codesign --verify --strict --verbose=2 "$app" || status=1
           identifier="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
@@ -260,7 +260,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos-app
-          path: .tmp/cargo-target/universal-apple-darwin/release/bundle/macos/Qiuxue.app.tar.gz
+          path: .tmp/cargo-target/universal-apple-darwin/release/bundle/macos/Loomwork.app.tar.gz
           if-no-files-found: error
           retention-days: 3
 
@@ -296,8 +296,8 @@ jobs:
       - name: Run sidecar natively
         shell: bash
         run: |
-          tar -xzf .tmp/verify/Qiuxue.app.tar.gz -C .tmp/verify
-          app=.tmp/verify/Qiuxue.app
+          tar -xzf .tmp/verify/Loomwork.app.tar.gz -C .tmp/verify
+          app=.tmp/verify/Loomwork.app
           [ "$(uname -m)" = "${{ matrix.arch }}" ] || { echo "Runner is $(uname -m)." >&2; exit 1; }
           arch="$("$app/Contents/MacOS/qy" -e 'console.log(process.arch)')"
           echo "qy runs as $arch"
@@ -311,7 +311,7 @@ jobs:
       - name: Launch app
         shell: bash
         run: |
-          app="$PWD/.tmp/verify/Qiuxue.app"
+          app="$PWD/.tmp/verify/Loomwork.app"
           "$app/Contents/MacOS/qywork" > .tmp/verify/shell.log 2>&1 &
           shell=$!
           for _ in $(seq 60); do

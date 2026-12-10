@@ -311,7 +311,7 @@ export function defaultMaskPaths(home = homedir(), globalRoot = globalScopeRoot(
     join(home, '.kube'),
     join(home, '.config', 'gh'),
     join(home, '.config', 'gcloud'),
-    // Qiuxue 的全局数据目录：其中保存 provider 的明文 API Key。按实际位置列出，
+    // Loomwork 的全局数据目录：其中保存 provider 的明文 API Key。按实际位置列出，
     // `QYWORK_HOME` 指向别处时家目录中的 `.qywork` 仍可能保存着密钥，两处都屏蔽。
     join(home, '.qywork'),
     ...(globalRoot.startsWith('/') ? [globalRoot] : []),
@@ -319,7 +319,7 @@ export function defaultMaskPaths(home = homedir(), globalRoot = globalScopeRoot(
 }
 
 /**
- * 屏蔽目录中恢复为只读的目录：Qiuxue 的 Python 虚拟环境（`globalPythonDir`）。其中没有凭证；
+ * 屏蔽目录中恢复为只读的目录：Loomwork 的 Python 虚拟环境（`globalPythonDir`）。其中没有凭证；
  * 屏蔽时 Office 工具的解释器与基于它的命令都无法启动（`execvp` 返回 Operation not permitted）。
  */
 export function defaultReadablePaths(pythonDir = globalPythonDir()): string[] {

@@ -66,7 +66,7 @@ export function officeDir(): string | null {
 }
 
 /**
- * Python 解释器：配置中指定时使用指定值，其次是 Qiuxue 的虚拟环境（`globalPythonDir`），最后在 `currentPath()` 中查找。
+ * Python 解释器：配置中指定时使用指定值，其次是 Loomwork 的虚拟环境（`globalPythonDir`），最后在 `currentPath()` 中查找。
  * 每次调用重新查找，安装 Python 后无需重启即可找到。
  *
  * Windows 上排除 `WindowsApps` 目录：该目录中的 `python.exe` 是商店别名，未安装 Python 时
@@ -104,7 +104,7 @@ export const OfficeStatusPort = definePort<{ status(): OfficeStatus }>('office-s
  *   `pyvenv.cfg`）安装到环境本身，虚拟环境中 pip 拒绝 `--user`。脚本使用相对路径：解释器与脚本路径都含空格时
  *   命令行有四个引号，`cmd /k` 会去掉首尾两个，命令被拆开。同一样由于这一规则，必需与可选的包由脚本内部分步安装，
  *   不在命令行中以 `&` 连接两条命令。
- * - macOS 与 Linux：先建立 Qiuxue 的虚拟环境（`globalPythonDir`）再安装到其中，`findPython` 随后取用它；
+ * - macOS 与 Linux：先建立 Loomwork 的虚拟环境（`globalPythonDir`）再安装到其中，`findPython` 随后取用它；
  *   已在虚拟环境中的解释器直接安装。系统 Python 标记为外部管理时 `pip install --user` 被拒绝。
  * - `rebuild`（环境中的包按另一种处理器架构编译，`OfficeStatus.archMismatch`）：macOS 与 Linux 上以 `--clear`
  *   重建解释器所在的虚拟环境（解释器不在虚拟环境中时为 `globalPythonDir`）再安装。不要省略 `--clear`：
@@ -138,7 +138,7 @@ export function officeInstallCommand(
 
 /**
  * 重建文档库所在环境并安装文档库的完整命令，含进入安装脚本目录：命令失败的说明中使用（tools 的 `failureNote`）。
- * Windows 上文档库不在 Qiuxue 的虚拟环境中，没有重建命令，为 null。
+ * Windows 上文档库不在 Loomwork 的虚拟环境中，没有重建命令，为 null。
  */
 export function officeRebuildCommand(config: QyConfig): string | null {
   const python = findPython(config)
@@ -257,7 +257,7 @@ export function createOfficeHost(config: () => QyConfig): OfficeHost {
           : missing.length
             ? `缺少 Python 包：${missing.join('、')}`
             : arch
-              ? `Python 环境的处理器架构（${arch.have}）与 Qiuxue 不一致（${arch.need}）`
+              ? `Python 环境的处理器架构（${arch.have}）与 Loomwork 不一致（${arch.need}）`
               : '',
         version: p.python ?? null,
         pythonTooOld,

@@ -52,7 +52,7 @@ openpyxl 只写入公式，不计算结果。`write` 用办公软件以只读方
 ## 边界
 
 - 带宏的文件（.xlsm 等）一律拒绝打开。
-- 重算需要 Windows 上的 WPS 或 Microsoft Office；未安装时该阶段返回 unavailable。WPS 与 Excel 的公式支持不完全相同。页面由 Qiuxue 桌面端的渲染窗口以自研引擎绘制，每个工作表按已用区域分页；没有桌面端时渲染阶段返回 unavailable。
+- 重算需要 Windows 上的 WPS 或 Microsoft Office；未安装时该阶段返回 unavailable。WPS 与 Excel 的公式支持不完全相同。页面由 Loomwork 桌面端的渲染窗口以自研引擎绘制，每个工作表按已用区域分页；没有桌面端时渲染阶段返回 unavailable。
 - 技能中写明的其他产品的执行方式（artifact-tool、soffice、shell 导出脚本等）仅作为做法参考，执行一律使用 write_office。技能已生成供 write_office 执行的脚本时（例如它输出的 `office_job.py`），直接把该脚本交给 write_office，不要改写技能的代码。
 
 ## 最小示例

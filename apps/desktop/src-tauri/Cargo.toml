@@ -4,7 +4,7 @@ name = "qywork"
 # `VERSION` 同时写入，不要手工修改：只修改其中一处时，带 `--locked` 的门禁检查以退出码 101 失败。
 version = "0.4.7"
 description = "多模型接入、多 Agent 协作的轻量化开源 Agent Harness"
-authors = ["Qiuxue"]
+authors = ["Loomwork"]
 edition = "2021"
 rust-version = "1.80"
 
@@ -17,8 +17,8 @@ name = "qywork_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 # 开发外壳（`tauri dev` 执行的 `cargo run`）的进程名必须与安装版不同：安装程序按进程名
-# `qiuxue.exe` 查找并结束运行中的实例，不区分路径，同名时开发实例会被一并结束。
-# 发布产物由 tauri.conf.json 的 `mainBinaryName` 改名为 qiuxue.exe；`tauri dev` 不读取该字段。
+# `loomwork.exe` 查找并结束运行中的实例，不区分路径，同名时开发实例会被一并结束。
+# 发布产物由 tauri.conf.json 的 `mainBinaryName` 改名为 loomwork.exe；`tauri dev` 不读取该字段。
 [[bin]]
 name = "qywork-dev"
 path = "src/main.rs"

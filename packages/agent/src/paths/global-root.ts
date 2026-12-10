@@ -21,7 +21,7 @@ export function globalScopeRoot(): string {
 }
 
 /**
- * Qiuxue 自己的 Python 虚拟环境（全局数据目录的 `python/`）。macOS 与 Linux 上 Office 文档库安装在其中。
+ * Loomwork 自己的 Python 虚拟环境（全局数据目录的 `python/`）。macOS 与 Linux 上 Office 文档库安装在其中。
  * 内核沙箱屏蔽全局数据目录时把它恢复为只读（`defaultReadablePaths`），文件工具的读取判定与之相同。
  */
 export function globalPythonDir(): string {

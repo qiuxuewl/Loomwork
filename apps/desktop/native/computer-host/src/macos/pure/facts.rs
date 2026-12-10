@@ -364,13 +364,13 @@ pub fn error_name(value: i32) -> String {
 /// 辅助功能授权缺失时全部读取与动作的拒绝原因。原因码取 `ACCESSIBILITY_NOT_TRUSTED`：
 /// 服务循环按该原因码即时查询授权事实，原因码写错会使运行中撤销的授权无法报告。
 /// 系统按授权时应用的签名识别应用，签名改变后原授权不再有效，而系统设置中仍显示为允许。设置页的「打开系统设置」会先清除
-/// 这条失效记录并把 Qiuxue 重新加入列表（外壳的 `desktop_open_settings`），因此以它为首选步骤，手动删除作为其后的做法。
+/// 这条失效记录并把 Loomwork 重新加入列表（外壳的 `desktop_open_settings`），因此以它为首选步骤，手动删除作为其后的做法。
 pub fn not_trusted() -> String {
     format!(
-        "{ACCESSIBILITY_NOT_TRUSTED}: Qiuxue 没有辅助功能授权，无法读取控件树，也无法执行控件动作。\
-         在 Qiuxue 的「设置 › 权限」中点击「辅助功能」一行的「打开系统设置」（同时清除失效的旧授权并把 Qiuxue 加入列表），\
-         在列表中打开 Qiuxue 的开关；\
-         列表中 Qiuxue 仍显示为允许而状态未恢复时，选中 Qiuxue 点击「−」删除后再点击「打开系统设置」"
+        "{ACCESSIBILITY_NOT_TRUSTED}: Loomwork 没有辅助功能授权，无法读取控件树，也无法执行控件动作。\
+         在 Loomwork 的「设置 › 权限」中点击「辅助功能」一行的「打开系统设置」（同时清除失效的旧授权并把 Loomwork 加入列表），\
+         在列表中打开 Loomwork 的开关；\
+         列表中 Loomwork 仍显示为允许而状态未恢复时，选中 Loomwork 点击「−」删除后再点击「打开系统设置」"
     )
 }
 
@@ -378,10 +378,10 @@ pub fn not_trusted() -> String {
 /// 屏幕录制的授权在进程启动时读取，授权后须重新打开应用。
 pub fn no_screen_recording() -> String {
     format!(
-        "{SCREEN_RECORDING_NOT_GRANTED}: Qiuxue 没有屏幕录制授权，无法截图。\
-         在 Qiuxue 的「设置 › 权限」中点击「屏幕录制」一行的「打开系统设置」（同时清除失效的旧授权），\
-         在系统弹出的提示中点击「打开系统设置」，在列表中打开 Qiuxue 的开关，随后退出并重新打开 Qiuxue；\
-         列表中 Qiuxue 仍显示为允许而状态未恢复时，删除后再点击「打开系统设置」"
+        "{SCREEN_RECORDING_NOT_GRANTED}: Loomwork 没有屏幕录制授权，无法截图。\
+         在 Loomwork 的「设置 › 权限」中点击「屏幕录制」一行的「打开系统设置」（同时清除失效的旧授权），\
+         在系统弹出的提示中点击「打开系统设置」，在列表中打开 Loomwork 的开关，随后退出并重新打开 Loomwork；\
+         列表中 Loomwork 仍显示为允许而状态未恢复时，删除后再点击「打开系统设置」"
     )
 }
 

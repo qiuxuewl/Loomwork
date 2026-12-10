@@ -9,7 +9,7 @@ pub const LABEL: &str = "render";
 
 pub fn build(app: &AppHandle, script: &str) -> tauri::Result<()> {
     let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("render.html".into()))
-        .title("Qiuxue 渲染")
+        .title("Loomwork 渲染")
         .visible(false)
         .focused(false)
         .skip_taskbar(true)

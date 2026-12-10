@@ -413,7 +413,7 @@ describe('桌面发布清单', () => {
   })
 
   /**
-   * deb 的包名取产品名的 kebab 形式：`Qiuxue` 得到 `qy-work`，0.3.30 及之前版本的包名是 `qywork`。
+   * deb 的包名取产品名的 kebab 形式：`Loomwork` 得到 `qy-work`，0.3.30 及之前版本的包名是 `qywork`。
    * 两个包都包含 `/usr/bin/qywork`，不声明 Conflicts 与 Replaces 时 dpkg 拒绝覆盖该文件，升级安装失败。
    */
   test('deb 取代包名为 qywork 的已安装版本', () => {
@@ -424,7 +424,7 @@ describe('桌面发布清单', () => {
       bundle: { linux?: { deb?: { conflicts?: string[]; replaces?: string[] } } }
     }
 
-    expect(config.productName).toBe('Qiuxue')
+    expect(config.productName).toBe('Loomwork')
     expect(config.bundle.linux?.deb?.conflicts).toEqual(['qywork'])
     expect(config.bundle.linux?.deb?.replaces).toEqual(['qywork'])
   })

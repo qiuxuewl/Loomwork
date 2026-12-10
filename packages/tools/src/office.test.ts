@@ -365,13 +365,13 @@ describe('office 页面渲染', () => {
       pages: [{ key: '1', label: '第 1 页', width: 1, height: 1, range: null, png: PNG }],
       sheets: null,
       unsupported: null,
-      missingFonts: ['微软雅黑', 'Qiuxue 测试字体'],
+      missingFonts: ['微软雅黑', 'Loomwork 测试字体'],
     })
     const c = ctx(root, PORT, render)
     const first = await viewOfficeTool.fn({ path: 'r.pptx' }, c)
     expect(first.status).toBe('success')
     expect(first.message).toContain(
-      '页面图中以下字体本机没有，已以其他字体代替：微软雅黑、Qiuxue 测试字体。',
+      '页面图中以下字体本机没有，已以其他字体代替：微软雅黑、Loomwork 测试字体。',
     )
     expect(first.message).toContain(` ${userFontDir()} 后重新查看`)
     await viewOfficeTool.fn({ path: 'r.pptx' }, c)

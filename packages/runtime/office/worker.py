@@ -255,7 +255,7 @@ class OfficeContext:
     def save_pages(self, path, directory):
         """提交后把已声明输出 path 的页面图保存到 directory（工作区相对路径或绝对路径）。
 
-        页面在提交之后由 Qiuxue 的渲染窗口绘制，脚本执行时尚不存在：此处只登记，保存由调用方在渲染后完成，
+        页面在提交之后由 Loomwork 的渲染窗口绘制，脚本执行时尚不存在：此处只登记，保存由调用方在渲染后完成，
         目录中写入 page-01.png 起的各页，最后写入 pages.json。
         """
         self.pages.append({"path": self._declared(path)[0]["path"], "dir": str(directory)})
