@@ -739,17 +739,17 @@ describe('能力段', () => {
    * 原始失败形状：「自动审批」下模型可以用电脑控制点击 qywork 输入区的权限模式开关，把会话切换为完全访问。
    * 该行只写定义：自身窗口在两种模式下各自可做什么，不写禁令。
    */
-  test('桌面一行定义 QyWork 自身窗口在两种权限模式下的可操作范围', () => {
+  test('桌面一行定义 Qiuxue 自身窗口在两种权限模式下的可操作范围', () => {
     const prompt = buildSystemPrompt(new Set(['run_command', 'desktop_windows']))
     expect(prompt).toContain(
-      'QyWork 自身的窗口在「自动审批」模式下可观察、不可操作，在「完全访问」模式下可观察、可操作。',
+      'Qiuxue 自身的窗口在「自动审批」模式下可观察、不可操作，在「完全访问」模式下可观察、可操作。',
     )
     expect(prompt).not.toContain('观察与操作 qywork 窗口')
   })
 
   /**
    * 原始失败形状：用户附带画布页截图要求「写进画布的这个提示词里」，工具表含画布工具，
-   * 模型仍调用 desktop_windows 与 desktop_observe 操作 QyWork 窗口。能力段缺少画布一行时出现该行为。
+   * 模型仍调用 desktop_windows 与 desktop_observe 操作 Qiuxue 窗口。能力段缺少画布一行时出现该行为。
    */
   test('注册画布工具时写明画布的定义与对应工具，不限制电脑控制；未注册时不出现', () => {
     const prompt = buildSystemPrompt(

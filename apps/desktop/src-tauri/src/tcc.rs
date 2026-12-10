@@ -1,8 +1,8 @@
 //! macOS 隐私授权记录（TCC）的清除与登记。
 //!
 //! 安装包没有 Apple 签名时，系统记录辅助功能与屏幕录制的授权所用的签名要求每个版本都不同：更新后原授权失效，
-//! 而系统设置中 QyWork 仍显示为允许，用户必须先删除这一项才能重新授权。清除这条记录（`reset`）并重新登记
-//! （`request`）之后，QyWork 以关闭状态出现在系统设置的列表中，用户只需打开开关。
+//! 而系统设置中 Qiuxue 仍显示为允许，用户必须先删除这一项才能重新授权。清除这条记录（`reset`）并重新登记
+//! （`request`）之后，Qiuxue 以关闭状态出现在系统设置的列表中，用户只需打开开关。
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -11,13 +11,13 @@ use std::process::Command;
 /// 电脑控制用到的两项授权在 `tccutil` 中的服务名。
 pub const SERVICES: [&str; 2] = ["Accessibility", "ScreenCapture"];
 
-/// 清除 QyWork（应用标识 `identifier`）在 `service` 下的授权记录。
+/// 清除 Qiuxue（应用标识 `identifier`）在 `service` 下的授权记录。
 ///
 /// 只对系统按应用标识记录的授权有效，要求整个应用包已签名（发布无 Apple 证书时为临时签名）。
 /// 只有链接器生成的签名时系统按可执行文件的路径记录，`tccutil` 仍以状态 0 退出却不删除任何记录，
 /// 因此退出状态不能说明记录已被删除。
 ///
-/// 调用方必须确认该授权已经失效或尚未授予：屏幕录制授予之后要到重新打开 QyWork 才生效，
+/// 调用方必须确认该授权已经失效或尚未授予：屏幕录制授予之后要到重新打开 Qiuxue 才生效，
 /// 在此之前清除会删除刚授予的授权。失败只写日志，用户仍可在系统设置中手动删除。
 pub fn reset(identifier: &str, service: &str) {
     match Command::new("/usr/bin/tccutil")
@@ -92,7 +92,7 @@ pub fn request_screen_capture() -> bool {
     unsafe { CGRequestScreenCaptureAccess() }
 }
 
-/// 向系统登记 QyWork 需要 `service`（`SERVICES` 之一）授权，使 QyWork 以关闭状态出现在系统设置的列表中。
+/// 向系统登记 Qiuxue 需要 `service`（`SERVICES` 之一）授权，使 Qiuxue 以关闭状态出现在系统设置的列表中。
 ///
 /// 2026-12-03 在 macOS 26 arm64 与 macOS 15 x86_64 上实测（整包临时签名、经 LaunchServices 启动）：
 /// - 辅助功能：不带提示的查询即写入一条关闭的记录，屏幕上没有任何窗口；带提示时另弹「Accessibility Access」。
@@ -148,6 +148,6 @@ mod tests {
         assert!(!has_team(
             "Identifier=dev.qywork.desktop\nSignature=adhoc\nTeamIdentifier=not set"
         ));
-        assert!(!has_team("/Applications/QyWork.app: code object is not signed at all"));
+        assert!(!has_team("/Applications/Qiuxue.app: code object is not signed at all"));
     }
 }

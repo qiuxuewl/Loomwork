@@ -1,4 +1,4 @@
-//! 安装版的单实例：同一数据目录（`QYWORK_HOME`，未设置时为 `~/.qywork`）同一时间只运行一个 QyWork 进程。
+//! 安装版的单实例：同一数据目录（`QYWORK_HOME`，未设置时为 `~/.qywork`）同一时间只运行一个 Qiuxue 进程。
 //! 再次启动时把已在运行的进程的窗口调到前台（包括隐藏到托盘与最小化的窗口），本进程随即退出。
 //!
 //! 只在 Windows 的安装版中启用。开发构建不参与：开发时需要与安装版同时运行。macOS 由系统保证同一个应用
@@ -99,19 +99,19 @@ pub fn claim_or_hand_over() {
     let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     match request(&names.pipe, CONNECT_WITHIN) {
         Reply::Shown => {
-            log::info!("QyWork 已在运行，已切换到它的窗口，本进程退出");
+            log::info!("Qiuxue 已在运行，已切换到它的窗口，本进程退出");
             // 本进程尚未创建窗口与后台进程，没有需要收尾的内容。
             std::process::exit(0);
         }
-        Reply::Start => log::warn!("已在运行的 QyWork 无法显示窗口，本进程照常启动"),
+        Reply::Start => log::warn!("已在运行的 Qiuxue 无法显示窗口，本进程照常启动"),
         reply => {
-            log::info!("已在运行的 QyWork 未接管本次启动（{reply:?}），等待其退出");
+            log::info!("已在运行的 Qiuxue 未接管本次启动（{reply:?}），等待其退出");
             if wait_owned(handle, EXIT_WITHIN) {
-                log::info!("已在运行的 QyWork 已退出，本进程接替启动");
+                log::info!("已在运行的 Qiuxue 已退出，本进程接替启动");
                 let _ = PIPE.set(names.pipe);
                 return;
             }
-            log::warn!("等待已在运行的 QyWork 退出超时，本进程照常启动");
+            log::warn!("等待已在运行的 Qiuxue 退出超时，本进程照常启动");
         }
     }
     // 照常启动时不持有互斥体，也不保留句柄：句柄使互斥体在原持有者退出后继续存在。
@@ -212,7 +212,7 @@ fn request(pipe: &str, within: Duration) -> Reply {
                         _ => Reply::Start,
                     },
                     Err(e) => {
-                        log::warn!("与已在运行的 QyWork 的连接中断：{e}");
+                        log::warn!("与已在运行的 Qiuxue 的连接中断：{e}");
                         Reply::Unreachable
                     }
                 };
@@ -220,7 +220,7 @@ fn request(pipe: &str, within: Duration) -> Reply {
             // 尚未开始应答（管道不存在），或正在应答另一个请求（管道忙）。
             Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => {
-                log::warn!("无法连接已在运行的 QyWork：{e}");
+                log::warn!("无法连接已在运行的 Qiuxue：{e}");
                 return Reply::Unreachable;
             }
         }

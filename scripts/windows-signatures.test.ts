@@ -20,7 +20,7 @@ describe.skipIf(process.platform !== 'win32')('Windows 发布包签名', () => {
     const installer = join(dir, 'setup.exe')
     const report = join(dir, 'signatures.json')
     copyFileSync(signed, installer)
-    for (const name of ['qywork.exe', 'qy.exe', 'qy-computer-host.exe']) {
+    for (const name of ['qiuxue.exe', 'qy.exe', 'qy-computer-host.exe']) {
       copyFileSync(signed, join(payload, name))
     }
     function run(required: boolean) {

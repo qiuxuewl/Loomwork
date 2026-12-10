@@ -138,10 +138,10 @@ ${body}
 }
 
 test.skipIf(!windows)(
-  'wslrelay 占用端口且 WSL 内为 QyWork 开发进程时，结束该 WSL 进程并等待端口释放',
+  'wslrelay 占用端口且 WSL 内为 Qiuxue 开发进程时，结束该 WSL 进程并等待端口释放',
   async () => {
     const res = await runPsFunctions(
-      ['Warn', 'Test-WslQyWorkProcess', 'Clear-WslDevPort', 'Clear-DevPort'],
+      ['Warn', 'Test-WslQiuxueProcess', 'Clear-WslDevPort', 'Clear-DevPort'],
       `
 $script:listening = $true
 $script:stopped = @()
@@ -170,8 +170,8 @@ function Stop-WslProcess([string]$Distro, [int]$ProcessId) {
 }
 Clear-DevPort 5180
 Write-Output "STOPPED:$($script:stopped -join ',')"
-Write-Output "PATH_ONLY:$(Test-WslQyWorkProcess 'bun /root/qywork-batch1/apps/web/node_modules/vite/bin/vite.js' '')"
-Write-Output "CLI:$(Test-WslQyWorkProcess 'bun packages/cli/src/index.ts serve --port 7717' 'qywork')"
+Write-Output "PATH_ONLY:$(Test-WslQiuxueProcess 'bun /root/qywork-batch1/apps/web/node_modules/vite/bin/vite.js' '')"
+Write-Output "CLI:$(Test-WslQiuxueProcess 'bun packages/cli/src/index.ts serve --port 7717' 'qywork')"
 `,
     )
     expect(res.stderr).toBe('')
@@ -184,10 +184,10 @@ Write-Output "CLI:$(Test-WslQyWorkProcess 'bun packages/cli/src/index.ts serve -
 )
 
 test.skipIf(!windows)(
-  'wslrelay 占用端口且 WSL 内非 QyWork 开发进程或未查到进程时，拒绝结束并报告占用者',
+  'wslrelay 占用端口且 WSL 内非 Qiuxue 开发进程或未查到进程时，拒绝结束并报告占用者',
   async () => {
     const res = await runPsFunctions(
-      ['Warn', 'Test-WslQyWorkProcess', 'Clear-WslDevPort', 'Clear-DevPort'],
+      ['Warn', 'Test-WslQiuxueProcess', 'Clear-WslDevPort', 'Clear-DevPort'],
       `
 $script:stopped = @()
 $script:owners = @()
@@ -218,10 +218,10 @@ Write-Output "STOPPED_COUNT:$($script:stopped.Count)"
     expect(res.stderr).toBe('')
     expect(res.code).toBe(0)
     expect(res.stdout).toContain(
-      'CASE1:端口 5180 被 WSL (Ubuntu) 中的 node /srv/other-app/node_modules/vite/bin/vite.js (pid 901) 占用，判定不是 QyWork 的开发进程',
+      'CASE1:端口 5180 被 WSL (Ubuntu) 中的 node /srv/other-app/node_modules/vite/bin/vite.js (pid 901) 占用，判定不是 Qiuxue 的开发进程',
     )
     expect(res.stdout).toContain(
-      'CASE2:端口 5180 被 WSL (Ubuntu) 中的 python3 -m http.server 5180 (pid 902) 占用，判定不是 QyWork 的开发进程',
+      'CASE2:端口 5180 被 WSL (Ubuntu) 中的 python3 -m http.server 5180 (pid 902) 占用，判定不是 Qiuxue 的开发进程',
     )
     expect(res.stdout).toContain(
       'CASE3:端口 5180 被 wslrelay (pid 44956) 占用，未能查到对应的 WSL 进程',

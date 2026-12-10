@@ -37,7 +37,7 @@ const WEB = 'http://localhost:5180'
 const ATTEMPTS = 8
 const NOT_RESPONDING = '渲染窗口未响应'
 /** 任何主机上都没有的字体名。 */
-const ABSENT_FONT = 'QyWork 检查用缺失字体'
+const ABSENT_FONT = 'Qiuxue 检查用缺失字体'
 
 const shellArg = process.argv.indexOf('--shell')
 const SHELL =

@@ -214,13 +214,13 @@ describe('运行环境', () => {
       try {
         const line = officeLine(
           status({
-            reason: 'Python 环境的处理器架构（x86_64）与 QyWork 不一致（arm64）',
+            reason: 'Python 环境的处理器架构（x86_64）与 Qiuxue 不一致（arm64）',
             archMismatch: { package: 'lxml', have: 'x86_64', need: 'arm64' },
           }),
           'full',
         )
         expect(line).toStartWith(
-          '- Office 文档库：不可用，本轮没有 office 工具。Python 环境的处理器架构（x86_64）与 QyWork 不一致（arm64），' +
+          '- Office 文档库：不可用，本轮没有 office 工具。Python 环境的处理器架构（x86_64）与 Qiuxue 不一致（arm64），' +
             `环境中的包无法加载。执行以下命令重建环境（在 ${dir} 中执行）：`,
         )
         expect(line).toEndWith(
@@ -333,7 +333,7 @@ describe('运行环境', () => {
   )
 
   /**
-   * 原始失败形状：macOS 与 Linux 上 QyWork 的 Python 是一个虚拟环境，文档库装在其中；工作区环境以它的解释器创建，
+   * 原始失败形状：macOS 与 Linux 上 Qiuxue 的 Python 是一个虚拟环境，文档库装在其中；工作区环境以它的解释器创建，
    * `--system-site-packages` 只继承其基础解释器的包，自动审批模式下技能脚本报「缺少 Python 模块 PIL」。
    * 路径含中文，验证 `.pth` 中的转义。
    */

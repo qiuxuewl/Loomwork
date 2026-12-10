@@ -211,7 +211,7 @@ export function Sidebar(props: { onClose?: () => void }) {
       <header class="sidebar-head">
         {/* 品牌标识是静态的，不要添加下拉箭头：箭头表示存在菜单，
             提示一个不存在的交互比没有交互更糟。 */}
-        <span class="brand">QyWork</span>
+        <span class="brand">Qiuxue</span>
         <div class="head-actions">
           <Show when={embedded}>
             <button class="sidebar-back" type="button" onClick={() => postBack('requested')}>

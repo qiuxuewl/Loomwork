@@ -1,4 +1,4 @@
-//! QyWork 桌面外壳。
+//! Qiuxue 桌面外壳。
 //!
 //! **这一层不持有任何业务状态。** 会话、账本、权限、缓存全部位于 `qy serve`；
 //! Tauri 只负责原生窗口与 sidecar 的生命周期。
@@ -148,7 +148,7 @@ async fn save_session_export(
     let (tx, rx) = tauri::async_runtime::channel(1);
     app.dialog()
         .file()
-        .add_filter("QyWork 会话诊断", &["json"])
+        .add_filter("Qiuxue 会话诊断", &["json"])
         .set_file_name(file_name)
         .save_file(move |file| {
             let _ = tx.blocking_send(file);
@@ -231,7 +231,7 @@ fn window_is_maximized(window: tauri::Window) -> Result<bool, String> {
 /// 用于去除边框线，投影须另行恢复，见 `extend_frame_for_shadow`。
 fn build_main_window(app: &AppHandle, script: &str) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
-        .title("QyWork")
+        .title("Qiuxue")
         .decorations(false)
         .shadow(false)
         // 最窄宽度 = 左栏 232（`--sidebar-w`）+ 会话区 510（`--chat-min`）
@@ -324,7 +324,7 @@ pub(crate) fn shell_browser_args() -> String {
 /// 外壳窗口的 WebView2 用户数据目录。启动窗口、主窗口、宠物窗口与渲染窗口都经此取得，须使用同一个目录，
 /// 因此进程内只选择一次。
 ///
-/// 同时运行的 QyWork 进程不能共用目录。共用时，后启动的一方的外壳页面运行在先启动的一方的 WebView2
+/// 同时运行的 Qiuxue 进程不能共用目录。共用时，后启动的一方的外壳页面运行在先启动的一方的 WebView2
 /// 浏览器进程中：先启动的一方退出（重启开发外壳、关掉先打开的安装版），另一方的窗口随即失去页面而显示为
 /// 透明，最小化与还原时日志记录 `failed to autoresize webview`（0x8007139F），只能重启恢复；启动参数不同时
 /// 后启动的一方创建 WebView 即失败（0x80010108 与 0x8007139F）。因此开发构建与安装版使用不同的目录，
@@ -360,7 +360,7 @@ pub(crate) fn shell_webview_dir(app: &AppHandle) -> Option<PathBuf> {
 #[cfg(windows)]
 const SHELL_WEBVIEW_SLOTS: usize = 8;
 
-/// 依次尝试 `primary`、`primary-2`、`primary-3`……，取得第一个未被其他 QyWork 进程占用的目录及其占用锁。
+/// 依次尝试 `primary`、`primary-2`、`primary-3`……，取得第一个未被其他 Qiuxue 进程占用的目录及其占用锁。
 /// 调用方须在使用该目录期间一直持有返回的锁。全部被占用或无法加锁时退回 `primary` 且不持有锁：
 /// 与占用者共用浏览器进程，窗口照常创建。
 #[cfg(windows)]
@@ -379,7 +379,7 @@ fn claim_shell_webview_dir(
         match browser::profile::lock(&dir) {
             Ok(Some(lock)) => {
                 if slot > 1 {
-                    log::info!("外壳 WebView 目录已被另一个 QyWork 进程占用，本进程使用 {}", dir.display());
+                    log::info!("外壳 WebView 目录已被另一个 Qiuxue 进程占用，本进程使用 {}", dir.display());
                 }
                 return (dir, Some(lock));
             }
@@ -397,7 +397,7 @@ fn claim_shell_webview_dir(
 /// 先给出可取消的等待窗口。业务页面仍只在取得后台就绪回执后加载。
 fn build_startup_window(app: &AppHandle) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::new(app, "startup", WebviewUrl::App("startup.html".into()))
-        .title("QyWork 正在启动")
+        .title("Qiuxue 正在启动")
         .inner_size(420.0, 190.0)
         .resizable(false)
         .maximizable(false)
@@ -470,7 +470,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(app, &[&open, &quit])?;
     TrayIconBuilder::new()
         .icon(icon)
-        .tooltip("QyWork")
+        .tooltip("Qiuxue")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -510,7 +510,7 @@ fn request_quit(app: &AppHandle) {
         let confirmed = app.clone();
         app.dialog()
             .message(format!("有 {busy} 项任务正在运行，退出后将中止。"))
-            .title("退出 QyWork？")
+            .title("退出 Qiuxue？")
             .kind(MessageDialogKind::Warning)
             .buttons(MessageDialogButtons::OkCancelCustom(
                 "退出".into(),
@@ -542,7 +542,7 @@ fn show_main_window(app: &AppHandle, how: &str) {
     }
 }
 
-/// 再次启动 QyWork 时显示已在运行的窗口（`single_instance`）。主窗口尚未创建（仍在启动）时显示启动窗口。
+/// 再次启动 Qiuxue 时显示已在运行的窗口（`single_instance`）。主窗口尚未创建（仍在启动）时显示启动窗口。
 #[cfg(windows)]
 fn show_existing_window(app: &AppHandle) {
     if app.get_window("main").is_some() {
@@ -650,8 +650,8 @@ fn reveal_file(app: AppHandle, path: String) -> Result<(), String> {
 /// 页面地址由此处按名称查表，不接受前端提供的地址：允许 WebView 使本进程打开任意 URL，等于
 /// 允许它启动任意 URL scheme 的处理程序。只有 macOS 有对应的设置页，其他平台一律报错。
 ///
-/// 先清除 QyWork 在该项下的授权记录（`tcc::reset`），再重新登记（`tcc::request`）：界面只在该项缺失时
-/// 提供本命令，此时系统设置中的 QyWork 若显示为允许，即是旧版本留下的失效记录。登记后 QyWork 以关闭状态
+/// 先清除 Qiuxue 在该项下的授权记录（`tcc::reset`），再重新登记（`tcc::request`）：界面只在该项缺失时
+/// 提供本命令，此时系统设置中的 Qiuxue 若显示为允许，即是旧版本留下的失效记录。登记后 Qiuxue 以关闭状态
 /// 出现在列表中，用户只需打开开关。辅助功能的登记不弹窗，由本命令打开设置页；屏幕录制的登记必然
 /// 弹出系统的授权提示，其中的「打开系统设置」通往同一页面，本命令不再另外打开，以免两个窗口叠在一起。
 #[tauri::command]
@@ -772,7 +772,7 @@ pub fn run() {
         log::error!("panic thread={} {info}", thread.name().unwrap_or("<unnamed>"));
         default_hook(info);
     }));
-    log::info!("QyWork 启动 version={} pid={}", env!("CARGO_PKG_VERSION"), std::process::id());
+    log::info!("Qiuxue 启动 version={} pid={}", env!("CARGO_PKG_VERSION"), std::process::id());
     // 在启动任何线程之前读取，读取时从环境中移除凭据，见 `take_dev_launch`。
     let dev = tauri::is_dev().then(sidecar::take_dev_launch);
     // 安装版的单实例，见 `single_instance.rs`。必须在创建任何窗口与后台进程之前：交给已在运行的进程时本进程直接退出。

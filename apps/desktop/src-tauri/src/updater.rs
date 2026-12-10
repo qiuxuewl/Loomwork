@@ -10,9 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-/// 官网服务器同步的 GitHub 最新正式版本的更新清单，其中的下载地址指向同一服务器。
-/// 公开发布后最多 10 分钟才同步到该服务器，同步之前清单中仍是上一次同步的版本。
-const ENDPOINT: &str = "https://qywork.io/download/latest.json";
+/// 本仓库 GitHub 最新正式版本附带的更新清单 `latest.json`。没有更新公钥的本地构建不检查更新，不访问该地址。
+const ENDPOINT: &str = "https://github.com/qiuxuewl/Qiuxue/releases/latest/download/latest.json";
 const CHECK_INTERVAL: u64 = 6 * 60 * 60 * 1000;
 
 #[derive(Clone, Serialize)]
@@ -97,7 +96,7 @@ const INSTALLS: bool = cfg!(any(windows, target_os = "macos", target_os = "linux
 /// 应用所在位置无法原地替换时的说明。
 #[cfg(target_os = "macos")]
 const NOT_IN_APPLICATIONS: &str =
-    "QyWork 未位于「应用程序」文件夹，无法自动安装更新。请将 QyWork 移至「应用程序」文件夹后重新打开。";
+    "Qiuxue 未位于「应用程序」文件夹，无法自动安装更新。请将 Qiuxue 移至「应用程序」文件夹后重新打开。";
 
 /// 应用包能否原地替换：从下载位置直接打开的应用由系统在隔离路径（AppTranslocation）中运行，
 /// 从磁盘映像中打开的应用位于映像的挂载卷，两处都是只读的，安装在替换应用时失败。
@@ -256,7 +255,7 @@ fn begin(app: &AppHandle, owner: &UpdateOwner, action: &'static str) {
     });
 }
 
-/// 更新清单中没有本平台。发布时先完成的平台先同步到官网（`latest.json` 只含已完成的平台），本平台的安装包随后补入；
+/// 更新清单中没有本平台。发布时先完成的平台先上传（`latest.json` 只含已完成的平台），本平台的安装包随后补入；
 /// 期间按「已是最新」处理。不要改为报错：插件在比较版本之前就查找本平台，已是最新版的应用同样会进入错误状态。
 fn platform_absent(error: &tauri_plugin_updater::Error) -> bool {
     matches!(
@@ -484,14 +483,14 @@ mod tests {
         assert!(!super::platform_absent(&Error::ReleaseNotFound));
     }
 
-    /// 原始失败形状：从下载位置直接打开的应用运行在 `/private/var/folders/…/AppTranslocation/…/QyWork.app`，
+    /// 原始失败形状：从下载位置直接打开的应用运行在 `/private/var/folders/…/AppTranslocation/…/Qiuxue.app`，
     /// 安装无法替换它；从磁盘映像中打开时位于只读的挂载卷。
     #[cfg(target_os = "macos")]
     #[test]
     fn translocated_or_read_only_bundles_are_not_replaced_in_place() {
         use std::path::Path;
         assert!(!super::replaceable(Path::new(
-            "/private/var/folders/xy/abc/T/AppTranslocation/0A1B2C3D/d/QyWork.app"
+            "/private/var/folders/xy/abc/T/AppTranslocation/0A1B2C3D/d/Qiuxue.app"
         )));
         // 系统卷以只读方式挂载。
         assert!(super::read_only_volume(Path::new("/System")));

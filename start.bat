@@ -1,5 +1,5 @@
 @echo off
-rem QyWork one-click launcher. Double-click to run, or pass a mode:
+rem Qiuxue one-click launcher. Double-click to run, or pass a mode:
 rem   start.bat          desktop (Tauri native window)  -- default
 rem   start.bat web      browser / phone
 rem
@@ -14,5 +14,5 @@ setlocal
 set "MODE=%~1"
 if "%MODE%"=="" set "MODE=desktop"
 rem Hand console ownership to PowerShell; an active batch would prompt on Ctrl-C.
-start "QyWork" powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start.ps1" -Mode "%MODE%"
+start "Qiuxue" powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start.ps1" -Mode "%MODE%"
 exit /b %ERRORLEVEL%

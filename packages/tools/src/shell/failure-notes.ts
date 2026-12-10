@@ -3,8 +3,8 @@
  *
  * - 未找到 python、python3、pip、pip3、py：写明本机的解释器路径。
  * - 沙箱拒绝（Operation not permitted、Permission denied、Read-only file system）：被拒绝的路径位于全局数据目录中时，
- *   是 QyWork 的沙箱规则未覆盖的启动或读取；位于其他凭证目录中时，是对凭证目录的屏蔽；自动审批模式下写入可写根以外、
- *   且 QyWork 进程自身可以写入该位置时，是该模式的写入边界。其余拒绝来自系统或文件权限，不附加说明：
+ *   是 Qiuxue 的沙箱规则未覆盖的启动或读取；位于其他凭证目录中时，是对凭证目录的屏蔽；自动审批模式下写入可写根以外、
+ *   且 Qiuxue 进程自身可以写入该位置时，是该模式的写入边界。其余拒绝来自系统或文件权限，不附加说明：
  *   说明写错原因时，模型会请用户执行无效的操作。
  * - 处理器架构不一致：写明文件、当前架构与重建该文件所在虚拟环境的命令。
  * - 缺少 Python 模块：写明模块名与安装命令。
@@ -110,7 +110,7 @@ function sandboxDenied(stderr: string, ctx: FailureContext): string {
   const original = line.trim()
   const qywork = [join(homedir(), '.qywork'), globalScopeRoot()]
   if (qywork.some((m) => within(m, path))) {
-    return `。系统安全策略拒绝了 ${path} 的启动或文件访问（原文：${original}）。该问题需由 QyWork 修复；将本条原文告知用户，并建议用户更新至最新版本。`
+    return `。系统安全策略拒绝了 ${path} 的启动或文件访问（原文：${original}）。该问题需由 Qiuxue 修复；将本条原文告知用户，并建议用户更新至最新版本。`
   }
   const credentials = defaultMaskPaths().find((m) => within(m, path))
   if (credentials) {
@@ -143,7 +143,7 @@ function deniedPath(line: string): string | null {
   return before.startsWith('/') ? before : null
 }
 
-/** QyWork 进程自身能否写入 `path`（不存在时按最近的已存在上级目录判定）。 */
+/** Qiuxue 进程自身能否写入 `path`（不存在时按最近的已存在上级目录判定）。 */
 function hostCanWrite(path: string): boolean {
   for (let p = path; ; p = dirname(p)) {
     if (existsSync(p)) {

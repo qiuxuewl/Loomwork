@@ -93,7 +93,7 @@ writeFileSync(join(req.call_dir, 'response.json'), JSON.stringify({ probe: { pyt
   })
 
   /**
-   * 原始失败形状：QyWork 启动后安装的 Python 只出现在注册表的 `Path` 中，启动时缓存的 PATH 没有它，
+   * 原始失败形状：Qiuxue 启动后安装的 Python 只出现在注册表的 `Path` 中，启动时缓存的 PATH 没有它，
    * 重启之前 `findPython` 一直返回 null。以不含解释器的 PATH 代替启动时的 PATH；期望值由 PowerShell 读取注册表得出。
    */
   test.if(process.platform === 'win32')(

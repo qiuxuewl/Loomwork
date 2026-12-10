@@ -92,7 +92,7 @@ def add_toc(paragraph, levels="1-3"):
 ## 边界
 
 - 带宏的文件（.docm 等）一律拒绝打开。
-- 目录回填需要 Windows 上的 WPS 或 Microsoft Office；未安装时该阶段返回 unavailable。页面由 QyWork 桌面端的渲染窗口以自研引擎绘制，与界面预览一致；没有桌面端时渲染阶段返回 unavailable，不能视为已查看页面。
+- 目录回填需要 Windows 上的 WPS 或 Microsoft Office；未安装时该阶段返回 unavailable。页面由 Qiuxue 桌面端的渲染窗口以自研引擎绘制，与界面预览一致；没有桌面端时渲染阶段返回 unavailable，不能视为已查看页面。
 - 技能中写明的其他产品的执行方式（artifact-tool、soffice、shell 导出脚本等）仅作为做法参考，执行一律使用 write_office。技能已生成供 write_office 执行的脚本时（例如它输出的 `office_job.py`），直接把该脚本交给 write_office，不要改写技能的代码。
 
 ## 最小示例
