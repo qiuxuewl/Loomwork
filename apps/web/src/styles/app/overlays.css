@@ -473,3 +473,57 @@
   align-items: center;
   gap: 14px;
 }
+
+/* 已发送消息中的图片附件（`AttachmentViewer.tsx`）。尺寸固定（CLAUDE.md B9），图片在框内等比缩放。 */
+.attachment-viewer {
+  width: min(960px, calc(100vw - 32px));
+  height: min(720px, calc(100svh - 48px));
+  min-height: min(720px, calc(100svh - 48px));
+  max-height: min(720px, calc(100svh - 48px));
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-lg);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-lg);
+}
+
+.attachment-viewer[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.attachment-viewer::backdrop {
+  background: var(--scrim);
+}
+
+.attachment-viewer:focus-visible {
+  outline: none;
+}
+
+.attachment-viewer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+.attachment-viewer-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  color: var(--text-tertiary);
+}
+
+.attachment-viewer-body img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}

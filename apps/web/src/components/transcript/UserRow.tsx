@@ -1,3 +1,4 @@
+import { type Attachment, isInlineImage } from '@qywork/core'
 import { createSignal, createUniqueId, For, onCleanup, onMount, Show, useContext } from 'solid-js'
 import {
   fontScale,
@@ -8,12 +9,14 @@ import {
   type TranscriptItem,
 } from '../../lib/store/index.ts'
 import { AttachmentThumb } from '../AttachmentThumb.tsx'
+import AttachmentViewer from '../AttachmentViewer.tsx'
 import { IconBranch, IconChevron, IconPencil } from '../Icons.tsx'
 import { MainStream } from './stream-context.ts'
 
 /** 用户消息行。 */
 export function UserRow(props: { id: string; item: TranscriptItem }) {
   const inMain = useContext(MainStream)
+  const [viewing, setViewing] = createSignal<Attachment | null>(null)
   // `data-turn` 供会话索引按 id 找到该行。
   return (
     <div class="row user" data-turn={props.id}>
@@ -23,13 +26,34 @@ export function UserRow(props: { id: string; item: TranscriptItem }) {
           <div class="attach-row sent">
             <For each={props.item.attachments}>
               {(a) => (
-                <span class="attach-chip" data-tip={a.path}>
-                  <AttachmentThumb path={a.path} name={a.name} box={44} />
-                  <span class="truncate">{a.name}</span>
-                </span>
+                <Show
+                  when={isInlineImage(a.path)}
+                  fallback={
+                    <span class="attach-chip" data-tip={a.path}>
+                      <AttachmentThumb path={a.path} name={a.name} box={44} />
+                      <span class="truncate">{a.name}</span>
+                    </span>
+                  }
+                >
+                  <button
+                    class="attach-chip"
+                    type="button"
+                    data-tip={a.path}
+                    aria-label={`查看 ${a.name}`}
+                    onClick={() => setViewing(a)}
+                  >
+                    <AttachmentThumb path={a.path} name={a.name} box={44} />
+                    <span class="truncate">{a.name}</span>
+                  </button>
+                </Show>
               )}
             </For>
           </div>
+        </Show>
+        <Show when={viewing()}>
+          {(a) => (
+            <AttachmentViewer path={a().path} name={a().name} onClose={() => setViewing(null)} />
+          )}
         </Show>
         <Show when={props.item.text}>
           <UserBubble text={props.item.text} />
