@@ -10,9 +10,14 @@
  * `unspan()` 去除高亮生成的标记再断言，两个分支下都成立。
  */
 
-import { describe, expect, test } from 'bun:test'
+import { beforeAll, describe, expect, test } from 'bun:test'
 import hljs from 'highlight.js/lib/common'
-import { createStreamRenderer, highlightReady, renderMarkdown } from './markdown.ts'
+import {
+  createStreamRenderer,
+  highlightReady,
+  mathRenderReady,
+  renderMarkdown,
+} from './markdown.ts'
 
 /** 去除高亮生成的 `<span>`。转义测试针对实体本身，不针对正文被拆分成几段。 */
 const unspan = (html: string) => html.replace(/<\/?span[^>]*>/g, '')
@@ -224,17 +229,33 @@ describe('外部链接', () => {
  * 原始失败形状：`$a*b*c$` 渲染为斜体，`$$` 块中的 `\\` 变为 `\`，`\(E=mc^2\)` 变为 `(E=mc^2)`。
  */
 describe('数学公式', () => {
-  test('行内与块级公式按原文显示，不经过 Markdown 的行内语法', () => {
-    expect(renderMarkdown('行内 $a*b*c$ 与 $x_i^2$')).toBe('<p>行内 $a*b*c$ 与 $x_i^2$</p>\n')
-    expect(renderMarkdown('\\(E = mc^2\\) 与 \\[ \\frac{1}{2} \\]')).toBe(
-      '<p>\\(E = mc^2\\) 与 \\[ \\frac{1}{2} \\]</p>\n',
+  // 公式渲染库按需加载：先触发加载并等待就绪，之后的断言针对渲染结果。加载之前与语法错误时走同一条按原文显示的路径。
+  beforeAll(async () => {
+    renderMarkdown('$x$')
+    for (let i = 0; i < 200 && !mathRenderReady(); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+  })
+
+  test('行内与块级公式渲染为 MathML，不经过 Markdown 的行内语法', () => {
+    expect(mathRenderReady()).toBe(true)
+    const inline = renderMarkdown('行内 $a*b*c$ 与 $x_i^2$')
+    expect(inline).not.toContain('<em>')
+    expect(inline).toContain('<math><mrow><mi>a</mi><mo>∗</mo><mi>b</mi>')
+    expect(inline).toContain('<msubsup><mi>x</mi><mi>i</mi>')
+    expect(renderMarkdown('\\(E = mc^2\\) 与 \\[ \\frac{1}{2} \\]')).toContain(
+      '<mfrac><mn>1</mn><mn>2</mn></mfrac>',
     )
-    expect(renderMarkdown('$$\n\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}\n$$')).toBe(
-      '<p>$$<br>\\begin{aligned} a &amp;= b \\\\ c &amp;= d \\end{aligned}<br>$$</p>',
-    )
-    expect(renderMarkdown('前文\n\\[\nx^2\n\\]\n后文')).toBe(
-      '<p>前文</p>\n<p>\\[<br>x^2<br>\\]</p><p>后文</p>\n',
-    )
+    const aligned = renderMarkdown('$$\n\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}\n$$')
+    expect(aligned).toStartWith('<math display="block"')
+    expect(aligned).toContain('<mtd class="tml-right"')
+    const block = renderMarkdown('前文\n\\[\nx^2\n\\]\n后文')
+    expect(block).toStartWith('<p>前文</p>\n<math display="block"')
+    expect(block).toEndWith('</math><p>后文</p>\n')
+  })
+
+  test('公式有语法错误时按原文显示', () => {
+    expect(renderMarkdown('$\\frac{a$ 与 $$\\frac{b$$')).toBe('<p>$\\frac{a$ 与 $$\\frac{b$$</p>\n')
   })
 
   test('金额、变量名、代码与转义的 $ 不是公式', () => {
@@ -245,9 +266,14 @@ describe('数学公式', () => {
     expect(renderMarkdown('$$ 很贵\n一般')).toBe('<p>$$ 很贵\n一般</p>\n')
   })
 
-  test('公式中的标签按字面转义', () => {
-    expect(renderMarkdown('$a<b>c$')).toBe('<p>$a&lt;b&gt;c$</p>\n')
+  test('公式中的标签不输出为元素；正文中直接写出的 MathML 不保留地址类属性与 maction', () => {
+    expect(renderMarkdown('$a<b>c$')).not.toContain('<b>')
     expect(renderMarkdown('$$\n<img src=x onerror=alert(1)>\n$$')).not.toContain('<img')
+    const raw = renderMarkdown(
+      '<math><mi href="javascript:alert(1)" xlink:href="javascript:alert(1)">x</mi><maction actiontype="toggle"><mi>y</mi></maction></math>',
+    )
+    expect(raw).not.toContain('javascript')
+    expect(raw).not.toContain('<maction')
   })
 })
 

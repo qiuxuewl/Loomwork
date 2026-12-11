@@ -8,7 +8,7 @@
  * 2. 必须净化。结果原样写入 innerHTML，而模型输出不可信：模型读取的可能是其他
  *    仓库的 README，`<img onerror>` 这类注入是现实威胁。
  *
- * 3. highlight.js 按需加载。其公共语言包约 200 kB，同步 import 会使首屏包从
+ * 3. highlight.js 与公式渲染库（temml）按需加载。其公共语言包约 200 kB，同步 import 会使首屏包从
  *    44 kB 增至 273 kB，而大多数会话的前几屏没有代码块。此处先渲染未高亮的结果，
  *    库在后台加载完成后置位信号，由 Solid 的细粒度更新自动重新渲染受影响的片段，
  *    代码块先显示、随后着色，不出现白屏等待。
@@ -66,8 +66,111 @@ function ensureHljs(): void {
     })
 }
 
+type Temml = typeof import('temml').default
+
+let temml: Temml | null = null
+let mathLoading: Promise<void> | null = null
+
+/** 公式渲染库就绪信号。与高亮库相同：读取它的渲染在库加载完成后重新执行，已定稿的增量渲染整份重建。 */
+const [mathReady, setMathReady] = createSignal(false)
+
+function ensureTemml(): void {
+  if (temml || mathLoading) return
+  mathLoading = import('temml')
+    .then((m) => {
+      temml = m.default
+      setMathReady(true)
+    })
+    .catch(() => {
+      // 加载失败时公式按原文显示，与库加载完成之前相同。
+      mathLoading = null
+    })
+}
+
+/** 公式渲染库就绪信号，供测试等待加载完成。 */
+export const mathRenderReady = mathReady
+
+/** 两个按需加载的库的就绪状态合为一个值，供增量渲染判断是否需要整份重建。 */
+function librariesReady(): number {
+  return (hljsReady() ? 1 : 0) + (mathReady() ? 2 : 0)
+}
+
 /** 纯文本块不显示语言角标。 */
 const PLAIN_LANGS = new Set(['text', 'plaintext', 'txt', 'plain', ''])
+
+/**
+ * 公式渲染库输出的 MathML。只放行布局所需的元素与属性，不放行任何地址类属性（`href`、`xlink:href`、`src`）
+ * 与 `maction`、`annotation-xml`：正文中直接写出的 MathML 同样经过此表，地址类属性可以指向脚本协议。
+ */
+const MATHML_ATTRS = [
+  'class',
+  'style',
+  'display',
+  'displaystyle',
+  'scriptlevel',
+  'mathvariant',
+  'fence',
+  'form',
+  'stretchy',
+  'separator',
+  'symmetric',
+  'largeop',
+  'movablelimits',
+  'lspace',
+  'rspace',
+  'minsize',
+  'maxsize',
+  'accent',
+  'accentunder',
+  'width',
+  'height',
+  'depth',
+  'voffset',
+  'notation',
+  'columnalign',
+  'rowalign',
+  'columnspacing',
+  'rowspacing',
+  'columnlines',
+  'rowlines',
+  'frame',
+  'linethickness',
+  'rowspan',
+  'columnspan',
+]
+const MATHML_WHITELIST = Object.fromEntries(
+  [
+    'math',
+    'semantics',
+    'mrow',
+    'mi',
+    'mn',
+    'mo',
+    'ms',
+    'mtext',
+    'mspace',
+    'msub',
+    'msup',
+    'msubsup',
+    'mfrac',
+    'msqrt',
+    'mroot',
+    'mtable',
+    'mtr',
+    'mtd',
+    'mover',
+    'munder',
+    'munderover',
+    'mmultiscripts',
+    'mprescripts',
+    'none',
+    'mstyle',
+    'mpadded',
+    'mphantom',
+    'menclose',
+    'merror',
+  ].map((tag) => [tag, MATHML_ATTRS]),
+)
 
 const WHITELIST = {
   ...getDefaultWhiteList(),
@@ -84,6 +187,7 @@ const WHITELIST = {
   // 被其他块隔开的续号列表，marked 输出 `<ol start="2">`；移除该属性后，
   // 第二段会从 1 重新编号（xss 默认白名单中 ol 没有任何属性）。
   ol: ['start'],
+  ...MATHML_WHITELIST,
 }
 
 /** 渲染器自身写出的类名：代码块（`renderer.code`）与表格外层容器（`finish`）。 */
@@ -103,6 +207,9 @@ const OWN_CLASSES = new Set([
  */
 const HIGHLIGHT_CLASS = /^(?:hljs-[\w-]+|[A-Za-z][\w-]*?_+|language-[\w-]+)$/
 
+/** 公式渲染库输出的类名（对齐环境的列对齐、带编号的公式等），均以 `tml-` 开头，界面自身的样式不使用该前缀。 */
+const MATH_CLASS = /^tml-[\w-]+$/
+
 /**
  * 只保留渲染器与高亮库产生的类名，其余丢弃。
  *
@@ -112,7 +219,7 @@ const HIGHLIGHT_CLASS = /^(?:hljs-[\w-]+|[A-Za-z][\w-]*?_+|language-[\w-]+)$/
 function renderedClasses(value: string): string {
   return friendlyAttrValue(value)
     .split(/\s+/)
-    .filter((name) => OWN_CLASSES.has(name) || HIGHLIGHT_CLASS.test(name))
+    .filter((name) => OWN_CLASSES.has(name) || HIGHLIGHT_CLASS.test(name) || MATH_CLASS.test(name))
     .join(' ')
 }
 
@@ -202,7 +309,7 @@ marked.use({
         const raw = MATH_BLOCK.exec(src)?.[0]
         return raw ? { type: 'mathBlock', raw } : undefined
       },
-      renderer: (token) => `<p>${escapeHtml(token.raw.trim()).replace(/\n/g, '<br>')}</p>`,
+      renderer: (token) => renderMath(token.raw, true),
     },
     {
       name: 'math',
@@ -214,10 +321,35 @@ marked.use({
         }
         return undefined
       },
-      renderer: (token) => escapeHtml(token.raw),
+      renderer: (token) => renderMath(token.raw, false),
     },
   ],
 })
+
+/** 公式的 TeX 正文：去掉两端的定界符。`$$…$$` 与 `\[…\]` 按块级显示，`$…$` 与 `\(…\)` 按行内显示。 */
+function mathSource(raw: string): { tex: string; display: boolean } {
+  const s = raw.trim()
+  if (s.startsWith('$$') || s.startsWith('\\[')) return { tex: s.slice(2, -2), display: true }
+  if (s.startsWith('\\(')) return { tex: s.slice(2, -2), display: false }
+  return { tex: s.slice(1, -1), display: false }
+}
+
+/**
+ * 公式渲染为 MathML。渲染库尚未加载、或公式有语法错误时按原文显示：错误时不显示渲染库的报错文字，
+ * 原文对用户与复制都更有用。`trust` 保持默认的 false：`\href` 等命令不生成链接。
+ */
+function renderMath(raw: string, block: boolean): string {
+  ensureTemml()
+  if (temml) {
+    const { tex, display } = mathSource(raw)
+    try {
+      return temml.renderToString(tex, { displayMode: block || display, throwOnError: true })
+    } catch {
+      // 语法错误：按原文显示。
+    }
+  }
+  return block ? `<p>${escapeHtml(raw.trim()).replace(/\n/g, '<br>')}</p>` : escapeHtml(raw)
+}
 
 /**
  * 被渲染的工作区文件。提供时相对地址按该文件所在目录解析，工作区内的图片内嵌显示；
@@ -331,6 +463,7 @@ function finish(raw: string): string {
 export function renderMarkdown(source: string, file?: MarkdownFile): string {
   if (!source) return ''
   // 读取一次信号，使库加载完成后本次渲染自动失效并重新执行。
+  librariesReady()
   const ready = hljsReady()
   const renderer = makeRenderer(ready, file)
   return finish(marked.parse(source, { renderer, async: false }) as string)
@@ -369,7 +502,7 @@ function escapeHtml(s: string): string {
  * （2026-08-20 Chromium 实测，3492 字单次更新最慢 7.2ms）。渲染层的降频节流因此必须保留。
  */
 export interface StreamChunk {
-  /** true 表示之前输出的内容全部作废，从空容器重新写入。高亮库加载完成时发生一次。 */
+  /** true 表示之前输出的内容全部作废，从空容器重新写入。高亮库与公式渲染库加载完成时各发生一次。 */
   reset: boolean
   /** 本次更新新定稿的 HTML，追加到已定稿区末尾。 */
   settled: string
@@ -388,17 +521,18 @@ const KEEP_TOKENS = 2
 export function createStreamRenderer(): StreamRenderer {
   let prefixLen = 0
   let links: Record<string, Tokens.Link> = {}
-  let lastReady = false
+  let lastReady = 0
 
   return {
     push(source) {
-      // 订阅高亮库的就绪信号：已定稿的代码块未经高亮，库加载完成后整份重新渲染。
+      // 订阅两个库的就绪信号：已定稿的代码块未经高亮、公式未经渲染，库加载完成后整份重新渲染。
+      const libraries = librariesReady()
       const ready = hljsReady()
       let reset = false
       // `Lexer.lex` 会把 \r\n 归一化，`token.raw` 的长度只与归一化后的文本一致。
       const text = source.replace(/\r\n|\r/g, '\n')
-      if (ready !== lastReady || text.length < prefixLen) {
-        lastReady = ready
+      if (libraries !== lastReady || text.length < prefixLen) {
+        lastReady = libraries
         prefixLen = 0
         links = {}
         reset = true

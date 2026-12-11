@@ -559,6 +559,18 @@
   font-weight: 600;
 }
 
+/* 公式由渲染库输出为 MathML：块级公式过宽时在框内横向滚动；对齐环境的列对齐由类名给出。 */
+.markdown math[display="block"] {
+  margin: var(--s-2) 0;
+  overflow-x: auto;
+}
+.markdown .tml-right {
+  text-align: right;
+}
+.markdown .tml-left {
+  text-align: left;
+}
+
 /* ── 折叠：思考 / 工具 / 工具组共用同一形状 ──
  *
  * 1. 箭头位于右侧、默认隐藏，hover 或键盘聚焦时淡入，展开态常显并旋转 90°。

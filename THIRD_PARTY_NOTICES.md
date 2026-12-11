@@ -30,6 +30,7 @@
 | `openai` | 6.49.0 | Apache-2.0 |
 | `pdfjs-dist` | 6.5.438 | Apache-2.0 |
 | `solid-js` | 1.9.14 | MIT |
+| `temml` | 0.14.1 | MIT |
 | `three` | 0.186.1 | MIT |
 | `unpdf` | 1.8.1 | MIT |
 | `uqr` | 0.1.3 | MIT |
