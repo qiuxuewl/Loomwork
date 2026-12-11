@@ -73,13 +73,7 @@ export function SettingsDialog() {
       {/* 关闭遮罩是对话框的兄弟节点而非父节点，原因见 overlays.css 中的说明。 */}
       <button class="backdrop-close" type="button" aria-label="关闭设置" onClick={closeSettings} />
       <div class="sheet-backdrop pass-through">
-        <div
-          ref={dialog}
-          class="settings-dialog"
-          role="dialog"
-          aria-modal="true"
-          aria-label="设置"
-        >
+        <div ref={dialog} class="settings-dialog" role="dialog" aria-modal="true" aria-label="设置">
           <SettingsNav />
 
           <div class="settings-pane">
