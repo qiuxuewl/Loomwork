@@ -781,12 +781,25 @@ describe('按用户的下一步动作分类', () => {
     }
   })
 
+  /** 原始失败形状：501 与 505 按「全部 5xx」归为可重发的 `provider_unavailable`，同一份请求重发得到同一答复。 */
+  test('501 与 505 归为不重发的 invalid_request，四种协议一致', async () => {
+    for (const [status, body] of [
+      [501, 'Not Implemented'],
+      [505, 'HTTP Version Not Supported'],
+    ] as const) {
+      expect(classifyProviderError(P, http(status, body)).code).toBe('invalid_request')
+      for (const [kind, err] of await failuresOf(status, body)) {
+        expect([kind, status, err.code]).toEqual([kind, status, 'invalid_request'])
+      }
+    }
+  })
+
   /**
    * 原始失败形状：504 与 520–524 不在状态码分支中，交给传输层的文案匹配。nginx 的「504 Gateway Time-out」
    * 归为不重发的 `internal_error`，「504 Gateway Timeout」归为带本地超时标记的 `network_error`，CDN 的 520 页面归为 `internal_error`。
    * 四种协议的适配器经本机端点发送真实请求。
    */
-  test('408 与全部 5xx 按状态码归为 provider_unavailable，不依据正文措辞，四种协议一致', async () => {
+  test('408 与 5xx（501、505 除外）按状态码归为 provider_unavailable，不依据正文措辞，四种协议一致', async () => {
     const nginx504 =
       '<html>\r\n<head><title>504 Gateway Time-out</title></head>\r\n<body>\r\n<center><h1>504 Gateway Time-out</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n'
     const cases: [number, string][] = [
@@ -855,6 +868,43 @@ describe('按用户的下一步动作分类', () => {
         'provider_unavailable',
         '响应不是 SSE：{"id":"r1","object":"chat.completion"}',
       ])
+    }
+  })
+
+  /**
+   * 原始失败形状：带 `code` 字段的 JSON 一律按错误对象归类，成功信封 `{"code":0,…}` 报告为「模型服务返回错误事件」并记为接口拒绝，原文丢失。
+   * 顶层错误码为非 0 数值或错误名称时仍按错误对象归类。
+   */
+  test('200 的 JSON 成功信封不按错误对象归类，保留原文；顶层错误码照常归类', async () => {
+    for (const body of [
+      '{"code":0,"msg":"success","data":{"id":"r1"}}',
+      '{"code":200,"message":"success","data":null}',
+      '{"code":"0","error":"","data":{}}',
+    ]) {
+      for (const [kind, err] of await failuresOf(200, body, 'application/json')) {
+        expect([kind, err.code, err.message, err.rejected]).toEqual([
+          kind,
+          'provider_unavailable',
+          `响应不是 SSE：${body}`,
+          false,
+        ])
+      }
+    }
+    for (const [body, code, message] of [
+      [
+        '{"code":"InvalidApiKey","message":"Invalid API-key provided."}',
+        'auth_failed',
+        'Invalid API-key provided.',
+      ],
+      [
+        '{"code":1102,"message":"insufficient balance"}',
+        'insufficient_quota',
+        'insufficient balance',
+      ],
+    ] as const) {
+      for (const [kind, err] of await failuresOf(200, body, 'application/json')) {
+        expect([kind, err.code, err.message, err.rejected]).toEqual([kind, code, message, true])
+      }
     }
   })
 

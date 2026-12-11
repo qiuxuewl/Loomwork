@@ -750,6 +750,7 @@ function classify(
  * 正文是接口的错误对象（带 `error` 字段，或顶层错误码 `code`）时按流内错误事件归类：原文与错误码都在其中，
  * 额度、鉴权等类别与流内错误事件相同，不重发。不要按传输中断归类：那样原文丢失，且额度用尽也会被重发。
  * 其余 JSON（端点未按流式答复）没有可归类的字段，归为暂时不可用，正文取原文的开头一段。
+ * 成功信封（`{"code":0,"data":…}`、`"error":""`）不是错误对象：按错误对象归类时原文丢失，且记为接口拒绝。
  */
 function classifyNotSse(
   provider: ProviderKind,
@@ -760,13 +761,28 @@ function classifyNotSse(
   const nested = body?.error
   const error =
     recordOf(nested) ??
-    (typeof nested === 'string' ? { message: nested } : body?.code != null ? body : null)
+    (typeof nested === 'string' && nested.trim()
+      ? { message: nested }
+      : failureCodeValue(body?.code)
+        ? body
+        : null)
   if (error) return classifyStreamError(provider, error, vendor)
   return new ProviderError({
     code: 'provider_unavailable',
     message: `响应不是 SSE：${text.slice(0, 500)}`,
     provider,
   })
+}
+
+/**
+ * 顶层 `code` 的值是否为错误码。数值 0 与 200、字符串 `0`、`200`、`ok`、`success` 是成功信封的取值，
+ * 空串与缺省不表示结果；其余数值与非空字符串（`1102`、`InvalidApiKey`）是错误码。
+ */
+function failureCodeValue(code: unknown): boolean {
+  if (typeof code === 'number') return code !== 0 && code !== 200
+  if (typeof code !== 'string') return false
+  const value = code.trim()
+  return value !== '' && !/^(?:0+|200|ok|success)$/i.test(value)
 }
 
 /**
@@ -813,8 +829,13 @@ export function httpFailureCode(status: number, error: unknown, message: string)
        */
       if (quotaExhausted(message)) return 'insufficient_quota'
       return looksRetryableRejection(status, message) ? 'provider_unavailable' : 'invalid_request'
+    // 501 Not Implemented 与 505 HTTP Version Not Supported 表示对端不支持该方法或协议版本，
+    // 同一份请求重发得到同一答复，不归为暂时不可用。
+    case 501:
+    case 505:
+      return 'invalid_request'
     default:
-      // 408 与全部 5xx（含网关的 504、CDN 的 520–524）按状态码归为暂时不可用。不要交给传输层的文案匹配：
+      // 408 与其余 5xx（含网关的 504、CDN 的 520–524）按状态码归为暂时不可用。不要交给传输层的文案匹配：
       // 同一个 504，正文写作「Gateway Timeout」时匹配为超时，写作「Gateway Time-out」时归为不重发的 `internal_error`。
       return status === 408 || status >= 500 ? 'provider_unavailable' : null
   }
