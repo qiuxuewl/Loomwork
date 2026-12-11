@@ -698,6 +698,61 @@ describe('PowerShell 写法', () => {
 })
 
 /**
+ * cmd 的语法：`/d`、`/q` 等是开关，`cd` 的目录是开关之后的整行，不带目录的 `cd` 只显示当前目录，
+ * `/c` 可以与其后的命令连写。
+ *
+ * 原始失败形状：`cd` 的目录取第一个不以 `-` 开头的参数，`cd /d <家目录> && del /q *` 按切换到 `/d` 判定，
+ * 家目录中的删除放行；`cmd /c "cd && del /q build\*"` 按切换到家目录判定而被拒绝；`cmd /c"del …"` 与
+ * Git Bash 中的 `cmd //c "del …"` 不按命令解析，其中的删除放行。
+ */
+describe('cmd 的语法', () => {
+  const H = homedir()
+  const outside = { kind: 'deny', reason: expect.stringContaining('工作区之外') }
+
+  test('cd /d 之后的目录是切换目标', () => {
+    for (const cmd of [
+      `cd /d ${H} && del /q notes.txt`,
+      `cmd /c "cd /d ${H} && rd /s /q Documents"`,
+      `cmd /c "cd /D ${H}\\Documents && del /q *"`,
+      `cmd /c "chdir /d ${H} && del /q notes.txt"`,
+    ]) {
+      expect(d(cmd)).toMatchObject(outside)
+    }
+  })
+
+  test('cmd 中不带目录的 cd 不切换目录，bash 中不带参数的 cd 切换到家目录', () => {
+    expect(kind('cmd /c "cd && del /q build\\*"')).toBe('allow')
+    expect(kind('cmd /c "cd /d && del /q build\\*"')).toBe('allow')
+    expect(d('cd && rm -rf build')).toMatchObject(outside)
+  })
+
+  test('/c 与其后的命令连写，以及 Git Bash 中的 //c，同样按命令解析', () => {
+    for (const cmd of [
+      `cmd /c"del /q ${H}\\x.txt"`,
+      `cmd /d /cdel /q ${H}\\x.txt`,
+      `cmd //c "del /q ${H}\\x.txt"`,
+      `cmd.exe /K"copy a.txt ${H}\\b.txt"`,
+    ]) {
+      expect(d(cmd)).toMatchObject(outside)
+    }
+    expect(kind('cmd /c"del /q build\\x.txt"')).toBe('allow')
+  })
+
+  /** cmd 的 `cd` 不要求为含空格的目录加引号：`cd /d C:\Program Files` 切换到 `C:\Program Files`。 */
+  test('cmd 中含空格且不加引号的目录按整行判定', () => {
+    const before = process.env.QYWORK_HOME
+    const data = join(parse(H).root, `qywork absent ${process.pid}`, 'data')
+    process.env.QYWORK_HOME = data
+    try {
+      expect(d(`cmd /c "cd /d ${data} && del /q notes.txt"`)).toMatchObject(outside)
+    } finally {
+      if (before === undefined) delete process.env.QYWORK_HOME
+      else process.env.QYWORK_HOME = before
+    }
+  })
+})
+
+/**
  * 不应拦截的命令一律放行。
  *
  * 启动服务器、读取工作区外的文件、安装依赖包都是编码 agent 的正常工作，均不得进入

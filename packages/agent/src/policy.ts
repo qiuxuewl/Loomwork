@@ -545,6 +545,9 @@ interface PendingHeredoc {
  * 写入目标无法从命令文本确定（变量、管道输入、子表达式、`xargs` 等之后的写入命令）时，
  * 当前目录位于家目录、全局数据目录或系统目录中即拒绝，命令中出现任一工作区外引用同样拒绝（fail-closed）。
  *
+ * `cmd` 表示 `command` 是 cmd 的内联脚本或 heredoc 正文，按 cmd 的语法判定 `/q` 这类开关与 `cd`（`positional`、
+ * `changeDirTarget`）。外层 shell 是 bash 或 PowerShell，不是 cmd（tools `resolveCommandShell`）。
+ *
  * 必须是确定性规则：由模型判定时，`Get-ChildItem $HOME -Recurse -Filter *.pem` 实测连续运行两次
  * 给出了相反结论。只判定家目录、全局数据目录、`/etc`、`C:\Windows`，不判定所有绝对路径：其他绝对路径
  * 可能是用户的另一个项目目录，误拒代价过高。
@@ -553,6 +556,7 @@ function pathAccess(
   command: string,
   ctx: PolicyContext,
   start: PlacedPath | null = startDir(ctx),
+  cmd = false,
 ): string | null {
   let cwd = start
   let indeterminate = false
@@ -569,7 +573,7 @@ function pathAccess(
     const mode = WRITE_COMMANDS.get(name)
 
     const sources =
-      mode === 'dest' ? positional(args).filter((a) => !pick(mode, args).includes(a)) : []
+      mode === 'dest' ? positional(args, cmd).filter((a) => !pick(mode, args, cmd).includes(a)) : []
     // 命令名与选项不是路径：按当前目录解析时，`cd ~/.ssh && ls -la` 中的 `ls` 与 `-la` 都位于 `.ssh/` 中。
     const paths = [...args.filter((a) => !a.startsWith('-')), ...seg.redirects, ...seg.inputs]
     for (const w of paths) {
@@ -577,7 +581,7 @@ function pathAccess(
     }
 
     if (CHANGE_DIR.has(name)) {
-      const target = args.length === 0 ? '~' : args.find((a) => !a.startsWith('-'))
+      const target = changeDirTarget(args, cmd)
       if (target !== undefined) {
         const at = placeWord(target, ctx, cwd?.path ?? null)
         // 符号在本机没有值时没有绝对路径，之后的相对路径按无法确定处理。
@@ -587,7 +591,7 @@ function pathAccess(
     }
 
     const inPlace = name !== 'sed' || args.some((a) => /^-(?:[a-zA-Z]*i|-in-place)/.test(a))
-    const targets = mode !== undefined && inPlace ? pick(mode, args) : null
+    const targets = mode !== undefined && inPlace ? pick(mode, args, cmd) : null
     // PowerShell 命令没有路径参数时，写入目标来自管道输入。
     let blind = targets !== null && (seg.opensExpr || (targets.length === 0 && name.includes('-')))
     const runner = seg.words.findIndex((w, j) => j >= k && RUNNERS.has(commandName(w)))
@@ -617,9 +621,13 @@ function pathAccess(
       indeterminate = true
     }
 
+    for (const inner of seg.substitutions) {
+      const reason = pathAccess(inner, ctx, cwd, cmd)
+      if (reason !== null) return reason
+    }
     const scripts = SHELLS.has(name) ? [...seg.heredocs, ...inlineScript(name, args)] : []
-    for (const inner of [...seg.substitutions, ...scripts]) {
-      const reason = pathAccess(inner, ctx, cwd)
+    for (const inner of scripts) {
+      const reason = pathAccess(inner, ctx, cwd, name === 'cmd')
       if (reason !== null) return reason
     }
   }
@@ -811,17 +819,33 @@ function commandName(word: string): string {
 }
 
 /**
- * 非选项参数。`/Y`、`/-Y`、`/A:H` 是 cmd 内部命令的开关，不是路径：计为参数时 `copy a.txt <目标> /Y`
+ * 非选项参数。`cmd` 时 `/Y`、`/-Y`、`/A:H` 是 cmd 内部命令的开关，不是路径：计为参数时 `copy a.txt <目标> /Y`
  * 的最后一个参数是开关，写入目标随之被略过。
+ *
+ * cmd 之外不按开关处理：Git Bash 中 `/c` 是盘符根目录，`rm -r /c` 删除的是 C 盘；bash 中没有 cmd 的内部命令，
+ * PowerShell 的同名别名不接受这类开关（`del /q x` 有两个位置参数，绑定失败）。
  */
-function positional(args: readonly string[]): string[] {
-  return args.filter((a) => !a.startsWith('-') && !/^\/-?[A-Za-z](?::\S*)?$/.test(a))
+function positional(args: readonly string[], cmd: boolean): string[] {
+  return args.filter((a) => !a.startsWith('-') && !(cmd && /^\/-?[A-Za-z](?::\S*)?$/.test(a)))
 }
 
-/** 按 `WRITE_COMMANDS` 的取法从参数中取出写入目标。 */
-function pick(mode: 'all' | 'dest' | 'of', args: readonly string[]): string[] {
+/**
+ * `cd` 切换到的目录；`undefined` 表示当前目录不变。
+ *
+ * cmd 中目录是开关（`/d`）之后的整行：含空格的目录可以不加引号。不带目录时只显示当前目录。
+ * cmd 之外不带参数时切换到家目录（bash）；以 cmd 的写法 `cd /d <目录>` 给出时 bash 与 PowerShell 都报错而不切换，
+ * 按该目录判定（fail-closed）；只有 `/c` 这类参数时按路径判定，Git Bash 中即盘符根目录。
+ */
+function changeDirTarget(args: readonly string[], cmd: boolean): string | undefined {
+  if (cmd) return positional(args, true).join(' ') || undefined
+  if (args.length === 0) return '~'
+  return positional(args, true)[0] ?? positional(args, false)[0]
+}
+
+/** 按 `WRITE_COMMANDS` 的取法从参数中取出写入目标。`cmd` 见 `positional`。 */
+function pick(mode: 'all' | 'dest' | 'of', args: readonly string[], cmd: boolean): string[] {
   if (mode === 'of') return args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3))
-  const words = positional(args)
+  const words = positional(args, cmd)
   if (mode === 'all') return words
   for (const [j, a] of args.entries()) {
     if (a.startsWith('--target-directory=')) return [a.slice('--target-directory='.length)]
@@ -842,14 +866,23 @@ function pick(mode: 'all' | 'dest' | 'of', args: readonly string[]): string[] {
  * shell 的内联脚本：bash 的 `-c`（可与其他单字母选项合写，如 `-lc`），PowerShell 的 `-Command`
  * 及其前缀缩写，cmd 的 `/c` 与 `/k`。PowerShell 与 cmd 把该参数之后的全部参数作为命令，因此拼接其后全部参数。
  *
+ * cmd 的 `/c` 可以与命令连写（`cmd /cdel x`，`cmd /c"del x"` 去除引号后相同）；Git Bash 中写为 `//c`，
+ * 写为 `/c` 时该参数被换为盘符路径 `C:/`。cmd 的其他开关都不以 `c` 或 `k` 开头。
+ *
  * 不要对 PowerShell 使用 bash 的判据：`-Exec`（`-ExecutionPolicy` 的缩写）以 `c` 结尾，
  * 会被当作 `-c`，真正的 `-Command` 脚本因此不被解析。
  */
 function inlineScript(name: string, args: readonly string[]): string[] {
+  if (name === 'cmd') {
+    const flag = /^\/{1,2}[ck]/i
+    const at = args.findIndex((a) => flag.test(a))
+    return at === -1
+      ? []
+      : [[(args[at] as string).replace(flag, ''), ...args.slice(at + 1)].join(' ')]
+  }
   const powershell = name === 'pwsh' || name === 'powershell'
   const at = args.findIndex((a) => {
     const flag = a.toLowerCase()
-    if (name === 'cmd') return flag === '/c' || flag === '/k'
     return powershell
       ? flag.length >= 2 && '-command'.startsWith(flag)
       : /^-[a-z]*c[a-z]*$/.test(flag)
