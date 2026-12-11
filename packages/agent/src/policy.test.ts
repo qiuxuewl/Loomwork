@@ -542,6 +542,42 @@ describe('PowerShell 写法', () => {
     }
   })
 
+  /**
+   * 原始失败形状：判定表只登记 cmdlet 全名与 POSIX 命令名，`Remove-Item ~\a.txt` 被拒绝，
+   * 同一操作写作 `del`、`ri`、`copy`、`sc` 等内置别名时放行；cmd 的 `/c` 参数不按命令解析，其中的写入同样放行。
+   */
+  test('内置别名、cmd 的内部命令与 cmdlet 全名结论相同', () => {
+    const H = homedir()
+    for (const cmd of [
+      `del ${H}\\Documents\\a.txt`,
+      `erase ${H}\\Documents\\a.txt`,
+      `ri ${H}\\Documents\\a.txt`,
+      `rd ${H}\\Documents\\old -Recurse`,
+      'rmdir ~/old',
+      `copy x.txt ${H}\\Documents\\a.txt`,
+      'cpi x.txt ~\\a.txt',
+      'move x.txt ~\\a.txt',
+      'mi x.txt ~\\a.txt',
+      'ren ~\\a.txt b.txt',
+      'rni ~\\a.txt b.txt',
+      'ni ~\\a.txt',
+      'md ~\\newdir',
+      'sc ~\\a.txt hi',
+      'ac ~\\a.txt hi',
+      'clc ~\\a.txt',
+      'Get-Process | Tee-Object -FilePath ~\\x.txt',
+      'sl ~; del a.txt',
+      'Get-ChildItem $HOME | del',
+      'cmd /c del %USERPROFILE%\\x.txt',
+      'cmd.exe /C "copy a.txt %USERPROFILE%\\b.txt /Y"',
+    ]) {
+      expect(d(cmd)).toMatchObject({ kind: 'deny', reason: expect.stringContaining('工作区之外') })
+    }
+    for (const cmd of ['del dist\\a.txt', 'copy a.txt build\\', 'cmd /c del /Q build\\x.txt']) {
+      expect(kind(cmd)).toBe('allow')
+    }
+  })
+
   /** PowerShell 的启动脚本：从字面上无法判断它位于家目录中，写入后每次启动 shell 都会执行其内容。 */
   test('写入 $PROFILE', () => {
     expect(kind('Set-Content $PROFILE -Value "whoami"')).toBe('deny')

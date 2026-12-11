@@ -45,8 +45,11 @@
  * - 不经 pip 的全局安装：`conda install`、Python 代码中调用 `subprocess` 运行 pip。
  * - 解释器代码中的文件操作：`python -c` 的参数、传给 python 等非 shell 程序的 heredoc 正文
  *   不按 shell 语法解析。其中的 `>` 是比较运算，`.mkdir()` 是方法调用，按 shell 语法解析会误判为写入。
+ * - 其他程序以自身参数指定的输出位置：`curl -o`、`wget -O`、`Invoke-WebRequest -OutFile`、`tar -C`、
+ *   `Expand-Archive -DestinationPath`、编译器的 `-o`。写入目标只按文件操作命令（`WRITE_COMMANDS`）与重定向判定，
+ *   其他程序的参数格式各不相同。
  *
- * 前三条与第五条不补充，因为补充的只是又一种写法而不是这一行为本身，按写法枚举
+ * 前三条、第五条与第七条不补充，因为补充的只是又一种写法而不是这一行为本身，按写法枚举
  * 总会遗漏；第四条与第六条无法补充。实际的防线仍是沙箱，以及界面向用户显示每一条命令。
  */
 
@@ -382,8 +385,9 @@ function placeWord(word: string, ctx: PolicyContext, cwd: string | null): Placed
  * 读取的实际风险（把凭证读入上下文）由凭证规则按文件本身判定。
  *
  * 每个 POSIX 命令都必须配有对应的 PowerShell 命令（`mv` ↔ `Move-Item`/`Rename-Item`、
- * `truncate` ↔ `Clear-Content`、`>` ↔ `Out-File`）：缺少一个，在没有 bash、外层为
+ * `truncate` ↔ `Clear-Content`、`>` ↔ `Out-File`、`tee` ↔ `Tee-Object`）：缺少一个，在没有 bash、外层为
  * PowerShell 的机器上就少一条规则，而模型在这类机器上只会使用 PowerShell 写法。
+ * 别名不在本表中登记，经 `ALIASES` 换为表中的名称。
  */
 const WRITE_COMMANDS = new Map<string, 'all' | 'dest' | 'of'>([
   ['rm', 'all'],
@@ -399,6 +403,7 @@ const WRITE_COMMANDS = new Map<string, 'all' | 'dest' | 'of'>([
   ['add-content', 'all'],
   ['clear-content', 'all'],
   ['out-file', 'all'],
+  ['tee-object', 'all'],
   ['new-item', 'all'],
   ['move-item', 'all'],
   ['rename-item', 'all'],
@@ -407,6 +412,34 @@ const WRITE_COMMANDS = new Map<string, 'all' | 'dest' | 'of'>([
   ['ln', 'dest'],
   ['copy-item', 'dest'],
   ['dd', 'of'],
+])
+
+/**
+ * Windows PowerShell 的内置别名与 cmd 的内部命令，值为同一操作在 `WRITE_COMMANDS` 或 `CHANGE_DIR` 中的名称。
+ * 命令名先经本表换算再判定，同一操作在判定表中只登记一次；不要把别名逐个加入判定表，漏登的别名会被放行。
+ * 与 POSIX 命令同名且取法相同的别名（`rm`、`cp`、`mv`、`cd`、`pushd`、`tee`）直接登记在判定表中。
+ * `sc` 也是 Windows 服务管理程序 `sc.exe` 的名称：按 `Set-Content` 判定时，只有参数中出现工作区外的写入目标才拒绝。
+ */
+const ALIASES = new Map<string, string>([
+  ['del', 'remove-item'],
+  ['erase', 'remove-item'],
+  ['rd', 'remove-item'],
+  ['ri', 'remove-item'],
+  ['rmdir', 'remove-item'],
+  ['copy', 'copy-item'],
+  ['cpi', 'copy-item'],
+  ['move', 'move-item'],
+  ['mi', 'move-item'],
+  ['ren', 'rename-item'],
+  ['rename', 'rename-item'],
+  ['rni', 'rename-item'],
+  ['ni', 'new-item'],
+  ['md', 'mkdir'],
+  ['sc', 'set-content'],
+  ['ac', 'add-content'],
+  ['clc', 'clear-content'],
+  ['chdir', 'set-location'],
+  ['sl', 'set-location'],
 ])
 
 /** 在参数中执行另一条命令的程序。其后出现的写入命令，目标无法按参数位置确定。 */
@@ -430,13 +463,13 @@ const RUNNERS = new Set([
 const SHELL_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!'])
 
 /** 切换当前目录的命令。切换到工作区外之后，相对路径的写入目标同样位于工作区外。 */
-const CHANGE_DIR = new Set(['cd', 'chdir', 'pushd', 'set-location', 'sl', 'push-location'])
+const CHANGE_DIR = new Set(['cd', 'pushd', 'set-location', 'push-location'])
 
 /**
- * 解释 shell 语法的程序。只有它们的 `-c` / `-Command` 参数与 heredoc 正文按命令解析；
+ * 解释 shell 语法的程序。只有它们的 `-c` / `-Command` / `/c` 参数与 heredoc 正文按命令解析；
  * 传给 python 等其他程序的代码是数据，见文件头「已知未拦截的写法」。
  */
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'pwsh', 'powershell'])
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'pwsh', 'powershell', 'cmd'])
 
 /** 组合符号之间的一条简单命令。 */
 interface Segment {
@@ -716,18 +749,22 @@ function closingParen(s: string, open: number): number {
   return s.length
 }
 
-/** 命令名：去除目录与 `.exe` 后转为小写。PowerShell 命令不区分大小写。 */
+/** 命令名：去除目录与 `.exe` 后转为小写，别名换为 `ALIASES` 中的名称。PowerShell 命令不区分大小写。 */
 function commandName(word: string): string {
-  return word
+  const name = word
     .replace(/^.*[\\/]/, '')
     .replace(/\.exe$/i, '')
     .toLowerCase()
+  return ALIASES.get(name) ?? name
 }
 
-/** 按 `WRITE_COMMANDS` 的取法从参数中取出写入目标。 */
+/**
+ * 按 `WRITE_COMMANDS` 的取法从参数中取出写入目标。`/Y`、`/-Y`、`/A:H` 是 cmd 内部命令的开关，不是路径：
+ * 计为参数时 `copy a.txt <目标> /Y` 的最后一个参数是开关，写入目标随之被略过。
+ */
 function pick(mode: 'all' | 'dest' | 'of', args: readonly string[]): string[] {
   if (mode === 'of') return args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3))
-  const positional = args.filter((a) => !a.startsWith('-'))
+  const positional = args.filter((a) => !a.startsWith('-') && !/^\/-?[A-Za-z](?::\S*)?$/.test(a))
   if (mode === 'all') return positional
   for (const [j, a] of args.entries()) {
     if (a.startsWith('--target-directory=')) return [a.slice('--target-directory='.length)]
@@ -746,7 +783,7 @@ function pick(mode: 'all' | 'dest' | 'of', args: readonly string[]): string[] {
 
 /**
  * shell 的内联脚本：bash 的 `-c`（可与其他单字母选项合写，如 `-lc`），PowerShell 的 `-Command`
- * 及其前缀缩写。PowerShell 把 `-Command` 之后的全部参数作为命令，因此拼接其后全部参数。
+ * 及其前缀缩写，cmd 的 `/c` 与 `/k`。PowerShell 与 cmd 把该参数之后的全部参数作为命令，因此拼接其后全部参数。
  *
  * 不要对 PowerShell 使用 bash 的判据：`-Exec`（`-ExecutionPolicy` 的缩写）以 `c` 结尾，
  * 会被当作 `-c`，真正的 `-Command` 脚本因此不被解析。
@@ -755,6 +792,7 @@ function inlineScript(name: string, args: readonly string[]): string[] {
   const powershell = name === 'pwsh' || name === 'powershell'
   const at = args.findIndex((a) => {
     const flag = a.toLowerCase()
+    if (name === 'cmd') return flag === '/c' || flag === '/k'
     return powershell
       ? flag.length >= 2 && '-command'.startsWith(flag)
       : /^-[a-z]*c[a-z]*$/.test(flag)
