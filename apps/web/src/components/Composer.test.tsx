@@ -10,7 +10,7 @@
  * 草稿、待发送附件与异步上传按会话隔离，切回与刷新后均恢复所属会话的内容。
  * 视频附件只在模型既不接受视频也不接受图片时拦截。
  * 补全面板没有可选的候选时回车按正文发送；附件上传完成前不发送；斜杠命令未执行时草稿保留；
- * 队列卡片的正文显示（`FollowUpCards.tsx`）。
+ * 队列卡片的正文显示（`FollowUpCards.tsx`）；分支菜单的尺寸不随列表返回而变化（`BranchPicker.tsx`）。
  */
 import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
@@ -1218,6 +1218,55 @@ describe('队列卡片的正文', () => {
     } finally {
       dispose()
       store.setState({ activeConversation: null, followUps: [] })
+    }
+  })
+})
+
+describe('分支菜单', () => {
+  /** 原始失败形状：点开时菜单是一个空框，分支列表返回后菜单变高变宽，用户瞄准的位置随之改变。 */
+  test('点开后与列表返回后菜单的宽高相同，由样式固定', async () => {
+    const store = await import('../lib/store/index.ts')
+    const { render } = await import('solid-js/web')
+    const { BranchPicker } = await import('./BranchPicker.tsx')
+    const style = document.createElement('style')
+    style.textContent = readFileSync(new URL('../styles/app/composer.css', import.meta.url), 'utf8')
+    document.head.append(style)
+    const originalApi = store.client.api
+    let reply!: (value: unknown) => void
+    store.client.api = async <T,>(path: string) => {
+      if (path !== '/api/git/branches') throw new Error(`未预期请求：${path}`)
+      return (await new Promise<unknown>((resolve) => {
+        reply = resolve
+      })) as T
+    }
+    store.setState('git', { branch: 'main' } as never)
+    const host = document.createElement('div')
+    document.body.append(host)
+    const dispose = render(() => <BranchPicker />, host)
+    const size = () => {
+      const menu = host.querySelector<HTMLElement>('.branch-menu')!
+      const css = window.getComputedStyle(menu)
+      return { width: css.width, height: css.height }
+    }
+    try {
+      host.querySelector<HTMLButtonElement>('.mode-chip')!.click()
+      const before = size()
+      expect(before).toEqual({ width: '280px', height: '300px' })
+      reply({
+        branches: [
+          { name: 'main', current: true },
+          { name: 'feature/a-very-long-branch-name-for-layout', current: false },
+          { name: 'fix/web', current: false },
+        ],
+      })
+      await until(() => host.querySelectorAll('.branch-item').length === 3, '分支列表')
+      expect(size()).toEqual(before)
+    } finally {
+      dispose()
+      host.remove()
+      style.remove()
+      store.client.api = originalApi
+      store.setState('git', null)
     }
   })
 })

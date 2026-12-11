@@ -204,8 +204,14 @@ export async function selectConversation(id: string): Promise<void> {
   const current = state.views[id]
   if (state.activeConversation === id && current && current.history.loading !== 'unloaded') return
   selection++
-  // 队列与后台命令只属于当前会话；切换时立即移除，不能等历史请求返回后再替换。
-  setState({ activeConversation: id, followUps: [], backgroundCommands: [], fileChanges: [] })
+  // 队列、后台命令与上一次操作的回执只属于当前会话；切换时立即移除，不能等历史请求返回后再替换。
+  setState({
+    activeConversation: id,
+    followUps: [],
+    backgroundCommands: [],
+    fileChanges: [],
+    notice: null,
+  })
   writeSession(conversationKey(), id)
   discardPace()
   // 在此处显式建立视图表并订阅，不等待 effect 执行：下方紧接着 await，

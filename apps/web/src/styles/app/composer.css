@@ -981,15 +981,17 @@
  * 列表上移，用户刚点击的行随之移位。向下弹出固定上边沿，追加任何内容
  * 都不会移动已绘制的行（B9）。代价是遮挡输入框上沿，而选择分支时
  * 用户不在输入文字。
+ *
+ * 宽高固定，不由内容决定（B9）：分支列表在点开之后才返回，切换失败时在列表下方追加报错，
+ * 按内容决定尺寸时菜单在绘制之后变大。分支名过长时在行内截断，行数过多时在框内滚动。
  */
 .branch-menu {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
   z-index: 30;
-  min-width: 200px;
-  max-width: 320px;
-  max-height: 300px;
+  width: 280px;
+  height: 300px;
   overflow-y: auto;
   padding: var(--s-1);
   display: flex;

@@ -17,7 +17,7 @@
  * 覆盖范围（B6：一个 test 覆盖多个源文件时须在此列明）：`store/ui.ts` 的面板宽度、
  * 页签与刷新及应用重启后的恢复、`store/browser.ts` 的内置浏览器归属、`store/connection.ts` 的 `applyEvent`
  * 归属过滤、`store/events/` 的事件处理器（含能力投影替换）、`store/views/` 的会话投影与变更分页、
- * `store/actions.ts` 切换会话时的队列重置与手动压缩的发出条件、`store/settings.ts` 的 API 错误解释与模型目录的重新读取。
+ * `store/actions.ts` 切换会话时的队列与提示重置、手动压缩的发出条件、`store/settings.ts` 的 API 错误解释与模型目录的重新读取。
  *
  * 不要在此断言模块加载时读取的宽度：`bun test` 一次执行多个文件时共用一份
  * 模块表，`client.test.ts` 先行 import 了 `client.ts`，`store/ui.ts` 在此处
@@ -1368,7 +1368,7 @@ describe('事件按会话归属过滤', () => {
     }
   })
 
-  test('切换会话立即移除旧回执，历史加载期间新输入框不保留旧队列', async () => {
+  test('切换会话立即移除旧回执与上一次操作的提示，历史加载期间新输入框不保留旧队列', async () => {
     reset('cv_queue_a')
     const receipt = {
       id: 'q_receipt',
@@ -1377,6 +1377,8 @@ describe('事件按会话归属过滤', () => {
       origin: 'workflow' as const,
     }
     setState('followUps', [receipt])
+    // 原始失败形状：会话甲中的操作失败提示在切换后仍显示在会话乙的末尾。
+    setState('notice', { reason: 'goal_failed', message: '会话甲的操作失败' })
     const apiBefore = client.api
     let release!: () => void
     const pending = new Promise<void>((resolve) => {
@@ -1406,6 +1408,7 @@ describe('事件按会话归属过滤', () => {
     try {
       expect(state.activeConversation).toBe('cv_queue_b')
       expect(state.followUps).toEqual([])
+      expect(state.notice).toBeNull()
       release()
       await loading
       expect(state.followUps).toEqual([])
