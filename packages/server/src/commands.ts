@@ -1,5 +1,5 @@
 /**
- * 客户端指令的入口：鉴权、更新期间的拒绝与按指令类型分派。各类指令的处理器在 `commands/` 下，
+ * 客户端指令的入口：鉴权、更新与停止期间的拒绝与按指令类型分派。各类指令的处理器在 `commands/` 下，
  * 由 `commands/table.ts` 的 `COMMAND_HANDLERS` 按类型静态合并。
  *
  * 未实现的分支必须明确拒绝，不得静默 return：客户端发送后没有任何反馈，
@@ -16,12 +16,18 @@ export { reject } from './commands/reject.ts'
 
 export async function handleCommand(cmd: ClientCommand, deps: CommandDeps): Promise<void> {
   if (!deps.ws.data.authed) return
-  if (deps.runs.updating && cmd.type !== 'subscribe' && cmd.type !== 'conversation.interrupt') {
+  // 不再接受新任务时明确拒绝：此时 `reserve` 失败，不回执的消息在界面上与「服务端正在处理」无法区分。
+  const closed = deps.runs.stopping
+    ? '服务正在停止'
+    : deps.runs.updating
+      ? '应用正在更新，请稍后重试'
+      : null
+  if (closed && cmd.type !== 'subscribe' && cmd.type !== 'conversation.interrupt') {
     reject(
       deps.ws,
       cmd.type,
       'conflict',
-      '应用正在更新，请稍后重试',
+      closed,
       'clientRequestId' in cmd ? cmd.clientRequestId : undefined,
     )
     return

@@ -69,6 +69,8 @@ export class RunManager {
   private readonly idleWaiters: (() => void)[] = []
   /** 取得更新占位的时刻，未占位时为 null。见 `UPDATE_CLAIM_MS`。 */
   private updateClaimedAt: number | null = null
+  /** 服务正在停止，见 `shutdown`。 */
+  private stopped = false
 
   /**
    * 在同一个同步块中判定并占用退出时机：会话占用、子 agent、跟进队列与自动继续标记都为空时占位。
@@ -229,10 +231,10 @@ export class RunManager {
    * 句柄必须在此处一并登记：只登记占位、待取得 runId 后才登记句柄时，准备阶段的停止指令没有
    * 可中止的对象，该轮在准备结束后照常开始。
    *
-   * 返回 false 表示已有任务在运行，调用方必须直接拒绝。
+   * 返回 false 表示已有任务在运行、应用正在更新或服务正在停止，调用方必须直接拒绝。
    */
   reserve(conversationId: ConversationId, controller: AbortController): boolean {
-    if (this.updating || this.hasRun(conversationId)) return false
+    if (this.stopped || this.updating || this.hasRun(conversationId)) return false
     this.occupied.set(conversationId, { controller, runId: null })
     this.announce(conversationId)
     return true
@@ -246,7 +248,7 @@ export class RunManager {
   }
 
   /**
-   * 全部占用释放时兑现。占用方在写入本轮终态之后才释放占用，服务退出在 `interruptAll` 之后等待它；
+   * 全部占用释放时兑现。占用方在写入本轮终态之后才释放占用，服务退出在 `shutdown` 之后等待它；
    * 不等待时调用方随即关闭账本、进程退出，被中止的轮次停留在 running，下次启动按进程退出回收。
    */
   idle(): Promise<void> {
@@ -420,11 +422,23 @@ export class RunManager {
     return true
   }
 
-  interruptAll(): void {
+  /**
+   * 服务停止：此后不再接受新的占用，并中断全部现有占用。
+   *
+   * 停止期间连接仍在服务，调用方在其后等待 `idle()`。不拒绝新的占用时，此时到达的消息在中断之后开始一轮，
+   * `idle()` 等待它执行完毕，调用方随后关闭的账本仍在被它写入。
+   */
+  shutdown(): void {
+    this.stopped = true
     const observedAt = Date.now()
     for (const entry of this.occupied.values()) {
       entry.controller.abort({ source: 'server_shutdown', observedAt })
     }
+  }
+
+  /** 服务是否正在停止，见 `shutdown`。 */
+  get stopping(): boolean {
+    return this.stopped
   }
 
   conversationsOf(workspaceId: string): ConversationId[] {

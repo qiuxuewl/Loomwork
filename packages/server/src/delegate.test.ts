@@ -1209,16 +1209,21 @@ describe('运行表按会话管理', () => {
     await until(() => slow.arrived(), '子 agent 的请求已发出')
     expect(listRuns(store, child)[0]?.status).toBe('running')
 
-    runs.interruptAll()
+    runs.shutdown()
     subagents.interruptAll()
-    await Promise.all([runs.idle(), subagents.idle()])
+    try {
+      await Promise.all([runs.idle(), subagents.idle()])
 
-    const [row] = listRuns(store, child)
-    expect(row?.status).toBe('interrupted')
-    expect(row?.interruption?.source).toBe('server_shutdown')
-    expect(row?.errorMessage).toBe('服务已关闭，本轮中断')
-    expect(phasesOf('child').at(-1)).toBe('interrupted')
-    expect(receipts).toEqual([])
+      const [row] = listRuns(store, child)
+      expect(row?.status).toBe('interrupted')
+      expect(row?.interruption?.source).toBe('server_shutdown')
+      expect(row?.errorMessage).toBe('服务已关闭，本轮中断')
+      expect(phasesOf('child').at(-1)).toBe('interrupted')
+      expect(receipts).toEqual([])
+    } finally {
+      // 停止后的运行管理器不再接受新的占用，之后的用例使用新的实例。
+      runs = new RunManager(store, bus, subagents)
+    }
   })
 
   /**

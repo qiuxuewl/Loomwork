@@ -1038,7 +1038,7 @@ export function serve(opts: ServeOptions) {
       offDesktopHost?.()
       offDesktopTarget?.()
       desktop?.stop()
-      runs.interruptAll()
+      runs.shutdown()
       // 子 agent 跟随会话而非 run，关闭服务时需单独停止：否则会留下一批无人接收回执的进程。
       subagents.interruptAll()
       // 后台命令同理：应用退出即结束全部命令。
