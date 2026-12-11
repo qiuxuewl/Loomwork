@@ -4325,6 +4325,7 @@ describe('画布：导航与选择的快捷键', () => {
     button.textContent = '最大化'
     document.body.append(button)
     button.focus()
+    pointer(stageOf(host), 'pointermove', 100, 100)
     const before = Number.parseFloat(pan(host))
     const scale = zoom(host)
     expect(spaceKey(button, 'keydown').defaultPrevented).toBe(true)
@@ -4340,6 +4341,43 @@ describe('画布：导航与选择的快捷键', () => {
     expect(zoom(host)).toBe(scale)
     expect(stageOf(host).classList.contains('panning')).toBe(false)
     expect(server.ops).toEqual([])
+  })
+
+  /**
+   * 原始失败形状：画布页处于前台时，会话正文中选中文字按 Ctrl+C 复制的是画布节点，Backspace 删除画布节点，
+   * 其他位置的按钮上按 Space 被拦截为平移、无法触发该按钮。
+   */
+  test('焦点与指针都不在画布区时不处理快捷键，指针移入画布区后生效', async () => {
+    const { host, server, refs } = await mount(FILES)
+    pointer(stageOf(host), 'pointermove', 10, 10)
+    pointer(node(host, refs.$a!), 'pointerdown', 10, 10)
+    pointer(stageOf(host), 'pointerup', 10, 10)
+    stageOf(host).dispatchEvent(new PointerEvent('pointerleave'))
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    outside.focus()
+    const press = (init: KeyboardEventInit) => {
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+      outside.dispatchEvent(event)
+      return event
+    }
+    expect(press({ key: 'c', ctrlKey: true }).defaultPrevented).toBe(false)
+    expect(press({ key: 'Backspace' }).defaultPrevented).toBe(false)
+    expect(press({ key: ' ', code: 'Space' }).defaultPrevented).toBe(false)
+    expect(stageOf(host).classList.contains('panning')).toBe(false)
+    expect(press({ key: 'a', ctrlKey: true }).defaultPrevented).toBe(false)
+    await nextTurn()
+    expect(server.ops).toEqual([])
+    expect(node(host, refs.$a!).classList.contains('selected')).toBe(true)
+    expect(node(host, refs.$b!).classList.contains('selected')).toBe(false)
+
+    pointer(stageOf(host), 'pointermove', 10, 10)
+    expect(press({ key: 'Backspace' }).defaultPrevented).toBe(true)
+    await waitFor(
+      () => server.ops.length === 1,
+      () => JSON.stringify(server.ops),
+    )
+    expect(server.ops[0]).toEqual([{ op: 'remove', id: refs.$a! }])
   })
 
   test('输入控件中空格的按下、重复与松开不被画布拦截', async () => {
@@ -4363,6 +4401,7 @@ describe('画布：导航与选择的快捷键', () => {
 
   test('长按空格时窗口失焦会退出平移，恢复焦点后的左键拖动仍为框选', async () => {
     const { host } = await mount(FILES)
+    pointer(stageOf(host), 'pointermove', 100, 100)
     spaceKey(window, 'keydown')
     expect(stageOf(host).classList.contains('panning')).toBe(true)
     window.dispatchEvent(new Event('blur'))
@@ -4430,6 +4469,7 @@ describe('画布：导航与选择的快捷键', () => {
 
   test('Ctrl+A 全选；Shift+2 缩放到选中', async () => {
     const { host, refs } = await mount(FILES)
+    pointer(stageOf(host), 'pointermove', 10, 10)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true }))
     await waitFor(
       () => node(host, refs.$b!).classList.contains('selected'),
@@ -4877,6 +4917,7 @@ describe('画布：复制、剪切、粘贴', () => {
 
   test('Ctrl+C 后粘贴：添加副本并选中副本，原节点不变', async () => {
     const { host, server, refs } = await mount(FILES)
+    pointer(host.querySelector('.canvas-stage')!, 'pointermove', 10, 10)
     pointer(node(host, refs.$a!), 'pointerdown', 10, 10)
     pointer(host.querySelector('.canvas-stage')!, 'pointerup', 10, 10)
     key('c')
@@ -4902,6 +4943,7 @@ describe('画布：复制、剪切、粘贴', () => {
       ...CARD,
       { op: 'connect', from: '$a', to: '$v', role: 'reference' },
     ])
+    pointer(host.querySelector('.canvas-stage')!, 'pointermove', 10, 10)
     pointer(node(host, refs.$v!), 'pointerdown', 10, 10)
     pointer(host.querySelector('.canvas-stage')!, 'pointerup', 10, 10)
     key('d')
@@ -4925,7 +4967,8 @@ describe('画布：复制、剪切、粘贴', () => {
   })
 
   test('系统剪贴板中有图片时粘贴即上传', async () => {
-    const { server } = await mount(FILES)
+    const { host, server } = await mount(FILES)
+    pointer(host.querySelector('.canvas-stage')!, 'pointermove', 10, 10)
     paste([new File(['x'], '截图.png', { type: 'image/png' })])
     await waitFor(
       () => server.uploads.length === 1,
@@ -5099,6 +5142,7 @@ describe('画布：连线', () => {
       { op: 'connect', from: '$a', to: '$v', role: 'reference' },
     ])
     const hit = host.querySelector<SVGPathElement>('.canvas-edge-hit')!
+    pointer(host.querySelector('.canvas-stage')!, 'pointermove', 10, 10)
     pointer(hit as unknown as HTMLElement, 'pointerdown', 10, 10)
     await waitFor(
       () => !!host.querySelector('.canvas-edges path.selected'),
@@ -5740,6 +5784,7 @@ describe('画布：时间线', () => {
     )
     expect(host.querySelector(`[data-edge="clip:${refs.$t!}:${refs.$v!}"]`)).toBeNull()
     const hit = host.querySelector<SVGPathElement>(`.canvas-edge-hit[data-edge="${line}"]`)!
+    pointer(host.querySelector('.canvas-stage')!, 'pointermove', 10, 10)
     pointer(hit as unknown as HTMLElement, 'pointerdown', 10, 10)
     await waitFor(
       () => !!host.querySelector('.canvas-edges path.selected'),
@@ -5900,6 +5945,7 @@ describe('画布：时间线', () => {
     const { host, server, refs } = await mount(TIMELINE)
     const { sessionOf } = await import('./timeline.ts')
     const tl = node(host, refs.$t!)
+    pointer(host.querySelector('.canvas-stage')!, 'pointermove', 10, 10)
     pointer(tl.querySelector('.canvas-tl-bar')!, 'pointerdown', 10, 10)
     pointer(host.querySelector('.canvas-stage')!, 'pointerup', 10, 10)
     await waitFor(

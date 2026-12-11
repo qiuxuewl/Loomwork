@@ -137,8 +137,16 @@ const SHORTCUTS: {
 ]
 
 /**
- * 画布的按键处理。监听注册在窗口上，只在本页可见且按键不在输入框或编辑框中时生效：
- * 画布本身不获取焦点，点击画布之后焦点仍可能在其他元素上。
+ * 窗口上的按键与粘贴是否交给画布：事件目标在画布区内，或指针位于画布区上（`pointerAt` 在指针离开画布区时为 null）。
+ * 画布本身不获取焦点，点击画布之后焦点仍可能在其他元素上，因此不能只按焦点判定；
+ * 也不能只按本页是否可见判定：会话正文中选中文字后按 Ctrl+C 会复制画布节点，其他位置的按钮上按 Space 不触发该按钮。
+ */
+const owns = (canvas: CanvasController, e: Event): boolean =>
+  canvas.pointerAt !== null || (e.target instanceof Node && canvas.stage.contains(e.target))
+
+/**
+ * 画布的按键处理。监听注册在窗口上，只在本页可见、按键属于画布（`owns`）且不在输入框或编辑框中时生效。
+ * 全屏时间线覆盖整个窗口，只处理撤销与重做。
  */
 export const onKeyDown = (canvas: CanvasController, e: KeyboardEvent) => {
   if (!canvas.props.active) return
@@ -154,6 +162,7 @@ export const onKeyDown = (canvas: CanvasController, e: KeyboardEvent) => {
     }
     return
   }
+  if (!owns(canvas, e)) return
   const mod = e.ctrlKey || e.metaKey
   const key = e.key.toLowerCase()
   for (const s of SHORTCUTS) {
@@ -233,7 +242,7 @@ export const pasteNodes = async (
 
 /** 粘贴：系统剪贴板中有文件（截图、复制的图片）时上传，否则粘贴本应用剪贴板中的节点。 */
 export const onPaste = (canvas: CanvasController, e: ClipboardEvent) => {
-  if (!canvas.props.active) return
+  if (!canvas.props.active || !owns(canvas, e)) return
   const target = e.target instanceof Element ? e.target : null
   if (target?.closest('input, textarea, [contenteditable="true"], [contenteditable=""]')) return
   const withInputs = canvas.pasteWithInputs
