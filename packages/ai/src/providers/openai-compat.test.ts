@@ -20,7 +20,13 @@ import { join } from 'node:path'
 import { channelVendorOf } from '@qywork/core'
 import { lookupModel, unknownModel } from '../catalog.ts'
 import { ProviderError } from '../errors.ts'
-import type { ChatRequest, ProviderProfile, ToolSchema, WireMessage } from '../types.ts'
+import type {
+  ChatRequest,
+  ProviderProfile,
+  ToolSchema,
+  WireMessage,
+  WireToolCall,
+} from '../types.ts'
 import {
   createThinkingSplitter,
   dashScopeMediaHeaders,
@@ -1447,6 +1453,65 @@ describe('无名工具调用', () => {
       expect(run()).rejects.toThrow(/工具调用缺少名称/)
     } finally {
       await drop.stop(true)
+    }
+  })
+})
+
+describe('续传分片的空 id', () => {
+  /**
+   * 原始失败形状：续传分片的 id 为 null（`fixtures/mimo-flash-tool-union.sse` 的分片形状，名称同为 null），
+   * 参数闭合之后同一序号再到达一个参数为空串的分片。null 与空串被当作新的 id，多出一次参数为空的同名调用。
+   */
+  test.each([null, ''])('参数闭合后 id 为 %p 的空分片不构成新的调用', async (emptyId) => {
+    const chunk = (id: string | null, args: string, name: string | null) =>
+      `data: ${JSON.stringify({
+        choices: [
+          {
+            index: 0,
+            delta: {
+              content: null,
+              tool_calls: [{ index: 0, id, function: { arguments: args, name }, type: 'function' }],
+            },
+            finish_reason: null,
+          },
+        ],
+      })}\n\n`
+    const body =
+      chunk('call_1', '', 'browser_tabs') +
+      chunk(emptyId, '{"action": "list"', null) +
+      chunk(emptyId, '}', null) +
+      chunk(emptyId, '', null) +
+      'data: {"choices":[{"index":0,"delta":{"content":null,"tool_calls":null},"finish_reason":"tool_calls"}]}\n\n' +
+      'data: [DONE]\n\n'
+    const endpoint = Bun.serve({
+      port: 0,
+      fetch: () => new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+    })
+    try {
+      const adapter = new OpenAICompatAdapter(
+        {
+          kind: 'openai_chat_completions',
+          apiKey: 'sk-x',
+          model: 'model-x',
+          baseUrl: `http://127.0.0.1:${endpoint.port}/v1`,
+        },
+        unknownModel('model-x', 'openai_chat_completions'),
+      )
+      const calls: WireToolCall[] = []
+      for await (const ev of adapter.stream({
+        model: 'model-x',
+        system: [],
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [],
+        maxOutputTokens: 64,
+      })) {
+        if (ev.type === 'tool_calls') calls.push(...ev.calls)
+      }
+      expect(calls.map((c) => [c.id, c.name, c.arguments])).toEqual([
+        ['call_1', 'browser_tabs', { action: 'list' }],
+      ])
+    } finally {
+      await endpoint.stop(true)
     }
   })
 })

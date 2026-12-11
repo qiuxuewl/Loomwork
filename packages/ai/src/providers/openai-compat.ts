@@ -242,25 +242,27 @@ export class OpenAICompatAdapter implements LlmAdapter {
         for (const tc of delta.tool_calls ?? []) {
           const idx: number = tc.index ?? 0
           const argsDelta: string = tc.function?.arguments ?? ''
+          // 续传分片的 id 为 null 或空串，与省略同义，不是新的 id。
+          const tcId = tc.id || undefined
           const prev = slotOfIndex.get(idx)
           let slot = prev === undefined ? undefined : partial.get(prev)
           // 该序号的参数已闭合时，再到达的参数或新的 id 属于下一次调用。第三方接口省略名称时沿用同一名称：
           // 它按工具名分配序号，不同工具的调用分属不同序号。
           const next =
             slot?.scanner.closed === true &&
-            (argsDelta.trim() !== '' || (tc.id !== undefined && tc.id !== slot.id))
+            (argsDelta.trim() !== '' || (tcId !== undefined && tcId !== slot.id))
           if (!slot || next) {
             const key = prev === undefined ? idx * CALLS_PER_INDEX : prev + 1
             const name = tc.function?.name ?? slot?.name ?? ''
             // 省略 id 时按该序号第一次调用的 id 编号，保证本次响应内各调用的 id 互不相同。
             const first = partial.get(idx * CALLS_PER_INDEX)
-            const id = tc.id ?? (first ? `${first.id}_${key % CALLS_PER_INDEX}` : `call_${idx}`)
+            const id = tcId ?? (first ? `${first.id}_${key % CALLS_PER_INDEX}` : `call_${idx}`)
             slot = { id, name, json: '', scanner: new ArgumentsScanner() }
             partial.set(key, slot)
             slotOfIndex.set(idx, key)
           }
           // 名字有时分片到达，须补齐；id 同理。
-          if (tc.id) slot.id = tc.id
+          if (tcId) slot.id = tcId
           if (tc.function?.name) slot.name = tc.function.name
           const signature = tc.extra_content?.google?.thought_signature
           if (typeof signature === 'string' && signature) slot.signature = signature
@@ -914,7 +916,7 @@ interface CompatChunk {
       extra_content?: GoogleSignatureContent
       tool_calls?: {
         index?: number
-        id?: string
+        id?: string | null
         function?: { name?: string; arguments?: string }
         extra_content?: GoogleSignatureContent
       }[]
