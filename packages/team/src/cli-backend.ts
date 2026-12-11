@@ -31,17 +31,25 @@ import {
 import { createCliOutput } from './cli-output.ts'
 import type { CliAgent } from './types.ts'
 
-/** npm 的 Windows 入口经 Node 直接启动，避免 cmd.exe 重新解释多行提示词与特殊字符。 */
+/**
+ * npm 的 Windows 入口（`.cmd`）解析为它启动的程序：原生程序直接启动，JS 入口经 Node 启动。
+ *
+ * 不能经 cmd.exe 启动：cmd.exe 会重新解释参数中的换行、引号、`&` 与 `%`，Bun 因此拒绝向 .cmd/.bat 传递
+ * 含这些字符的参数（「contains a cmd.exe special character」），而提示词必然含换行（`REPORT_CONTRACT`）。
+ * 两种入口都要识别：原生程序的入口只有一行 `"%dp0%\node_modules\…\x.exe"   %*`，没有 `_prog`。
+ */
 async function commandFor(command: string, args: string[]): Promise<string[]> {
   if (process.platform !== 'win32' || !command.toLowerCase().endsWith('.cmd')) {
     return [command, ...args]
   }
   const shim = await readFile(command, 'utf8')
+  const base = dirname(command)
+  const native = shim.match(/^"%dp0%\\(node_modules\\[^"\r\n]+\.exe)" +%\*\r?$/im)?.[1]
+  if (native) return [join(base, native), ...args]
   const entry = shim.match(
     /^endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & "%_prog%" +"%dp0%\\(node_modules\\[^"\r\n]+)" %\*\r?$/m,
   )?.[1]
   if (!entry || !shim.includes('SET "_prog=node"')) return [command, ...args]
-  const base = dirname(command)
   const localNode = join(base, 'node.exe')
   const node = (await stat(localNode).catch(() => null))?.isFile()
     ? localNode

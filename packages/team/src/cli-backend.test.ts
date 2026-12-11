@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { extract, runCli } from './cli-backend.ts'
@@ -270,6 +270,57 @@ describe('回执约定', () => {
     expect(args[1]).toContain('### 回执')
     expect(args[2]).toBe('--tail')
     expect(await Bun.file(join(root, 'injected.txt')).exists()).toBe(false)
+  })
+
+  /**
+   * 原始失败形状：npm 为原生程序生成的入口只有一行 `"%dp0%\node_modules\…\x.exe" %*`，没有 `_prog`，
+   * 未被识别时按 .cmd 启动，Bun 拒绝传递含换行的提示词（「contains a cmd.exe special character」），
+   * 派发给该 CLI 的每一项任务都在启动时失败。替身是复制的 node.exe，不启动真实的 CLI。
+   */
+  test('Windows npm 入口指向原生程序时直接启动该程序，提示词原样传递', async () => {
+    if (process.platform !== 'win32') return
+    const node = Bun.which('node.exe')
+    if (!node) throw new Error('本测试需要 Node.js 作为替身程序')
+    const root = await mkdtemp(join(tmpdir(), 'qy-cli-native-'))
+    try {
+      const bin = join(root, 'npm prefix')
+      await mkdir(join(bin, 'node_modules', '@fake', 'cli', 'bin'), { recursive: true })
+      await copyFile(node, join(bin, 'node_modules', '@fake', 'cli', 'bin', 'fake.exe'))
+      const command = join(bin, 'fake.cmd')
+      await writeFile(
+        command,
+        [
+          '@ECHO off',
+          'GOTO start',
+          ':find_dp0',
+          'SET dp0=%~dp0',
+          'EXIT /b',
+          ':start',
+          'SETLOCAL',
+          'CALL :find_dp0',
+          '"%dp0%\\node_modules\\@fake\\cli\\bin\\fake.exe"   %*',
+          '',
+        ].join('\r\n'),
+      )
+      const prompt =
+        '第一行\r\n" & echo injected>injected.txt & rem "\n%PATH% !PATH! | <> ^ () 中文'
+      const got = await runCli(
+        {
+          ...echo,
+          command,
+          args: ['-e', 'process.stdout.write(JSON.stringify(process.argv.slice(1)))', '{prompt}'],
+        },
+        { prompt, workspaceRoot: root, signal: new AbortController().signal },
+      )
+      expect(got.ok).toBe(true)
+      const args = JSON.parse(got.output) as string[]
+      expect(args).toHaveLength(1)
+      expect(args[0]?.startsWith(prompt)).toBe(true)
+      expect(args[0]).toContain('### 回执')
+      expect(await Bun.file(join(root, 'injected.txt')).exists()).toBe(false)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   test('任务原文在前，约定追加在后', async () => {
