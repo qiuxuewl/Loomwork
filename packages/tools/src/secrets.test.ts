@@ -127,6 +127,21 @@ describe('scrubEnv 的两条判据', () => {
     expect(scrubEnv(env, { values: [] }, { allow: ['DATABASE_URL'] })).toEqual(env)
   })
 
+  /** 原始失败形状：值为 `http://<用户>:<密码>@<代理>:3128` 的代理变量按带密码的 URL 被剥离，经代理联网的命令连接失败。 */
+  test('带密码的代理地址照常传入子进程，其余带密码的 URL 仍被剥离', () => {
+    const proxy = 'http://alice:pw123456@proxy.example.com:3128'
+    const proxies = {
+      HTTP_PROXY: proxy,
+      HTTPS_PROXY: proxy,
+      ALL_PROXY: proxy,
+      http_proxy: proxy,
+      https_proxy: proxy,
+      all_proxy: proxy,
+    }
+    const env = { ...proxies, PIP_INDEX_URL: 'https://user:abc12345@pypi.example.com/simple' }
+    expect(scrubEnv(env, { values: [] })).toEqual(proxies)
+  })
+
   test('CREDENTIAL_NAME_PATTERN 连续 test 多个名字结果稳定', () => {
     // 带 g 标志的正则会保留 lastIndex，第二次 test 同一名称时返回 false。
     // 这类漏判具有随机性，必须由测试锁定。

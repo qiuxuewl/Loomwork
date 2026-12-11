@@ -81,6 +81,7 @@ export const CREDENTIAL_NAME_PATTERN =
  *
  * 只用于环境变量，不加入输出脱敏的形状（`CREDENTIAL_SHAPES`）：配置文件中常见本地开发用的
  * `postgres:postgres@localhost`，读取时替换为标记后，模型据此修改文件会把标记写回文件。
+ * 代理变量不按此规则剥离，见 `ESSENTIAL_ENV_NAMES`。
  */
 const CREDENTIAL_URL = /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:[^\s/@]+@/i
 
@@ -90,6 +91,10 @@ const CREDENTIAL_URL = /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:[^\s/@]+@/i
  * 缺少 `PATH` 时命令无法定位可执行文件，缺少 `SYSTEMROOT` 时 Windows 上 DNS 解析失败。
  * 设立此名单的直接原因是 `PWD`：它在 shell 中表示当前目录，却命中上方模式中的
  * password 缩写。名单只豁免后备判据（变量名与带密码的 URL）；值命中 secret 时仍需处理，见 `scrubEnv`。
+ *
+ * 代理变量（`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`，小写写法按同名处理）的值常为 `http://<用户>:<密码>@<代理>:<端口>`：
+ * 按带密码的 URL 剥离后，经代理联网的命令（npm、pip、git）连接失败，结果中没有指向剥离的提示。
+ * 它们是网络配置，不要移出本名单；代理密码随之进入子进程。
  */
 export const ESSENTIAL_ENV_NAMES: ReadonlySet<string> = new Set([
   'PATH',
@@ -122,6 +127,9 @@ export const ESSENTIAL_ENV_NAMES: ReadonlySet<string> = new Set([
   'PROGRAMFILES',
   'PROCESSOR_ARCHITECTURE',
   'NUMBER_OF_PROCESSORS',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
 ])
 
 export interface ScrubOptions {
