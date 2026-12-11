@@ -371,7 +371,8 @@ impl BrowserHost {
         }
     }
 
-    /// 发送一条事件帧。socket 写入在锁外执行：它是阻塞写入，持有锁时会同时阻塞主线程。
+    /// 发送一条事件帧。发送只把帧放入连接的发送队列（`ws.rs`），不在调用线程上写 socket：
+    /// WebView2 的事件回调在主线程上调用本函数。
     fn emit(&self, event: &'static str, tab_id: String, fill: impl FnOnce(&mut EventFrame)) {
         let (sender, epoch, seq) = {
             let mut state = self.state.lock().expect("宿主状态锁被污染");

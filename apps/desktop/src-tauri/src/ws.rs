@@ -4,12 +4,14 @@
 //! 只覆盖宿主连接需要的形式：明文 `ws://127.0.0.1`、文本帧、客户端掩码。
 //! 不实现扩展协商、permessage-deflate、分片发送。
 //!
-//! 读写使用两个 `TcpStream` 句柄：读取在专用线程上阻塞，写入由请求线程加锁发出。
-//! 关闭使用 `shutdown`，读线程因此从阻塞中返回，不依赖标志位轮询。
+//! 读写使用两个 `TcpStream` 句柄：读取在专用线程上阻塞，写入由每个连接的发送线程执行。
+//! 发送线程关闭 socket 时读线程随之从阻塞中返回，不依赖标志位轮询。
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const OP_CONTINUATION: u8 = 0x0;
 const OP_TEXT: u8 = 0x1;
@@ -22,9 +24,20 @@ const OP_PONG: u8 = 0xA;
 /// 超限即判定为协议错误并断开，不为畸形帧分配任意大的缓冲区。
 const MAX_FRAME_BYTES: u64 = 8 * 1024 * 1024;
 
-/// 发送端。掩码状态与写句柄使用同一把锁，保证一帧的头部与正文之间不会插入另一帧。
+/// 发送线程写出一帧的期限。对端在本机，超过该时长仍无法写出说明对端已停止读取：发送线程关闭连接，
+/// 连接按断开处理，由宿主的连接线程重连。不要去掉期限：没有期限时发送线程无限期阻塞，连接既不断开也不再发出任何帧。
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 待写出的一帧：操作码与载荷。
+type Outgoing = (u8, Vec<u8>);
+
+/// 发送端。帧放入队列后立即返回，由该连接唯一的发送线程按入队顺序写出，一帧的头部与正文之间不会插入另一帧。
+///
+/// 不要改为在调用线程上加锁写入：对端停止读取时写入无限期阻塞，而 WebView2 的事件回调在主线程上发送事件帧，
+/// 主线程随之阻塞；`shutdown` 也会阻塞于同一把锁。
 pub struct WsSender {
-    inner: Mutex<(TcpStream, u64)>,
+    /// 为 `None` 表示已关闭，此后的发送立即失败。锁只在入队与关闭时持有，不在写入期间持有。
+    queue: Mutex<Option<Sender<Outgoing>>>,
 }
 
 pub struct WsClient {
@@ -62,38 +75,75 @@ fn io_err(msg: impl Into<String>) -> std::io::Error {
 }
 
 impl WsSender {
+    /// 在 `stream` 上启动发送线程。`mask_state` 是掩码源的当前值，`write_timeout` 是写出一帧的期限。
+    fn start(stream: TcpStream, mask_state: u64, write_timeout: Duration) -> std::io::Result<Arc<Self>> {
+        stream.set_write_timeout(Some(write_timeout))?;
+        let (queue, frames) = channel();
+        std::thread::Builder::new()
+            .name("ws-writer".into())
+            .spawn(move || write_frames(stream, mask_state, frames))?;
+        Ok(Arc::new(Self {
+            queue: Mutex::new(Some(queue)),
+        }))
+    }
+
+    /// 把一条文本帧放入发送队列。不等待写出；连接已关闭时返回错误。
     pub fn send_text(&self, text: &str) -> std::io::Result<()> {
         self.send_frame(OP_TEXT, text.as_bytes())
     }
 
     fn send_frame(&self, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
-        let mut guard = self.inner.lock().map_err(|_| io_err("写句柄被污染"))?;
-        let (stream, mask_state) = &mut *guard;
-        let mask = next_mask(mask_state);
-        let mut frame = Vec::with_capacity(payload.len() + 14);
-        frame.push(0x80 | opcode);
-        let len = payload.len();
-        if len < 126 {
-            frame.push(0x80 | len as u8);
-        } else if len <= u16::MAX as usize {
-            frame.push(0x80 | 126);
-            frame.extend_from_slice(&(len as u16).to_be_bytes());
-        } else {
-            frame.push(0x80 | 127);
-            frame.extend_from_slice(&(len as u64).to_be_bytes());
+        let guard = self.queue.lock().map_err(|_| io_err("发送队列锁被污染"))?;
+        match guard.as_ref() {
+            Some(queue) if queue.send((opcode, payload.to_vec())).is_ok() => Ok(()),
+            _ => Err(std::io::Error::new(ErrorKind::NotConnected, "连接已关闭")),
         }
-        frame.extend_from_slice(&mask);
-        frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
-        stream.write_all(&frame)?;
-        stream.flush()
     }
 
-    /// 断开底层连接。读线程随之从阻塞中返回。
+    /// 关闭连接：不再接受新的帧，发送线程写完已入队的帧（每帧至多 `WRITE_TIMEOUT`）后关闭 socket，
+    /// 读线程随之从阻塞中返回。立即返回，不等待写出，可以在主线程调用；可重复调用。
     pub fn shutdown(&self) {
-        if let Ok(guard) = self.inner.lock() {
-            let _ = guard.0.shutdown(Shutdown::Both);
+        if let Ok(mut guard) = self.queue.lock() {
+            guard.take();
         }
     }
+}
+
+/// 发送线程：按入队顺序写出各帧。队列关闭（`shutdown`）或写入失败（含超过期限）后关闭 socket；
+/// 线程结束时队列的接收端随之释放，此后的发送返回错误。
+fn write_frames(mut stream: TcpStream, mut mask_state: u64, frames: Receiver<Outgoing>) {
+    for (opcode, payload) in frames {
+        if let Err(e) = write_frame(&mut stream, &mut mask_state, opcode, &payload) {
+            log::warn!("WebSocket 写入失败，关闭连接：{e}");
+            break;
+        }
+    }
+    let _ = stream.shutdown(Shutdown::Both);
+}
+
+fn write_frame(
+    stream: &mut TcpStream,
+    mask_state: &mut u64,
+    opcode: u8,
+    payload: &[u8],
+) -> std::io::Result<()> {
+    let mask = next_mask(mask_state);
+    let mut frame = Vec::with_capacity(payload.len() + 14);
+    frame.push(0x80 | opcode);
+    let len = payload.len();
+    if len < 126 {
+        frame.push(0x80 | len as u8);
+    } else if len <= u16::MAX as usize {
+        frame.push(0x80 | 126);
+        frame.extend_from_slice(&(len as u16).to_be_bytes());
+    } else {
+        frame.push(0x80 | 127);
+        frame.extend_from_slice(&(len as u64).to_be_bytes());
+    }
+    frame.extend_from_slice(&mask);
+    frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+    stream.write_all(&frame)?;
+    stream.flush()
 }
 
 impl WsClient {
@@ -146,7 +196,7 @@ impl WsClient {
 
         Ok(Self {
             reader,
-            sender: Arc::new(WsSender { inner: Mutex::new((write_half, mask_state)) }),
+            sender: WsSender::start(write_half, mask_state, WRITE_TIMEOUT)?,
         })
     }
 
@@ -260,8 +310,112 @@ impl Reconnect {
 
 #[cfg(test)]
 mod tests {
-    use super::{base64, Reconnect};
-    use std::time::Duration;
+    use super::{base64, Reconnect, WsSender, OP_TEXT};
+    use std::io::{ErrorKind, Read};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// 本机的一对已连接 socket：第一个交给发送端，第二个是对端。
+    fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        (client, peer)
+    }
+
+    /// 在对端读取一帧客户端帧，去掉掩码后返回操作码与载荷。
+    fn read_frame(peer: &mut TcpStream) -> (u8, Vec<u8>) {
+        let mut head = [0u8; 2];
+        peer.read_exact(&mut head).unwrap();
+        assert_eq!(head[1] & 0x80, 0x80, "客户端帧必须带掩码");
+        let len = match head[1] & 0x7F {
+            126 => {
+                let mut ext = [0u8; 2];
+                peer.read_exact(&mut ext).unwrap();
+                u64::from(u16::from_be_bytes(ext))
+            }
+            127 => {
+                let mut ext = [0u8; 8];
+                peer.read_exact(&mut ext).unwrap();
+                u64::from_be_bytes(ext)
+            }
+            n => u64::from(n),
+        };
+        let mut mask = [0u8; 4];
+        peer.read_exact(&mut mask).unwrap();
+        let mut payload = vec![0u8; len as usize];
+        peer.read_exact(&mut payload).unwrap();
+        for (i, byte) in payload.iter_mut().enumerate() {
+            *byte ^= mask[i % 4];
+        }
+        (head[0] & 0x0F, payload)
+    }
+
+    /// 三种长度编码（7 位、16 位、64 位）的帧按发送顺序到达，载荷与原文相同。
+    #[test]
+    fn frames_arrive_in_order_with_each_length_encoding() {
+        let (client, mut peer) = pair();
+        let sender = WsSender::start(client, 7, Duration::from_secs(5)).unwrap();
+        let texts = ["hello".to_owned(), "a".repeat(200), "长".repeat(30_000)];
+        for text in &texts {
+            sender.send_text(text).unwrap();
+        }
+        for text in &texts {
+            assert_eq!(read_frame(&mut peer), (OP_TEXT, text.as_bytes().to_vec()));
+        }
+        sender.shutdown();
+        assert!(sender.send_text("closed").is_err());
+    }
+
+    /// 原始失败形状：对端停止读取后，写入在调用线程上无限期阻塞（WebView2 的事件回调在主线程上发送，窗口随之失去响应），
+    /// `shutdown` 也阻塞于写入持有的同一把锁。发送的数据量远超两端的 socket 缓冲区，对端不读取时写入必然阻塞。
+    #[test]
+    fn a_peer_that_stops_reading_blocks_neither_the_sender_nor_shutdown() {
+        let (client, _peer) = pair();
+        let sender = WsSender::start(client, 7, Duration::from_millis(300)).unwrap();
+        let payload = "x".repeat(1024 * 1024);
+        let (done, returned) = std::sync::mpsc::channel();
+        let caller = Arc::clone(&sender);
+        std::thread::spawn(move || {
+            for _ in 0..64 {
+                let _ = caller.send_text(&payload);
+            }
+            let _ = done.send(());
+        });
+        returned
+            .recv_timeout(Duration::from_secs(2))
+            .expect("对端停止读取时发送阻塞了调用线程");
+
+        // 写入超过期限后发送线程关闭连接，此后的发送返回错误。
+        let started = Instant::now();
+        while sender.send_text("probe").is_ok() {
+            assert!(started.elapsed() < Duration::from_secs(5), "写入超过期限后连接仍未关闭");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // 写入阻塞期间关闭：`shutdown` 立即返回，不等待写出。
+        let (client, mut peer) = pair();
+        let sender = WsSender::start(client, 7, Duration::from_secs(60)).unwrap();
+        for _ in 0..64 {
+            sender.send_text(&"y".repeat(1024 * 1024)).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        sender.shutdown();
+        assert!(started.elapsed() < Duration::from_millis(500), "写入阻塞时 shutdown 被阻塞");
+        assert!(sender.send_text("closed").is_err());
+        // 已入队的帧照常写出：对端恢复读取后收到全部帧，随后读取到连接结束。
+        for _ in 0..64 {
+            assert_eq!(read_frame(&mut peer).1.len(), 1024 * 1024);
+        }
+        let mut rest = [0u8; 1];
+        match peer.read(&mut rest) {
+            Ok(0) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => {}
+            other => panic!("已入队的帧写完后连接未关闭：{other:?}"),
+        }
+    }
 
     /// 原始失败形状：连接成功一次后间隔不归零，下一次断开直接等待上限值。
     #[test]
