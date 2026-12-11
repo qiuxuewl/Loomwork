@@ -100,14 +100,19 @@ async function startServe(home: string, workspace: string) {
   void (async () => {
     for await (const chunk of proc.stdout) output += new TextDecoder().decode(chunk)
   })()
-  void new Response(proc.stderr).text()
+  const stderr = proc.stderr.getReader()
+  void (async () => {
+    while (!(await stderr.read()).done) {}
+  })()
   await until(() => /QYWORK_PORT=\d+/.test(output), '未输出就绪回执')
   const port = Number(/QYWORK_PORT=(\d+)/.exec(output)?.[1])
   const send = (line: string) => {
     proc.stdin.write(`${line}\n`)
     proc.stdin.flush()
   }
-  return { proc, port, token, send, base: `http://127.0.0.1:${port}` }
+  /** 关闭 stderr 管道的读取端，与外壳退出时相同：其后服务写入 stderr 以 EPIPE 失败。 */
+  const closeStderr = () => stderr.cancel()
+  return { proc, port, token, send, closeStderr, base: `http://127.0.0.1:${port}` }
 }
 
 async function fixtureDirs(name: string) {
@@ -154,6 +159,36 @@ test('标准输入结束不停止服务', async () => {
     expect(await exitWithin(serve.proc, 1_000)).toBeNull()
     const health = await fetch(`${serve.base}/api/health`, { signal: AbortSignal.timeout(2000) })
     expect(health.status).toBe(200)
+  } finally {
+    killTree(serve.proc.pid)
+    await serve.proc.exited
+  }
+}, 30_000)
+
+/**
+ * 原始失败形状：外壳退出后 stderr 管道断开，WebSocket 关闭时写入的日志镜像到 stderr，以 EPIPE 失败；
+ * Bun 把它报告为未处理的拒绝，进程级处理随之退出进程，停止流程不执行。
+ */
+test('stderr 管道断开后写入日志不退出进程，日志照常写入文件，stop 照常收尾', async () => {
+  const { home, workspace } = await fixtureDirs('epipe')
+  await writeFile(join(home, 'config.json'), '{}')
+  const serve = await startServe(home, workspace)
+  try {
+    await serve.closeStderr()
+    const ws = new WebSocket(`ws://127.0.0.1:${serve.port}/stream?origin=desktop`)
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve()
+      ws.onerror = () => reject(new Error('连接应当能建立'))
+    })
+    ws.close()
+    const log = join(home, 'logs', 'qy.log')
+    await until(async () => (await readFile(log, 'utf8')).includes('[ws] close'), '未记录关闭')
+    expect(await exitWithin(serve.proc, 1_000)).toBeNull()
+    const health = await fetch(`${serve.base}/api/health`, { signal: AbortSignal.timeout(2000) })
+    expect(health.status).toBe(200)
+    serve.send('stop')
+    expect(await exitWithin(serve.proc, 10_000)).toBe(0)
+    expect(await readFile(log, 'utf8')).toContain('[server] 停止服务')
   } finally {
     killTree(serve.proc.pid)
     await serve.proc.exited

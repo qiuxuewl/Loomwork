@@ -31,20 +31,34 @@ export function fileLogSink(
   let fd = openSync(path, 'a')
   let size = fstatSync(fd).size
 
+  /*
+   * 只保留上一份：日志不是账本，两份足以回溯一次故障。
+   *
+   * 先改名、打开新文件，最后才关闭原句柄：改名失败（`.1` 被其他程序占用）时原句柄仍然有效。
+   * 不要改为先关闭再改名：改名失败时留下已关闭的句柄，此后每次写入都以 EBADF 失败。
+   * Windows 上 Bun 打开的文件在打开期间可以改名（Bun 1.4 实测）。
+   */
   const rotate = (): void => {
-    closeSync(fd)
-    // 只保留上一份：日志不是账本，两份足以回溯一次故障。
     renameSync(path, `${path}.1`)
-    fd = openSync(path, 'a')
+    const next = openSync(path, 'a')
+    closeSync(fd)
+    fd = next
     size = 0
   }
 
+  // 先写入文件再镜像：镜像失败不影响文件中的记录。
   const sink = ((record) => {
     const line = `${formatLogLine(record)}\n`
-    if (mirror) process.stderr.write(line)
     const bytes = Buffer.byteLength(line)
-    if (size > 0 && size + bytes > maxBytes) rotate()
+    if (size > 0 && size + bytes > maxBytes) {
+      try {
+        rotate()
+      } catch {
+        // 改名失败时本条继续追加到当前文件，下一条再次尝试轮转：超出上限的代价小于丢失日志。
+      }
+    }
     size += writeSync(fd, line)
+    if (mirror) process.stderr.write(line)
   }) as FileLogSink
   sink.path = path
   sink.close = () => closeSync(fd)

@@ -420,6 +420,11 @@ async function runServe(args: string[]): Promise<number> {
   }
   process.on('uncaughtException', (err) => die('未捕获异常', err))
   process.on('unhandledRejection', (reason) => die('未处理的 Promise 拒绝', reason))
+  /*
+   * stderr 写入失败时丢弃该次输出，日志文件照常写入。外壳退出后管道断开，写入以 EPIPE 失败：没有 `error` 监听时
+   * Bun 把它报告为未处理的拒绝，上一行的处理随之退出进程，停止流程（`watchParent`、标准输入的 `stop`）不执行。
+   */
+  process.stderr.on('error', () => {})
   const config = await loadConfig()
   startupStage('打开账本')
 
