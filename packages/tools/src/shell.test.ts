@@ -934,6 +934,92 @@ describe('后台命令的输出缓冲', () => {
 })
 
 /**
+ * 原始失败形状：前台命令的输出逐片累加进结果，不设上限；`yes` 在前台等待的 2 秒内使进程内存增长 838 MB。
+ * 前台与后台使用同一份输出缓冲，保留量不随输出总量增长，丢弃量写入结果，保留的结尾完整落入正文库。
+ */
+describe('前台命令的输出缓冲', () => {
+  test('输出超过保留上限时只保留最近的一段，结果写明丢弃的字符数，保留部分完整落盘', async () => {
+    const found = commandShell()
+    if (!found) throw new Error('本机未找到 bash、pwsh 或 powershell，无法执行本测试')
+    const root = await mkdtemp(join(tmpdir(), 'qywork-shell-flood-'))
+    const binDir = await mkdtemp(join(tmpdir(), 'qywork-shell-flood-bin-'))
+    const script = join(binDir, 'flood.ts').replaceAll('\\', '/')
+    const total = 3_000_000
+    await writeFile(
+      script,
+      `for (let i = 0; i < ${total / 100_000 - 1}; i++) process.stdout.write('x'.repeat(100_000))\n` +
+        `process.stdout.write('y'.repeat(99_996) + '结尾标记')\n`,
+    )
+    const bodies: string[] = []
+    const ctx = {
+      workspaceRoot: root,
+      signal: new AbortController().signal,
+      conversationId: 'cv_flood',
+      contextWindow: 200_000,
+      density: DEFAULT_DENSITY,
+      state: openBatchBudget(new Map<string, unknown>(), Number.POSITIVE_INFINITY, 0),
+      sink: {
+        land(input: { body: Uint8Array }) {
+          bodies.push(new TextDecoder().decode(input.body))
+          return { resourceId: `rs_${bodies.length}`, contentHash: 'sha:x' }
+        },
+        stat: () => null,
+        read: () => null,
+      },
+      port: () => null,
+      emit: () => {},
+    } as unknown as ToolContext
+
+    const out = await makeShellTool(found).fn({ command: `bun "${script}"` }, ctx)
+
+    expect(out.status).toBe('success')
+    const kept = bodies[0] ?? ''
+    expect(kept.length).toBeLessThan((1 << 20) + (1 << 17))
+    expect(kept.endsWith(`${'y'.repeat(1000)}结尾标记`)).toBe(true)
+    expect(out.message).toContain(`stdout 已丢弃最早的 ${total - kept.length} 个字符`)
+    expect(out.message).not.toContain('stderr 已丢弃')
+  }, 60_000)
+})
+
+/** 原始失败形状：服务启动失败、进程在一秒内退出后，探测仍按 200ms 间隔轮询到 `timeout_ms` 到期。 */
+describe('run_command 的 probe_url', () => {
+  test('命令在服务就绪之前退出时立即结束探测，结果写明退出码并附带输出', async () => {
+    const found = commandShell()
+    if (!found) throw new Error('本机未找到 bash、pwsh 或 powershell，无法执行本测试')
+    const root = await mkdtemp(join(tmpdir(), 'qywork-shell-probe-'))
+    // 取得一个空闲端口后关闭监听，探测必然无法连接。
+    const listener = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } })
+    const port = listener.port
+    listener.stop(true)
+    const ctx = {
+      workspaceRoot: root,
+      signal: new AbortController().signal,
+      conversationId: 'cv_probe',
+      contextWindow: 200_000,
+      density: DEFAULT_DENSITY,
+      state: openBatchBudget(new Map<string, unknown>(), Number.POSITIVE_INFINITY, 0),
+      sink: null,
+      port: () => null,
+      emit: () => {},
+    } as unknown as ToolContext
+    const started = Date.now()
+    const out = await makeShellTool(found).fn(
+      {
+        command: 'echo port-in-use; exit 3',
+        probe_url: `http://127.0.0.1:${port}/`,
+        timeout_ms: 60_000,
+      },
+      ctx,
+    )
+    expect(Date.now() - started).toBeLessThan(15_000)
+    expect(out.status).toBe('failure')
+    expect(out.errorKind).toBe('probe_failed')
+    expect(out.message).toContain('就绪之前已退出（退出码 3')
+    expect(String(out.data?.stdout)).toContain('port-in-use')
+  }, 30_000)
+})
+
+/**
  * 原始失败形状：写文件与执行命令分为两个工具时，模型先在一次回复中写入脚本，下一次回复才运行它。
  * `files` 在同一次调用中写入后执行，写入经 `writeWholeFile`，约束与变更明细须与 `write_file` 相同。
  */

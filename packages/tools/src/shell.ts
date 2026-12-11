@@ -9,8 +9,8 @@
  * 2. cwd 的范围与写入相同：根目录（工作区 + 显式配置的额外目录）之外位于家目录或系统目录中的位置拒绝。
  * 3. 凭证不进入子进程，输出中出现的凭证明文也要屏蔽，见下。
  * 4. 命令不因没有输出而被终止：长时间没有输出且进程树空闲时转入后台并通知模型，输出经投递限制后交给模型，
- *    防止耗尽上下文；转入后台的命令由服务进程级的任务表持有（`CommandPort`），由模型、用户或应用退出结束，
- *    每条输出流只保留最近的一段。
+ *    防止耗尽上下文；转入后台的命令由服务进程级的任务表持有（`CommandPort`），由模型、用户或应用退出结束。
+ *    前台与后台命令的每条输出流都只保留最近的一段。
  * 5. 不对 shell 解释符做「安全化」处理，原样执行裁决过的命令。
  * 6. 在有内核沙箱的平台上再加一层（`process/sandbox.ts`）：这一层不检查命令文本，
  *    它弥补的正是前五条无法覆盖的部分，即未预料到的写法。
@@ -101,10 +101,11 @@ const WATCH_INCOMPLETE =
   '。注意：本次文件改动的观察范围不完整，清单可能有遗漏，也可能混入了被忽略的产物。'
 
 /**
- * 后台命令每条输出流至少保留的字符数，超出后从头部按块丢弃（`RecentOutput`）。
+ * 命令每条输出流至少保留的字符数，超出后从头部按块丢弃（`RecentOutput`），前台与后台相同。
  *
  * 取值依据：本仓库全量测试的完整输出实测约 24 万字节，此值能完整容纳一次长时间构建或测试的输出；
- * 超出它的是持续运行的服务日志，有用的是最近的部分。每次读取都把保留的内容整份写入正文库，此值同时限制单次写入量。
+ * 超出它的是持续运行的服务日志或持续输出的命令，有用的是最近的部分。每次读取都把保留的内容整份写入正文库，
+ * 此值同时限制单次写入量与读取输出所占的内存。
  */
 const KEPT_OUTPUT_CHARS = 1 << 20
 /** 丢弃的单位：保留量在上限与上限加一块之间，每片输出不触发对整串的切分。 */
@@ -148,13 +149,13 @@ export class RecentOutput {
   }
 }
 
-/** 后台命令丢弃过输出时的说明：模型据此得知读取到的不是全文。没有丢弃时为空串。 */
+/** 命令丢弃过输出时的说明：模型据此得知读取到的不是全文。没有丢弃时为空串。 */
 function droppedNote(dropped: { stdout: number; stderr: number }): string {
   const parts = (['stdout', 'stderr'] as const)
     .filter((channel) => dropped[channel] > 0)
     .map((channel) => `${channel} 已丢弃最早的 ${dropped[channel]} 个字符`)
   return parts.length
-    ? `。注意：后台命令每条输出流只保留最近的约 ${KEPT_OUTPUT_CHARS} 个字符，${parts.join('，')}`
+    ? `。注意：命令每条输出流只保留最近的约 ${KEPT_OUTPUT_CHARS} 个字符，${parts.join('，')}`
     : ''
 }
 
@@ -747,21 +748,25 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       if (ctx.signal.aborted) haltWithRun()
       // 转入后台之后：输出不再回传到本次调用的工具卡。
       let detached = false
-      // 至今的输出（已脱敏），每条流只保留最近的一段；转入后台时随结果返回，之后按任务编号读取。
+      // 至今的输出（已脱敏），每条流只保留最近的一段。前台结果、转入后台时的结果、按任务编号的读取与回执都取自这一份。
       const recent = { stdout: new RecentOutput(), stderr: new RecentOutput() }
       const keptOutput = () => ({
         stdout: recent.stdout.text(),
         stderr: recent.stderr.text(),
         dropped: { stdout: recent.stdout.dropped, stderr: recent.stderr.dropped },
       })
-      // 回传发生在脱敏之后：先回传再脱敏等于先发出明文再补救。转入后台之后返回空串：
-      // `collectProcess` 不再累加第二份，读取与回执使用 `recent`。
+      // `collectProcess` 的结果中两条流为空串，判定与说明使用保留的那份：`pipelineExit` 与 `failureNote` 读取 stderr。
+      const withKept = (got: CollectedProcess) => {
+        const out = keptOutput()
+        return { kept: { ...got, stdout: out.stdout, stderr: out.stderr }, dropped: out.dropped }
+      }
+      // 回传发生在脱敏之后：先回传再脱敏等于先发出明文再补救。始终返回空串，`collectProcess` 不累加第二份：
+      // 累加时持续输出的命令（如 `yes`）在前台等待期间使内存无上限地增长。
       const emit = (channel: 'stdout' | 'stderr', text: string): string => {
-        if (!text) return text
+        if (!text) return ''
         recent[channel].push(text)
-        if (detached) return ''
-        ctx.emit(channel, text)
-        return text
+        if (!detached) ctx.emit(channel, text)
+        return ''
       }
 
       /*
@@ -796,19 +801,37 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
         onEnd: (channel) => emit(channel, redactors[channel].flush()),
       })
 
+      /*
+       * 前台结束（含探测）时的收尾。任一步抛错时同样解除与本轮停止的关联并关闭观察窗口，再抛出：
+       * 未关闭的窗口始终排在队列最前，此后本工作区的窗口不再收到事件。删除管道状态文件失败
+       * （Windows 上文件被其他进程占用）即会抛错。窗口只关闭一次：`close` 不可重复调用。
+       */
+      const finish = async () => {
+        const ended = await collecting
+          .then(async (got) => {
+            ctx.signal.removeEventListener('abort', haltWithRun)
+            return { got, statuses: (await pipe?.read()) ?? null }
+          })
+          .catch(async (e: unknown) => {
+            ctx.signal.removeEventListener('abort', haltWithRun)
+            await changeWindow.close()
+            throw e
+          })
+        return { ...ended, watched: await closeWindow() }
+      }
+
       if (probeUrl !== null) {
-        const probe = await probeThenKill(probeUrl, proc, timeout, ctx.signal)
-        const got = await collecting
-        ctx.signal.removeEventListener('abort', haltWithRun)
-        await pipe?.read()
-        const watched = await closeWindow()
-        const delivered = deliverStreams(ctx, got.stdout, got.stderr)
+        const probe = await probeThenKill(probeUrl, proc, collecting, timeout, ctx.signal)
+        const { got, watched } = await finish()
+        const { kept, dropped } = withKept(got)
+        const delivered = deliverStreams(ctx, kept.stdout, kept.stderr)
         return {
           status: probe.ok ? 'success' : 'failure',
           message:
             wrote +
             probe.message +
             (got.backgroundHeld ? BACKGROUND_HELD : '') +
+            droppedNote(dropped) +
             (watched.incomplete ? WATCH_INCOMPLETE : ''),
           data: { ...probe.data, ...delivered.data },
           ...withWritten(watched.changes),
@@ -844,11 +867,9 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
             trackReported(reported, late.changes)
             const statuses = (await pipe?.read()) ?? null
             if (halt.signal.aborted) return { receipt: null, fileChanges: late.changes }
-            // `got` 只含转入后台之前的输出，判定与回执使用保留的那份：`pipelineExit` 与 `failureNote` 读取 stderr。
-            const out = keptOutput()
-            const kept = { ...got, stdout: out.stdout, stderr: out.stderr }
+            const { kept, dropped } = withKept(got)
             const summary = settledSummary(kept, statuses, failureContext(ctx, sandbox.active))
-            const notes = droppedNote(out.dropped) + (late.incomplete ? WATCH_INCOMPLETE : '')
+            const notes = droppedNote(dropped) + (late.incomplete ? WATCH_INCOMPLETE : '')
             return {
               receipt: receiptBody(ctx, summary.message + notes, kept, summary.exitCode),
               fileChanges: late.changes,
@@ -875,17 +896,15 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       }
 
       // 前台等待期间保持与本轮停止的关联，命令退出之后才解除。
-      const got = await collecting
-      ctx.signal.removeEventListener('abort', haltWithRun)
-      const statuses = (await pipe?.read()) ?? null
-      const watched = await closeWindow()
-      const delivered = deliverStreams(ctx, got.stdout, got.stderr)
+      const { got, statuses, watched } = await finish()
+      const { kept, dropped } = withKept(got)
+      const delivered = deliverStreams(ctx, kept.stdout, kept.stderr)
       const watchNote = watched.incomplete ? WATCH_INCOMPLETE : ''
-      const summary = settledSummary(got, statuses, failureContext(ctx, sandbox.active))
+      const summary = settledSummary(kept, statuses, failureContext(ctx, sandbox.active))
       return {
         // 非零退出码是事实而不是异常：模型需要取得失败输出才能修复。
         status: summary.ok ? 'success' : 'failure',
-        message: wrote + summary.message + watchNote,
+        message: wrote + summary.message + droppedNote(dropped) + watchNote,
         data: { exitCode: summary.exitCode, ...delivered.data },
         ...withWritten(watched.changes),
         ...(delivered.resources.length ? { resources: delivered.resources } : {}),
@@ -1478,18 +1497,32 @@ const PROBE_INTERVAL_MS = 200
  *
  * 失败时也要带回进程输出。探测失败时最有用的信息通常在服务器自己的 stderr 中（端口被占用、
  * 模块缺失）。调用方收到 `ok:false` 后仍会把 out/err 拼入结果，因此此处只返回判定。
+ *
+ * `collecting` 完成即命令已退出，此后的一次探测仍失败时立即结束，不等到时限：启动失败的服务
+ * （端口被占用、模块缺失）在一秒内退出，继续轮询时本次调用要到时限才返回。
  */
 async function probeThenKill(
   url: URL,
   proc: { pid: number; kill(): void },
+  collecting: Promise<CollectedProcess>,
   timeoutMs: number,
   signal: AbortSignal,
 ): Promise<{ ok: boolean; message: string; data: Record<string, unknown> }> {
   const deadline = Date.now() + timeoutMs
   let attempts = 0
   let lastError = ''
+  // 以对象持有：闭包中的赋值不参与类型收窄，写成 `let` 时循环中的判断被收窄为恒为 null。
+  const exit: { code: number | null } = { code: null }
+  // 拒绝由调用方的收尾处理，此处只记录退出。
+  void collecting.then(
+    (got) => {
+      exit.code = got.exitCode
+    },
+    () => {},
+  )
   try {
     while (Date.now() < deadline && !signal.aborted) {
+      const exited = exit.code
       attempts += 1
       try {
         // 单次请求也需要上限，否则一个不响应的端口会耗尽全部等待时间。
@@ -1506,6 +1539,15 @@ async function probeThenKill(
         }
       } catch (e) {
         lastError = e instanceof Error ? e.message : String(e)
+      }
+      if (exited !== null) {
+        return {
+          ok: false,
+          message:
+            `命令在 ${url.href} 就绪之前已退出（退出码 ${exited}，最后一次连接：${lastError || '无响应'}）。` +
+            '进程输出附在下方，端口被占用、依赖缺失等原因通常记录在其中。',
+          data: { probe: { url: url.href, status: null, attempts } },
+        }
       }
       await Bun.sleep(PROBE_INTERVAL_MS)
     }
