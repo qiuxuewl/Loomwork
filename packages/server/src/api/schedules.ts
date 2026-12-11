@@ -86,6 +86,8 @@ export const handleSchedulesApi: ApiHandler = async (url, req, d) => {
   const schedRunMatch = /^\/api\/schedules\/([^/]+)\/run$/.exec(p)
   if (schedRunMatch && req.method === 'POST') {
     if (d.runs.updating) return json({ error: '应用正在更新，请稍后重试' }, 409)
+    // 服务停止期间认领后发起的一轮会被拒绝，而认领已写入账本：须在认领之前拒绝。
+    if (d.runs.stopping) return json({ error: '服务正在停止' }, 409)
     // 未配置默认模型时无法确定会话的接口与模型；直接返回 422，而不是创建一条无法发出请求的会话。
     if (!d.config.active) return json({ error: NO_MODEL_MESSAGE }, 422)
     const claimed = claimScheduleNow(d.store, schedRunMatch[1]!, d.workspaceRoot, {

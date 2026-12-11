@@ -210,6 +210,16 @@ describe('方法参与匹配，不只匹配路径', () => {
  * 当前项目可以移除，响应携带下一个项目；最后一个项目无法移除；
  * 不存在的 id 返回 404，而不是静默成功。
  */
+describe('定时任务立即运行', () => {
+  test('服务停止期间拒绝，不认领任务', async () => {
+    const d = deps()
+    Object.assign(d.runs, { stopping: true })
+    const res = (await call(`/api/schedules/sc_none/run?ws=${d.wsId}`, { method: 'POST' }, d))!
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: '服务正在停止' })
+  })
+})
+
 describe('移除项目', () => {
   /** 两个项目：后 upsert 的项目为当前项目（不带 `?ws=` 时取最近打开的项目）。 */
   const twoWorkspaces = () => {
