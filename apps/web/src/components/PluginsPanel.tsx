@@ -1,3 +1,4 @@
+import type { PluginPermission } from '@qywork/core'
 import { createResource, createSignal, For, Show } from 'solid-js'
 import { loaded, suspendUntil } from '../lib/resource.ts'
 import {
@@ -22,7 +23,7 @@ interface PluginEntry {
   id: string
   name: string
   version: string
-  permissions: string[]
+  permissions: PluginPermission[]
   tools: PluginTool[]
   process: 'declarative' | 'running' | 'unknown'
   netGuarded?: boolean
@@ -52,6 +53,18 @@ interface PluginsPayload {
  * **MCP 不在本页。** MCP 有独立的页面。不要因为 `/api/plugins` 同时返回了一个名称数组就把 MCP 放回
  * 本页。
  */
+/**
+ * 插件权限在界面上的名称。用词与「模块」页工具权限的名称相同；清单中的权限名是协议字段，不显示。
+ * 按 `PluginPermission` 建表：新增一种权限而未命名时是编译错误。
+ */
+const PERMISSION_LABEL: Record<PluginPermission, string> = {
+  'workspace:read': '读取',
+  'workspace:write': '写入',
+  'process:exec': '执行',
+  network: '网络访问',
+  storage: '私有存储',
+}
+
 /** 插件目录路径的最后一段。用绝对路径作标题会使整张卡片变为两行，而需要查看的是失败原因。 */
 function dirName(dir: string): string {
   return dir.split(/[\\/]/).pop() ?? dir
@@ -167,7 +180,9 @@ export function PluginsPanel() {
                       <EntryCard
                         name={p.id}
                         desc={`${p.name} · ${p.version} · ${p.tools.length} 个工具 · 权限 ${
-                          p.permissions.length ? p.permissions.join('、') : '（无）'
+                          p.permissions.length
+                            ? p.permissions.map((x) => PERMISSION_LABEL[x]).join('、')
+                            : '（无）'
                         }`}
                         actions={
                           <button
