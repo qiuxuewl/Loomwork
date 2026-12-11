@@ -4,6 +4,20 @@ import { loadMemoryEntry, type Scope, saveMemoryEntry } from '../../lib/store/in
 import { DocEditor } from './DocEditor.tsx'
 import { LoadState } from './LoadState.tsx'
 
+/** 一条记忆尚未保存的内容。`text` 为 `null` 表示正文尚未修改，显示已保存的正文；`name` 只用于新建。 */
+interface MemoryDraft {
+  name: string
+  text: string | null
+}
+
+/**
+ * 尚未保存的记忆，按「层 + 键名」记录，新建的条目键名为空串。
+ *
+ * 放在模块中而不放在组件中，理由同「提示词」页：关闭设置、切换类目或层级时编辑区卸载，放在组件中的草稿随之丢失。
+ * 保存成功或取消时移除对应的记录。
+ */
+const [drafts, setDrafts] = createSignal<Record<string, MemoryDraft>>({})
+
 /**
  * 一条记忆的编辑区：修改已有条目的正文，或新建一条。
  *
@@ -24,21 +38,27 @@ export function MemoryEditor(props: {
     () => props.entry,
     (key) => loadMemoryEntry(key, props.scope).then((r) => r.content),
   )
-  const [name, setName] = createSignal('')
-  /** 编辑中的正文；`null` 表示尚未修改，显示已保存的正文。 */
-  const [draft, setDraft] = createSignal<string | null>(null)
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
 
+  const slot = () => `${props.scope}\n${props.entry ?? ''}`
+  const draft = (): MemoryDraft => drafts()[slot()] ?? { name: '', text: null }
+  const edit = (change: Partial<MemoryDraft>) =>
+    setDrafts((all) => ({ ...all, [slot()]: { ...draft(), ...change } }))
+  const close = (saved: boolean) => {
+    setDrafts(({ [slot()]: _closed, ...rest }) => rest)
+    props.onClose(saved)
+  }
+
   const original = () => (props.entry === null ? '' : (loaded(stored) ?? ''))
-  const text = () => draft() ?? original()
-  const key = () => props.entry ?? name().trim()
+  const text = () => draft().text ?? original()
+  const key = () => props.entry ?? draft().name.trim()
 
   const save = async () => {
     setBusy(true)
     try {
       await saveMemoryEntry(key(), props.scope, text())
-      props.onClose(true)
+      close(true)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -61,8 +81,8 @@ export function MemoryEditor(props: {
               aria-label="名称"
               placeholder="名称"
               maxLength={60}
-              value={name()}
-              onInput={(e) => setName(e.currentTarget.value)}
+              value={draft().name}
+              onInput={(e) => edit({ name: e.currentTarget.value })}
             />
           }
         >
@@ -75,9 +95,9 @@ export function MemoryEditor(props: {
           dirty={text().trim() !== original().trim() && key() !== ''}
           busy={busy()}
           error={error()}
-          onText={setDraft}
+          onText={(next) => edit({ text: next })}
           onSave={() => void save()}
-          onCancel={() => props.onClose(false)}
+          onCancel={() => close(false)}
         />
       </div>
     </Show>

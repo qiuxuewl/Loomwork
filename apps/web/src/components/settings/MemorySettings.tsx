@@ -10,6 +10,12 @@ import { EmptyBox, EntryCard, Section } from './Page.tsx'
 import { ScopeTabs, ShadowTag } from './Scope.tsx'
 
 /**
+ * 编辑区的对象：`entry` 为键名时修改该条，为 `null` 时新建；整体为 `null` 时显示列表。
+ * 放在模块中，理由同 `MemoryEditor` 的草稿：关闭设置后重新打开，仍显示关闭前的编辑区。
+ */
+const [editing, setEditing] = createSignal<{ entry: string | null } | null>(null)
+
+/**
  * 记忆。
  *
  * 按层分列。条目属于当前仓库还是全局生效，是用户在本页首先要确认的问题，
@@ -28,8 +34,6 @@ export default function MemorySettings() {
   suspendUntil(() => !mem.loading)
   /** 当前查看的层级。新建的条目也写入该层，因为用户正在查看它。 */
   const [scope, setScope] = sessionSignal<Scope>('qywork.settings.memory.scope', 'project')
-  /** 编辑区的对象：`entry` 为键名时修改该条，为 `null` 时新建；整体为 `null` 时显示列表。 */
-  const [editing, setEditing] = createSignal<{ entry: string | null } | null>(null)
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
 

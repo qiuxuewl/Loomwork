@@ -1,6 +1,7 @@
 /**
  * 覆盖 `MemorySettings.tsx` 与 `MemoryEditor.tsx`：点击条目打开编辑区并读取该层的正文，保存后回到列表并重新读取；
  * 「新增」打开空白的编辑区，名称与正文都填写后才能保存；「取消」不写入。
+ * 编辑区与未保存的草稿在设置关闭后重新打开时恢复，保存或取消后清除。
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
@@ -124,5 +125,87 @@ test('点击条目修改正文并保存；新增写入当前查看的层；取�
   } finally {
     dispose()
     host.remove()
+  }
+})
+
+/** 原始失败形状：编辑记忆时按 Esc 关闭设置或切换到其他类目，再回到记忆页，已输入的正文全部丢失。 */
+test('关闭设置后重新打开，编辑区与未保存的名称和正文恢复；取消后清除', async () => {
+  const bodies = new Map([['style', '统一写法\n']])
+  const puts: string[] = []
+  store.client.api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
+    if (path === '/api/memory') {
+      return {
+        dirs: [{ scope: 'project', dir: 'D:\\ws\\.agents\\memory' }],
+        maxChars: 4000,
+        entries: [...bodies].map(([key, body]) => ({
+          key,
+          preview: body.split('\n')[0],
+          scope: 'project',
+          shadowedBy: null,
+        })),
+      } as T
+    }
+    const match = /^\/api\/memory\/([^?]+)\?scope=project$/.exec(path)
+    if (!match) throw new Error(`unexpected ${path}`)
+    if (init?.method === 'PUT') {
+      puts.push(path)
+      return { ok: true, key: decodeURIComponent(match[1]!) } as T
+    }
+    return { content: bodies.get(decodeURIComponent(match[1]!)) ?? '' } as T
+  }
+
+  const { render } = await import('solid-js/web')
+  const { default: MemorySettings } = await import('./MemorySettings.tsx')
+  const mount = async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const dispose = render(() => <MemorySettings />, host)
+    await tick()
+    return {
+      host,
+      area: () => host.querySelector<HTMLTextAreaElement>('textarea.doc-area'),
+      named: (label: string) =>
+        Array.from(host.querySelectorAll('button')).find((b) => b.textContent === label),
+      close: () => {
+        dispose()
+        host.remove()
+      },
+    }
+  }
+
+  let page = await mount()
+  try {
+    fire(page.host.querySelector<HTMLButtonElement>('button.entry-main')!, 'click')
+    await tick()
+    type(page.area()!, '统一写法\n尚未保存')
+    page.close()
+
+    page = await mount()
+    expect(page.area()!.value).toBe('统一写法\n尚未保存')
+    expect(page.named('保存')!.disabled).toBe(false)
+    fire(page.named('取消')!, 'click')
+    await tick()
+    expect(page.area()).toBeNull()
+
+    fire(page.named('新增')!, 'click')
+    await tick()
+    type(page.host.querySelector<HTMLInputElement>('input.memory-edit-name')!, 'build')
+    type(page.area()!, '用 bun 运行测试')
+    page.close()
+
+    page = await mount()
+    expect(page.host.querySelector<HTMLInputElement>('input.memory-edit-name')!.value).toBe('build')
+    expect(page.area()!.value).toBe('用 bun 运行测试')
+    fire(page.named('取消')!, 'click')
+    await tick()
+    fire(page.named('新增')!, 'click')
+    await tick()
+    expect(page.host.querySelector<HTMLInputElement>('input.memory-edit-name')!.value).toBe('')
+    expect(page.area()!.value).toBe('')
+    fire(page.named('取消')!, 'click')
+    await tick()
+    expect(puts).toEqual([])
+  } finally {
+    page.close()
   }
 })
