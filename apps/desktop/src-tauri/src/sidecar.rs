@@ -452,6 +452,9 @@ fn supervise(
                 }
 
                 started = std::time::Instant::now();
+                // 恢复时不传工作区，服务端按最近打开的工作区启动（`server.ts` 的 `bootstrapWorkspace`）。不要改为传入首次启动的
+                // 工作区：首次启动时它已记为最近打开，此后用户在界面中切换或移除工作区，最近打开的随之变化；再次传入会把它重新
+                // 记为最近打开，已移除的工作区随之恢复。
                 match spawn_process(
                     &app,
                     info.port,
