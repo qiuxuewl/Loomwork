@@ -8,6 +8,7 @@
  * 以及 `runs.ts` 在释放占位时的忙闲广播。这七个出口都不产生 run 行，因此**不会有 `run.finished`**，
  * 终态是 `conversation.busy: false`（约定写在 `core` 的 `RunErrorEvent` 上）。
  * 准备阶段收到停止不属于拒绝出口：它写入 run 行，以用户中断结束，序列与轮次中途的停止相同。
+ * 另覆盖收尾读取工具行失败时占位照常释放。
  * 目标自动继续与跟进消息两条路径由 `goal-loop.test.ts` / `followup.test.ts` 覆盖。
  *
  * 断言的是**整条序列**而不是是否发出过 run.error：遗漏忙闲事件时界面停留在
@@ -24,6 +25,7 @@ import { join } from 'node:path'
 import type { ConversationId, EventEnvelope } from '@qywork/core'
 import type { QyConfig } from '@qywork/runtime'
 import {
+  appendStep,
   ContentStore,
   contentPathFor,
   createConversation,
@@ -487,6 +489,55 @@ test('准备阶段收到停止：不回复「本轮已结束」，本轮以用�
     expect(runs.isBusy(cv)).toBe(false)
   } finally {
     release()
+    await provider.stop(true)
+  }
+})
+
+/**
+ * 原始失败形状：收尾时读取被改写为终态的工具行失败（payload 不是合法 JSON），异常在释放占位之前抛出：
+ * 占位不再释放，此后该会话的每条消息都以「已有任务在执行」被拒绝；异常成为未处理的拒绝，`qy serve` 随之退出。
+ */
+test('收尾读取工具行失败：占位照常释放，不产生未处理的拒绝', async () => {
+  const rejections: unknown[] = []
+  const onRejection = (reason: unknown) => rejections.push(reason)
+  process.on('unhandledRejection', onRejection)
+  let cv = '' as ConversationId
+  // 请求到达时本轮的 run 行已写入：在其中放入一条 payload 不是合法 JSON 的工具行，随后以 401 结束本轮。
+  const provider = Bun.serve({
+    port: 0,
+    fetch: () => {
+      const [run] = listRuns(store, cv)
+      if (run) {
+        const step = appendStep(store, {
+          runId: run.id,
+          seq: 999,
+          kind: 'tool_action',
+          toolName: 'read_file',
+          status: 'success',
+        })
+        store.db.run(`UPDATE steps SET payload = '{' WHERE id = ?`, [step.id])
+      }
+      return new Response('未授权', { status: 401 })
+    },
+  })
+  try {
+    const cfg = config('sk-fake')
+    cfg.providers.fake!.baseUrl = `http://127.0.0.1:${provider.port}/v1`
+    const ws = upsertWorkspace(store, dir, 'settle-ws').id as never
+    events = []
+    cv = createConversation(store, {
+      workspaceId: ws,
+      provider: 'fake',
+      model: 'deepseek-v4-flash',
+    }).id
+    const idle = waitForIdle(cv)
+    await startRun(cv, '你好', undefined, deps(cfg))
+    await idle
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(runs.hasRun(cv)).toBe(false)
+    expect(rejections).toEqual([])
+  } finally {
+    process.off('unhandledRejection', onRejection)
     await provider.stop(true)
   }
 })

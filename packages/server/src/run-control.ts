@@ -497,10 +497,21 @@ export async function startRun(
         conversationId,
       )
     } finally {
-      // 停止时被收尾改写为终态的工具行：生成器关闭之后才写入，只能在此发布结束事件。
+      /*
+       * 停止时被收尾改写为终态的工具行：生成器关闭之后才写入，只能在此发布结束事件。
+       * 读取账本失败时只记录日志：抛出时其后的释放占位不执行，该会话之后的每条消息都以「已有任务在执行」被拒绝。
+       */
       if (currentRunId) {
-        for (const ev of settledToolEvents(deps.store, currentRunId))
-          deps.bus.publish(ev, conversationId)
+        try {
+          for (const ev of settledToolEvents(deps.store, currentRunId))
+            deps.bus.publish(ev, conversationId)
+        } catch (err) {
+          log.error(
+            'run',
+            `收尾的工具结束事件未能读取：${err instanceof Error ? err.message : String(err)}`,
+            { conversationId, runId: currentRunId },
+          )
+        }
       }
       // 不释放时该会话被永久占用，之后的每条消息都以「已有任务在执行」被拒绝。
       deps.runs.release(conversationId)
