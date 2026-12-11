@@ -151,6 +151,8 @@ export interface ServeOptions {
    * 未传入时不备份：回归测试创建的服务不应复制数据库。
    */
   backupDir?: string
+  /** 数据备份的检查间隔，毫秒。缺省为 `BACKUP_TICK_MS`，理由同 `schedulerTickMs`，仅用于回归测试。 */
+  backupTickMs?: number
   /**
    * 是否连接云端隧道（推送通道与远程访问）。只有 `qy serve` 传入 true。
    *
@@ -537,11 +539,15 @@ export function serve(opts: ServeOptions) {
   )
 
   /*
-   * 运行中的会话、画布生成与后台命令都计入忙碌：阻止睡眠、外壳退出前的确认与更新占位时报告的数量使用同一判据。
-   * 后台命令必须计入：一轮结束后只剩后台命令在运行时，系统按空闲超时睡眠，命令随之停顿。
+   * 写入账本的任务：运行中的会话与画布生成。数据备份按它判定：后台命令运行期间不写入账本（结束时追加一次文件改动），
+   * 计入时常驻的后台命令（开发服务器）使备份连日跳过。
    */
-  const busyCount = () =>
-    runs.busyConversations().length + canvas.runs.busyCount + commands.runningCount
+  const writingCount = () => runs.busyConversations().length + canvas.runs.busyCount
+  /*
+   * 运行中的会话、画布生成与后台命令都计入忙碌：阻止睡眠、外壳退出前的确认与更新占位使用同一判据。
+   * 后台命令必须计入：一轮结束后只剩后台命令在运行时，系统按空闲超时睡眠，命令随之停顿；安装更新会终止它们。
+   */
+  const busyCount = () => writingCount() + commands.runningCount
   const power = opts.power
     ? startPowerGuard(
         {
@@ -556,15 +562,18 @@ export function serve(opts: ServeOptions) {
   // 内存库没有文件可复制。开关每个 tick 读取：设置页保存时原地改写同一个配置对象。
   const backup =
     opts.backupDir && opts.store.db.filename && opts.store.db.filename !== ':memory:'
-      ? startDataBackup({
-          databases: [
-            { db: opts.store.db, name: 'qywork.sqlite3' },
-            { db: content.db, name: 'qywork_content.sqlite3' },
-          ],
-          dir: opts.backupDir,
-          enabled: () => opts.config.dataBackup !== false,
-          busy: () => busyCount() > 0,
-        })
+      ? startDataBackup(
+          {
+            databases: [
+              { db: opts.store.db, name: 'qywork.sqlite3' },
+              { db: content.db, name: 'qywork_content.sqlite3' },
+            ],
+            dir: opts.backupDir,
+            enabled: () => opts.config.dataBackup !== false,
+            busy: () => writingCount() > 0,
+          },
+          opts.backupTickMs,
+        )
       : null
 
   /**
@@ -680,10 +689,7 @@ export function serve(opts: ServeOptions) {
         // 外壳在托盘「退出」时读取：大于 0 时先向用户确认，退出会中止这些任务。只读，不占位。
         if (body.action === 'busy') return json({ busy: busyCount() })
         if (body.action !== 'claim') return json({ error: 'invalid action' }, 400)
-        return json({
-          claimed: canvas.runs.busyCount === 0 && runs.claimUpdate(),
-          busy: busyCount(),
-        })
+        return json({ claimed: busyCount() === 0 && runs.claimUpdate(), busy: busyCount() })
       }
 
       /*

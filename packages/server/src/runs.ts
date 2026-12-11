@@ -55,14 +55,25 @@ export interface GoalArm {
   revision: number
 }
 
+/**
+ * 更新占位的有效期，毫秒。外壳取得占位后随即停止本进程（`updater.rs` 的 `stop_for_update`），其间不等待下载与用户操作。
+ * 外壳在此之前退出、或占位的应答与取消请求未送达时，占位到期失效，本进程恢复接受新任务；
+ * 不设有效期时此后每条消息都以「应用正在更新」被拒绝，直到进程重启。
+ */
+const UPDATE_CLAIM_MS = 60_000
+
 export class RunManager {
   /** 同一会话同时只允许一项占用：两个 run 并发修改同一批文件必然相互冲突。见 `reserve()`。 */
   private readonly occupied = new Map<string, Occupancy>()
   /** `idle()` 的等待方，占用清空时一并兑现。 */
   private readonly idleWaiters: (() => void)[] = []
-  private updateClaimed = false
+  /** 取得更新占位的时刻，未占位时为 null。见 `UPDATE_CLAIM_MS`。 */
+  private updateClaimedAt: number | null = null
 
-  /** 基于现有忙态集合原子地占用退出时机；不设单独的任务计数。 */
+  /**
+   * 在同一个同步块中判定并占用退出时机：会话占用、子 agent、跟进队列与自动继续标记都为空时占位。
+   * 画布生成与后台命令由调用方在同一个同步块中先行判定（`server.ts` 的 `busyCount`）。
+   */
   claimUpdate(): boolean {
     if (
       this.armed.size ||
@@ -70,16 +81,16 @@ export class RunManager {
       [...this.queues.values()].some((q) => q.length)
     )
       return false
-    this.updateClaimed = true
+    this.updateClaimedAt = Date.now()
     return true
   }
 
   cancelUpdate(): void {
-    this.updateClaimed = false
+    this.updateClaimedAt = null
   }
 
   get updating(): boolean {
-    return this.updateClaimed
+    return this.updateClaimedAt !== null && Date.now() - this.updateClaimedAt < UPDATE_CLAIM_MS
   }
   /** 每个会话最多一条自动继续标记。见 `GoalArm`。 */
   private readonly armed = new Map<string, GoalArm>()
@@ -221,7 +232,7 @@ export class RunManager {
    * 返回 false 表示已有任务在运行，调用方必须直接拒绝。
    */
   reserve(conversationId: ConversationId, controller: AbortController): boolean {
-    if (this.updateClaimed || this.hasRun(conversationId)) return false
+    if (this.updating || this.hasRun(conversationId)) return false
     this.occupied.set(conversationId, { controller, runId: null })
     this.announce(conversationId)
     return true

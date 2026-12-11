@@ -3,9 +3,11 @@ import { expect, spyOn, test } from 'bun:test'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { until } from '@qywork/core/until.test-helper'
 import type { QyConfig } from '@qywork/runtime'
 import { Store } from '@qywork/store'
 import { CanvasDocs } from './canvas/docs.ts'
+import { CommandTaskTable } from './command-tasks/table.ts'
 import { handleCommand } from './commands.ts'
 import type { CommandDeps } from './deps.ts'
 import { serve } from './server.ts'
@@ -96,6 +98,51 @@ test('配对令牌不能取得更新占位；宿主占位后新指令被明确�
     if (previousHome === undefined) delete process.env.QYWORK_HOME
     else process.env.QYWORK_HOME = previousHome
     // 临时目录由 run-tests 在测试进程退出后清理，避免与未退出的 Git 查询争用目录。
+  }
+})
+
+/** 原始失败形状：占位只判定会话与画布生成，后台命令运行时外壳仍取得占位，安装更新随即终止这些命令。 */
+test('后台命令运行时拒绝更新占位，命令结束后占位成功', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'update-commands-'))
+  const previousHome = process.env.QYWORK_HOME
+  process.env.QYWORK_HOME = root
+  const store = new Store({ path: join(root, 'data.sqlite3') })
+  // 以后台命令的数量模拟一条常驻的命令，判定读取的是服务中真实的任务表实例。
+  const descriptor = Object.getOwnPropertyDescriptor(CommandTaskTable.prototype, 'runningCount')!
+  let running = 1
+  Object.defineProperty(CommandTaskTable.prototype, 'runningCount', {
+    configurable: true,
+    get: () => running,
+  })
+  const handle = serve({
+    store,
+    config: { providers: {}, mode: 'auto' },
+    workspaceRoot: root,
+    port: 0,
+    host: '127.0.0.1',
+    updateHostKey: 'owner-key',
+  })
+  const request = async (action: string) =>
+    (
+      await fetch(`http://127.0.0.1:${handle.port}/internal/app-update`, {
+        method: 'POST',
+        headers: { 'x-qywork-update-key': 'owner-key' },
+        body: JSON.stringify({ action }),
+      })
+    ).json() as Promise<{ claimed?: boolean; busy: number }>
+  try {
+    // 启动时画布接续扫描同样计入忙碌，等到只剩这条命令。
+    await until(async () => (await request('busy')).busy === 1, '只剩后台命令计入忙碌')
+    expect(await request('claim')).toEqual({ claimed: false, busy: 1 })
+    expect(handle.runs.updating).toBe(false)
+    running = 0
+    expect(await request('claim')).toEqual({ claimed: true, busy: 0 })
+  } finally {
+    Object.defineProperty(CommandTaskTable.prototype, 'runningCount', descriptor)
+    await handle.stop()
+    store.close()
+    if (previousHome === undefined) delete process.env.QYWORK_HOME
+    else process.env.QYWORK_HOME = previousHome
   }
 })
 

@@ -1,11 +1,18 @@
-/** 覆盖 `data-backup.ts`：到期判定、开关与忙态、保留份数、中断的备份的清理，以及目录名称与时刻的互换。 */
+/**
+ * 覆盖 `data-backup.ts`：到期判定、开关与忙态、保留份数、中断的备份的清理，以及目录名称与时刻的互换；
+ * 以及 `server.ts` 交给备份的忙态判据（不含后台命令）。
+ */
 
 import { Database } from 'bun:sqlite'
 import { afterEach, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { until } from '@qywork/core/until.test-helper'
+import { Store } from '@qywork/store'
+import { CommandTaskTable } from './command-tasks/table.ts'
 import { backupName, backupTime, startDataBackup } from './data-backup.ts'
+import { serve } from './server.ts'
 
 const DAY = 24 * 60 * 60 * 1000
 const START = new Date(2026, 11, 7, 10, 30, 0).getTime()
@@ -100,6 +107,46 @@ test('关闭或有任务在运行时不备份', async () => {
   await expect(list()).rejects.toThrow()
   state.busy = false
   expect(await run()).toBe('done')
+})
+
+/**
+ * 原始失败形状：备份按忙碌数判定，后台命令计入，常驻的后台命令（开发服务器）使备份连日跳过。
+ * 后台命令运行期间不写入账本，读事务下的复制不受影响。
+ */
+test('经 serve 装配：后台命令运行期间照常备份', async () => {
+  // 临时目录由 run-tests 在测试进程退出后清理：服务停止后 Windows 上的文件句柄释放有延迟，此时删除以 EBUSY 失败。
+  const root = await mkdtemp(join(tmpdir(), 'qy-data-backup-serve-'))
+  const previousHome = process.env.QYWORK_HOME
+  process.env.QYWORK_HOME = root
+  const store = new Store({ path: join(root, 'qywork.sqlite3') })
+  // 以后台命令的数量模拟一条常驻的命令，判定读取的是服务中真实的任务表实例。
+  const descriptor = Object.getOwnPropertyDescriptor(CommandTaskTable.prototype, 'runningCount')!
+  Object.defineProperty(CommandTaskTable.prototype, 'runningCount', {
+    configurable: true,
+    get: () => 1,
+  })
+  const dir = join(root, 'backups')
+  const handle = serve({
+    store,
+    config: { providers: {}, mode: 'auto' },
+    workspaceRoot: root,
+    port: 0,
+    host: '127.0.0.1',
+    backupDir: dir,
+    backupTickMs: 20,
+  })
+  try {
+    await until(
+      async () => (await readdir(dir).catch(() => [])).some((name) => backupTime(name) !== null),
+      '后台命令运行期间写入一份备份',
+    )
+  } finally {
+    Object.defineProperty(CommandTaskTable.prototype, 'runningCount', descriptor)
+    await handle.stop()
+    store.close()
+    if (previousHome === undefined) delete process.env.QYWORK_HOME
+    else process.env.QYWORK_HOME = previousHome
+  }
 })
 
 test('中断的备份不计为已备份，下一次备份之前删除', async () => {

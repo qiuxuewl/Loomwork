@@ -4,7 +4,7 @@
  * 本模块不保存状态：上一次备份的时刻取自备份目录中各子目录的名称，每个 tick 重新读取。
  * 备份先写入带 `.partial` 后缀的目录，全部写完后改名；带该后缀的目录是中断的备份，下一次备份之前删除。
  *
- * 有任务在运行时不备份：复制期间检查点暂停（`store` 的 `backupDatabases`），-wal 文件随写入增长。
+ * 有写入账本的任务在运行时不备份：复制期间检查点暂停（`store` 的 `backupDatabases`），-wal 文件随写入增长。
  */
 
 import type { Database } from 'bun:sqlite'
@@ -19,7 +19,7 @@ const INTERVAL_MS = 24 * 60 * 60 * 1000
 /** 保留的份数。保留两份：最近一份取自已损坏的库时，仍有上一份可用。 */
 const KEEP = 2
 
-/** 每 10 分钟检查一次是否到期。到期而有任务在运行时，下一个 tick 再检查。 */
+/** 每 10 分钟检查一次是否到期。到期而有写入账本的任务在运行时，下一个 tick 再检查。 */
 const BACKUP_TICK_MS = 10 * 60 * 1000
 
 const PARTIAL = '.partial'
@@ -31,7 +31,7 @@ export interface DataBackupDeps {
   dir: string
   /** 是否开启。每个 tick 读取，设置页修改后无需重启。 */
   enabled(): boolean
-  /** 是否有任务在运行。 */
+  /** 是否有写入账本的任务在运行。 */
   busy(): boolean
   now?(): number
 }
@@ -62,7 +62,7 @@ export function backupTime(name: string): number | null {
 }
 
 /**
- * 到期时备份一次。返回本次的结果：`done` 已写入一份，`skipped` 未到期、未开启、有任务在运行或上一次尚未结束，
+ * 到期时备份一次。返回本次的结果：`done` 已写入一份，`skipped` 未到期、未开启、有写入账本的任务在运行或上一次尚未结束，
  * `retry` 数据库此刻无法取得一致的副本（见 `backupDatabases`），下一个 tick 重试。
  */
 export function startDataBackup(

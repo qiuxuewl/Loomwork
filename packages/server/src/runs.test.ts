@@ -3,12 +3,12 @@
  *
  * 覆盖范围：`RunManager` 的会话占用（reserve / register / release）、忙态的两项查询
  * （hasRun / isBusy）、忙闲广播（conversation.busy）与按会话中断
- * （interruptConversation），以及队列快照经 `EventBus` 实时推送和补发时的会话隔离。
+ * （interruptConversation）、更新占位与其有效期，以及队列快照经 `EventBus` 实时推送和补发时的会话隔离。
  * 指令入口层的拒绝由 `goal-loop.test.ts` 覆盖，
  * 运行表本身（`subagents.ts`）由 `delegate.test.ts` 覆盖，这里不重复。
  */
 
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, setSystemTime, test } from 'bun:test'
 import type { AgentEvent, ConversationId, EventEnvelope } from '@qywork/core'
 import { EventBus } from './bus.ts'
 import { RunManager } from './runs.ts'
@@ -39,6 +39,25 @@ describe('更新与新任务互斥', () => {
     expect(runs.reserve('another' as ConversationId, new AbortController())).toBe(false)
     runs.cancelUpdate()
     expect(runs.reserve(cv, new AbortController())).toBe(true)
+  })
+
+  /** 原始失败形状：外壳取得占位后未停止本进程，取消请求也未送达，此后每条消息都以「应用正在更新」被拒绝，直到进程重启。 */
+  test('占位一分钟后失效，未取消也恢复接受新任务', () => {
+    const runs = new RunManager(null as never, new EventBus(), new SubagentRegistry())
+    const cv = 'cv_lease' as ConversationId
+    const at = Date.UTC(2026, 11, 11, 10, 0, 0)
+    setSystemTime(new Date(at))
+    try {
+      expect(runs.claimUpdate()).toBe(true)
+      setSystemTime(new Date(at + 59_999))
+      expect(runs.updating).toBe(true)
+      expect(runs.reserve(cv, new AbortController())).toBe(false)
+      setSystemTime(new Date(at + 60_000))
+      expect(runs.updating).toBe(false)
+      expect(runs.reserve(cv, new AbortController())).toBe(true)
+    } finally {
+      setSystemTime()
+    }
   })
 })
 
