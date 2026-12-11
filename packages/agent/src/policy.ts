@@ -111,6 +111,24 @@ const CMD_POS = String.raw`(?:^|[;&|({\n\r]|\$\()\s*(?:sudo\s+|env\s+\S+=\S+\s+)
 
 const atCommandStart = (body: string): RegExp => new RegExp(CMD_POS + body, 'i')
 
+const WIN = process.platform === 'win32'
+
+/**
+ * Windows 上 Git Bash（MSYS）的盘符写法：`/c/x` 即 `C:/x`，`/c` 即 `C:/`，盘符不区分大小写。Git Bash 把这类参数
+ * 交给其他程序之前同样换为盘符写法（`cmd /c` 中的 `/c` 成为 `C:/`）。返回换为盘符写法的路径。
+ *
+ * 按平台判定：这是路径的含义而不是语法，其他平台上 `/c` 是根目录下名为 `c` 的目录，原样返回。
+ * 只用于命令一侧：文件工具的参数由 Bun 解析，`/c/x` 是当前盘的 `\c\x`，按该结果判定，`driveForm` 不换算。
+ */
+function msysDrive(word: string): string {
+  return WIN
+    ? word.replace(/^\/([A-Za-z])(?:\/|$)/, (_, d: string) => `${d.toUpperCase()}:/`)
+    : word
+}
+
+/** Windows 上 Git Bash 的盘符根目录写法（`/d`、`/d/`、`/d/*`），硬拒绝规则中与 `D:/` 同样判定；其他平台上为空。 */
+const MSYS_ROOT = WIN ? String.raw`|\/[A-Za-z](?:\/[*\/]*)?` : ''
+
 /**
  * 工作区之外各位置的符号写法：写法与其在本机上的展开值。
  *
@@ -178,9 +196,9 @@ export const HARD_DENY: readonly { pattern: RegExp; reason: string }[] = [
   {
     // rm -rf / | rm -fr /* | rm -Rf ~ | rm --recursive --force ~/ | rm -rf D:/ | rm -rf D:\
     // 目标必须是根目录、盘符根目录或家目录本身：`rm -rf /home/x/build` 与 `rm -rf D:/x` 不在此列，照常放行。
-    // 盘符根目录与 `Remove-Item` 规则的判定范围相同：Git Bash 中 `rm` 同样接受盘符路径。
+    // 盘符根目录与 `Remove-Item` 规则的判定范围相同：Git Bash 中 `rm` 同样接受盘符路径，`/d` 写法见 `MSYS_ROOT`。
     pattern: atCommandStart(
-      String.raw`rm\b[^\n]*?\s-{1,2}(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r|recursive|force)[^\n]*?\s(?:(?:\/|~)[*/]*|[A-Za-z]:[\\/][*\\/]*)(?=\s|$)`,
+      String.raw`rm\b[^\n]*?\s-{1,2}(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r|recursive|force)[^\n]*?\s(?:(?:\/|~)[*/]*|[A-Za-z]:[\\/][*\\/]*${MSYS_ROOT})(?=\s|$)`,
     ),
     reason: '命令会递归删除根目录或用户主目录',
   },
@@ -195,8 +213,12 @@ export const HARD_DENY: readonly { pattern: RegExp; reason: string }[] = [
      * 只匹配后者时，把开关移到后面即可绕过本规则。
      *
      * 目标包含 `~`：PowerShell 支持该写法，而 `rm -rf ~` 规则只匹配 POSIX 的 `rm`。
+     * 目标包含 `/d`（`MSYS_ROOT`）：从 Git Bash 启动 `powershell Remove-Item -Recurse /d` 时，该参数先换为 `D:/`。
      */
-    pattern: /\bRemove-Item\b(?=[^\n]*-Recurse\b)[^\n]*\s(?:[A-Za-z]:[\\/]|~|\/)[*\\/]*(?=\s|$)/i,
+    pattern: new RegExp(
+      String.raw`\bRemove-Item\b(?=[^\n]*-Recurse\b)[^\n]*\s(?:(?:[A-Za-z]:[\\/]|~|\/)[*\\/]*${MSYS_ROOT})(?=\s|$)`,
+      'i',
+    ),
     reason: '命令会递归删除盘符根目录或用户主目录',
   },
   {
@@ -364,8 +386,8 @@ function startDir(ctx: PolicyContext): PlacedPath {
 const VARIABLE = /\$|%\w+%/
 
 /**
- * 命令中一个路径词的位置。先展开开头的家目录或系统目录符号并换为盘符写法（`driveForm`），再在变量处截断，
- * 最后以当前目录 `cwd` 为基准解析。
+ * 命令中一个路径词的位置。先展开开头的家目录或系统目录符号，把 Git Bash 的盘符写法（`msysDrive`）与
+ * `driveForm` 处理的写法换为盘符写法，再在变量处截断，最后以当前目录 `cwd` 为基准解析。
  * 返回 `null`：以变量开头，或为相对路径而当前目录未知，无法从命令文本确定。
  *
  * 路径中段出现变量时按变量之前的字面前缀判定：`$HOME/$X/out` 的前缀是家目录本身，
@@ -377,7 +399,7 @@ const VARIABLE = /\$|%\w+%/
 function placeWord(word: string, ctx: PolicyContext, cwd: string | null): PlacedPath | null {
   const expanded = expandSymbol(word)
   if (expanded === '') return { path: word, place: 'home-or-system' }
-  let text = driveForm(expanded ?? word)
+  let text = driveForm(expanded ?? msysDrive(word))
   const cut = text.search(VARIABLE)
   if (cut === 0) return null
   if (cut > 0) text = text.slice(0, cut)
@@ -404,7 +426,7 @@ function credentialWord(
 ): boolean {
   const expanded = expandSymbol(word)
   if (expanded === '') return false
-  const text = driveForm(expanded ?? word)
+  const text = driveForm(expanded ?? msysDrive(word))
   if (VARIABLE.test(text) || (cwd === null && !isAbsolutePath(text))) return false
   return reachesCredentialFile(resolvePath(cwd ?? ctx.workspaceRoot, text), contents)
 }
@@ -822,7 +844,7 @@ function commandName(word: string): string {
  * 非选项参数。`cmd` 时 `/Y`、`/-Y`、`/A:H` 是 cmd 内部命令的开关，不是路径：计为参数时 `copy a.txt <目标> /Y`
  * 的最后一个参数是开关，写入目标随之被略过。
  *
- * cmd 之外不按开关处理：Git Bash 中 `/c` 是盘符根目录，`rm -r /c` 删除的是 C 盘；bash 中没有 cmd 的内部命令，
+ * cmd 之外不按开关处理：Git Bash 中 `/c` 是盘符根目录（`msysDrive`），`rm -r /c` 删除的是 C 盘；bash 中没有 cmd 的内部命令，
  * PowerShell 的同名别名不接受这类开关（`del /q x` 有两个位置参数，绑定失败）。
  */
 function positional(args: readonly string[], cmd: boolean): string[] {

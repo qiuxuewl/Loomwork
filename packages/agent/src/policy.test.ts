@@ -974,6 +974,49 @@ describe('写法变体', () => {
     expect(kind('cp a.txt \\\\server\\share\\a.txt')).toBe('allow')
   })
 
+  /**
+   * Windows 上 Git Bash 的 `/c/x` 即 `C:/x`，`/c` 即 `C:/`；Git Bash 交给其他程序的参数同样先换为盘符写法。
+   *
+   * 原始失败形状：这类路径按 POSIX 写法判定为其他位置，`rm -rf /c/Users/<用户>`、`rm -rf /c/*`、
+   * `echo x > /c/Users/<用户>/.bashrc` 放行，而 `rm -rf C:/` 被拒绝；经目录联接指向凭证文件时，
+   * 真实路径按进程当前盘的 `\c\…` 展开，同样放行。
+   */
+  test.skipIf(!WIN)('Git Bash 的盘符写法按盘符路径判定', () => {
+    const msys = (p: string) =>
+      `/${(p[0] as string).toLowerCase()}${p.slice(2).replace(/\\/g, '/')}`
+    const drive = msys(H.slice(0, 2))
+    const other = drive === '/d' ? '/e' : '/d'
+    for (const cmd of [
+      `rm -rf ${msys(H)}`,
+      `rm -rf ${drive}/*`,
+      `rm -r ${drive}`,
+      `echo x > ${msys(H)}/.bashrc`,
+      `cp evil.bat ${msys(H).toUpperCase()}/x.bat`,
+      `cd ${drive} && rm -rf *`,
+      `cd ${msys(H)} && rm -rf Documents`,
+      `rm -rf ${other}`,
+      `rm -rf ${other}/*`,
+      `Remove-Item -Recurse -Force ${other}`,
+    ]) {
+      expect(kind(cmd)).toBe('deny')
+    }
+    for (const cmd of [
+      `rm -rf ${other}/other-project/build`,
+      `cp a.txt ${other}/other/a.txt`,
+      `ls ${drive}/Users`,
+      'rm -rf /x-tools',
+    ]) {
+      expect(kind(cmd)).toBe('allow')
+    }
+
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'qywork-cred-msys-')))
+    mkdirSync(join(base, '.qywork'))
+    writeFileSync(join(base, '.qywork', 'config.json'), '{}')
+    symlinkSync(join(base, '.qywork'), join(base, 'link'), 'junction')
+    expect(kind(`cat ${msys(join(base, 'link', 'config.json'))}`)).toBe('deny')
+    expect(kind(`cat ${msys(join(base, 'link', 'notes.md'))}`)).toBe('allow')
+  })
+
   /** 单独的 `~` 不触发：`git diff HEAD~1` 中即包含 `~`。 */
   test('单独的 ~ 不触发', () => {
     expect(kind('git diff HEAD~1')).toBe('allow')
