@@ -14,6 +14,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test'
+import { until } from '@qywork/core/until.test-helper'
 import { McpClient } from './client.ts'
 import { loadMcpServers } from './load.ts'
 
@@ -44,7 +45,8 @@ interface ServerState {
   floodSse: boolean
   /** tools/call 的 SSE 流保持打开、不返回结果。 */
   hangSse: boolean
-  /** 客户端结束的 SSE 流数。 */
+  /** 已打开与已被客户端结束的保持打开的 SSE 流数。 */
+  streamsOpened: number
   streamsCancelled: number
   notifications: string[]
 }
@@ -59,6 +61,7 @@ const state: ServerState = {
   truncateSse: false,
   floodSse: false,
   hangSse: false,
+  streamsOpened: 0,
   streamsCancelled: 0,
   notifications: [],
 }
@@ -74,6 +77,7 @@ function reset(over: Partial<ServerState> = {}): void {
     truncateSse: false,
     floodSse: false,
     hangSse: false,
+    streamsOpened: 0,
     streamsCancelled: 0,
     notifications: [],
     ...over,
@@ -140,6 +144,7 @@ const server = Bun.serve({
     }
 
     if (state.hangSse && msg.method === 'tools/call') {
+      state.streamsOpened++
       const body = new ReadableStream<Uint8Array>({
         cancel() {
           state.streamsCancelled++
@@ -226,12 +231,14 @@ describe('放弃的请求', () => {
       () => '',
       (error: Error) => error.message,
     )
-    await Bun.sleep(100)
+    // 流已打开之后再中止：此前中止的是请求本身，server 一侧没有可结束的流。
+    await until(() => state.streamsOpened === 1, 'tools/call 的 SSE 流已打开')
     ac.abort()
     expect(await call).toBe('已取消')
-    for (let i = 0; i < 50 && state.streamsCancelled === 0; i++) await Bun.sleep(20)
-    expect(state.streamsCancelled).toBe(1)
-    expect(state.notifications).toContain('notifications/cancelled')
+    await until(
+      () => state.streamsCancelled === 1 && state.notifications.includes('notifications/cancelled'),
+      'SSE 流已结束且收到取消通知',
+    )
     await c.stop()
   })
 })
