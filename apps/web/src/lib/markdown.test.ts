@@ -274,6 +274,12 @@ describe('数学公式', () => {
     )
     expect(raw).not.toContain('javascript')
     expect(raw).not.toContain('<maction')
+    // 行内样式可以把元素移出公式区域遮盖界面，MathML 元素一律不保留 style。
+    const covering = renderMarkdown(
+      '<math><mi style="display:block;margin-top:-400px;height:900px;background:#fff">x</mi></math>',
+    )
+    expect(covering).not.toContain('style')
+    expect(renderMarkdown('$\\color{red}{x}$')).not.toContain('style')
   })
 })
 

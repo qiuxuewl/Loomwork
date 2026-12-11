@@ -101,10 +101,11 @@ const PLAIN_LANGS = new Set(['text', 'plaintext', 'txt', 'plain', ''])
 /**
  * 公式渲染库输出的 MathML。只放行布局所需的元素与属性，不放行任何地址类属性（`href`、`xlink:href`、`src`）
  * 与 `maction`、`annotation-xml`：正文中直接写出的 MathML 同样经过此表，地址类属性可以指向脚本协议。
+ * 不放行 `style`：正文中的 `<mi style="display:block;margin-top:-400px;…">` 可以遮盖界面；代价是 `\color` 等
+ * 依赖行内样式的命令不显示颜色，块级公式的显示方式由 `display` 属性给出。
  */
 const MATHML_ATTRS = [
   'class',
-  'style',
   'display',
   'displaystyle',
   'scriptlevel',
