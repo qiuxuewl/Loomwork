@@ -1,5 +1,5 @@
 /**
- * 覆盖范围：`paths/place.ts`（路径位置的判定，命令裁决与文件工具共用）与 `paths/global-root.ts`。
+ * 覆盖范围：`paths/place.ts`（路径位置的判定与盘符写法的换算，命令裁决与文件工具共用）与 `paths/global-root.ts`。
  * 受保护目录（家目录与全局数据目录）在判定用例中显式传入，Windows 写法与 POSIX 写法的用例在任何平台上结论相同；
  * 缺省清单的用例读取本机的家目录与 `QYWORK_HOME`。
  */
@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, parse, resolve } from 'node:path'
-import { guardedDirs, isAbsolutePath, isOutsideRelative, placePath } from './place.ts'
+import { driveForm, guardedDirs, isAbsolutePath, isOutsideRelative, placePath } from './place.ts'
 
 const WIN_HOME = 'C:\\Users\\x'
 const WIN_WS = 'C:\\Users\\x\\a\\ws'
@@ -104,6 +104,37 @@ describe('三种位置', () => {
   test('家目录为空时只按根目录与系统目录判定', () => {
     expect(placeOf(POSIX_WS, '/home/u/x', '')).toBe('other')
     expect(placeOf(POSIX_WS, '/etc/x', '')).toBe('home-or-system')
+  })
+})
+
+/**
+ * 原始失败形状：`\\localhost\C$\Users\x\…` 按 POSIX 写法的 UNC 路径判定为其他位置，家目录中的启动项目录、
+ * 全局数据目录中的插件与 MCP 启动确认经该写法写入时，文件工具与命令裁决都放行。
+ */
+describe('盘符的管理共享与命名空间前缀按盘符写法判定', () => {
+  test('任一主机名的管理共享、\\\\?\\UNC 与 \\\\?\\ 前缀都按同一盘符路径判定', () => {
+    for (const path of [
+      '\\\\localhost\\C$\\Users\\x\\.qywork\\plugins\\p\\index.js',
+      '//127.0.0.1/c$/Users/x/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/x.bat',
+      '\\\\MY-PC\\C$\\Users\\x\\.qywork\\mcp-approvals.json',
+      '\\\\?\\UNC\\localhost\\C$\\Users\\x\\a.txt',
+      '\\\\?\\C:\\Users\\x\\a.txt',
+      '\\\\.\\C:\\Users\\x\\a.txt',
+      '\\\\localhost\\C$',
+    ]) {
+      expect(placeOf(WIN_WS, path, WIN_HOME)).toBe('home-or-system')
+    }
+    expect(placeOf(WIN_WS, '\\\\localhost\\c$\\Users\\x\\a\\ws\\src\\a.ts', WIN_HOME)).toBe('root')
+    expect(placePath(WIN_WS, '\\\\localhost\\C$\\Users\\x\\a.txt', [WIN_WS], [WIN_HOME]).path).toBe(
+      'C:\\Users\\x\\a.txt',
+    )
+  })
+
+  test('普通共享与其他盘符的管理共享不受影响', () => {
+    expect(placeOf(WIN_WS, '\\\\server\\share\\Users\\x\\a.txt', WIN_HOME)).toBe('other')
+    expect(placeOf(WIN_WS, '\\\\localhost\\D$\\other\\a.txt', WIN_HOME)).toBe('other')
+    expect(driveForm('\\\\server\\data$\\a.txt')).toBe('//server/data$/a.txt')
+    expect(driveForm('C:\\x')).toBe('C:/x')
   })
 })
 

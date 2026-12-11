@@ -635,6 +635,40 @@ describe('写入范围', () => {
     })
   }, 30_000)
 
+  /**
+   * 原始失败形状：真实路径保留管理共享的写法，按 POSIX 写法的 UNC 路径判定为其他位置；`write_file` 经
+   * `\\localhost\C$\…` 写入家目录中的位置与工作目录参数均放行，工作区中的 `.qy/` 经该写法同样可写。
+   */
+  test.skipIf(process.platform !== 'win32')(
+    '经盘符的管理共享写入家目录或受保护目录拒绝，与盘符写法结论相同',
+    async () => {
+      const root = await realpath(await workspace())
+      const share = (p: string) => `\\\\localhost\\${p[0]}$${p.slice(2)}`
+      for (const target of [
+        join(homedir(), `qywork-absent-${process.pid}`, 'a.txt'),
+        join(homedir(), '.qywork', 'mcp-approvals.json'),
+      ]) {
+        await expect(resolveWritablePath(rootsOf(ctx(root)), share(target))).rejects.toBeInstanceOf(
+          PathEscapeError,
+        )
+      }
+      await expect(resolveCommandDir(rootsOf(ctx(root)), share(homedir()))).rejects.toBeInstanceOf(
+        PathEscapeError,
+      )
+      await expect(
+        resolveWritablePath(rootsOf(ctx(root)), share(join(root, '.qy', 'team.json'))),
+      ).rejects.toBeInstanceOf(ProtectedPathError)
+    },
+    30_000,
+  )
+
+  test('受保护目录的判定按盘符写法比较', () => {
+    const root = 'C:\\ws'
+    expect(isProtectedPath(root, '\\\\localhost\\C$\\ws\\.qy\\team.json')).toBe(true)
+    expect(isProtectedPath(root, '\\\\?\\C:\\ws\\.qy\\plugins\\p.js')).toBe(true)
+    expect(isProtectedPath(root, '\\\\localhost\\C$\\ws\\src\\a.ts')).toBe(false)
+  })
+
   test('名称以两个点开头的子项位于工作区内', async () => {
     const root = await realpath(await workspace())
     const expected = join(root, '..cache', 'a.txt')

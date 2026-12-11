@@ -817,6 +817,25 @@ describe('写法变体', () => {
     expect(kind(`rm ${join(H, 'x.txt')}`)).toBe('deny')
   })
 
+  /**
+   * 原始失败形状：`\\localhost\C$\Users\x\…` 按 POSIX 写法的 UNC 路径判定为其他位置，`\\?\` 前缀中的 `?` 按通配符截断，
+   * 经这些写法写入家目录的命令放行。家目录不是盘符路径的平台上没有对应的写法。
+   */
+  test.skipIf(!/^[A-Za-z]:/.test(H))('盘符的管理共享与命名空间前缀写法按盘符路径判定', () => {
+    const drive = H[0] as string
+    const rest = H.slice(2)
+    for (const cmd of [
+      `echo x > \\\\localhost\\${drive}$${rest}\\.bashrc`,
+      `cp evil.bat "//127.0.0.1/${drive.toLowerCase()}$${rest.replace(/\\/g, '/')}/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/x.bat"`,
+      `Set-Content \\\\?\\UNC\\localhost\\${drive}$${rest}\\a.txt x`,
+      `Copy-Item a.txt \\\\?\\${H}\\a.txt`,
+      `Get-ChildItem \\\\localhost\\${drive}$${rest} | Remove-Item`,
+    ]) {
+      expect(kind(cmd)).toBe('deny')
+    }
+    expect(kind('cp a.txt \\\\server\\share\\a.txt')).toBe('allow')
+  })
+
   /** 单独的 `~` 不触发：`git diff HEAD~1` 中即包含 `~`。 */
   test('单独的 ~ 不触发', () => {
     expect(kind('git diff HEAD~1')).toBe('allow')

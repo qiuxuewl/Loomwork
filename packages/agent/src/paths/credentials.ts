@@ -16,6 +16,7 @@
  */
 
 import { globalScopeRoot, pathForms } from './global-root.ts'
+import { driveForm } from './place.ts'
 
 /**
  * 按名称判定的凭证文件。两种分隔符都识别，不区分大小写。目录本身（末尾没有分隔符）不匹配，其中的文件匹配。
@@ -56,7 +57,11 @@ function globalConfigFile(): RegExp | null {
   return pattern
 }
 
-/** `text` 中是否出现凭证文件的路径。`text` 是一条命令的全文或一个已解析的路径。 */
+/**
+ * `text` 中是否出现凭证文件的路径。`text` 是一条命令的全文或一个已解析的路径。
+ * 管理共享与 Win32 命名空间前缀的写法先换为盘符写法（`driveForm`）：全局数据目录按盘符写法的位置判定。
+ */
 export function mentionsCredentialFile(text: string): boolean {
-  return CREDENTIAL_FILE.test(text) || (globalConfigFile()?.test(text) ?? false)
+  const path = driveForm(text)
+  return CREDENTIAL_FILE.test(path) || (globalConfigFile()?.test(path) ?? false)
 }

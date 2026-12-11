@@ -4,7 +4,8 @@
  *
  * 同时识别 POSIX 与 Windows 两种写法，不依据 process.platform：盘符开头的路径按 Windows 写法解析，
  * `/` 或 `\` 开头的路径按 POSIX 写法解析，相对路径沿用当前目录的写法。命令可能在一台机器上裁决、
- * 在另一台机器上执行（见 `policy.ts` 文件头）。
+ * 在另一台机器上执行（见 `policy.ts` 文件头）。盘符的管理共享与 Win32 命名空间前缀的写法先换为盘符写法
+ * （`driveForm`）。
  *
  * 只依赖 node 内置模块与本目录的文件：测试预载 `scripts/rm-guard.ts` 直接导入本文件，不经过包入口。
  */
@@ -46,6 +47,23 @@ export function isAbsolutePath(p: string): boolean {
 }
 
 /**
+ * 盘符路径的另两类写法换为盘符写法，分隔符统一为 `/`：Win32 命名空间前缀（`\\?\C:\x`、`\\.\C:\x`），
+ * 与盘符的管理共享（`\\<主机>\C$\x`、`\\?\UNC\<主机>\C$\x`）。其余路径只统一分隔符。
+ *
+ * 管理共享不判定主机是否为本机：本机可由 `localhost`、`127.0.0.1`、计算机名与各网卡地址指向，名称无法列全，
+ * 因此其他主机的 `C$` 同样按本机的同一路径判定。不换算时这些写法按 POSIX 写法的 UNC 路径判定为其他位置，
+ * 家目录与全局数据目录中的写入随之放行。
+ */
+export function driveForm(p: string): string {
+  const s = slashed(p)
+  const prefixed = /^\/\/[?.]\/([A-Za-z]:)(\/.*)?$/.exec(s)
+  if (prefixed) return `${prefixed[1]}${prefixed[2] ?? '/'}`
+  const share = /^\/\/(?:[?.]\/UNC\/)?([^/]+)\/([A-Za-z])\$(\/.*)?$/i.exec(s)
+  if (share && share[1] !== '?' && share[1] !== '.') return `${share[2]}:${share[3] ?? '/'}`
+  return s
+}
+
+/**
  * `relative(root, target)` 的结果是否表示 `target` 不在 `root` 之内。
  *
  * 只有完整的 `..` 段表示上一级：`..cache` 是名称以两个点开头的子项，不要改为 `rel.startsWith('..')`。
@@ -56,8 +74,8 @@ export function isOutsideRelative(rel: string): boolean {
 }
 
 function absolute(cwd: string, path: string): string {
-  const p = slashed(path)
-  const base = slashed(cwd)
+  const p = driveForm(path)
+  const base = driveForm(cwd)
   return (styleOf(p) ?? styleOf(base) ?? posix).resolve(base, p)
 }
 

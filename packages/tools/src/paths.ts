@@ -13,6 +13,7 @@ import { readdir, readlink, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   CREDENTIAL_FILES,
+  driveForm,
   isOutsideRelative,
   mentionsCredentialFile,
   placePath,
@@ -587,9 +588,10 @@ export class ProtectedPathError extends Error {
  *
  * `workspaceRoot` 必须是工作区根的真实路径：`resolved` 已展开符号链接，以字面根比较时，
  * 工作区根为目录联接或符号链接的情况下 `.qy/` 不被识别，写入随之放行。
+ * 两者都按盘符写法比较（`driveForm`）：真实路径保留管理共享的写法，`\\localhost\C$\…\.qy` 与工作区根写法不同。
  */
 export function isProtectedPath(workspaceRoot: string, resolved: string): boolean {
-  const rel = relative(workspaceRoot, resolved)
+  const rel = relative(driveForm(workspaceRoot), driveForm(resolved))
   if (rel === '' || isOutsideRelative(rel)) return false
   // 逐段比较，不用字符串前缀：`.qyX` 不在 `.qy` 目录下，
   // 而 `startsWith` 会把它一并拦截。

@@ -108,7 +108,7 @@ export { currentEnv, currentPath, whichCurrent } from './paths/env-path.ts'
 // 其中的 Python 环境目录由 runtime 的 Office 安装与 tools 的沙箱共用
 export { globalPythonDir, globalScopeRoot } from './paths/global-root.ts'
 // 路径位置的判定：命令裁决与 tools 的路径解析共用；server 的画布按同一判据判定文件是否位于工作区内
-export { isOutsideRelative, placePath } from './paths/place.ts'
+export { driveForm, isOutsideRelative, placePath } from './paths/place.ts'
 // run_command 的拒绝清单：runtime 的 Session 在放行之前调用它裁决
 export { decideCommand } from './policy.ts'
 // 端口：键与集合供 tools 定义端口、装配方（runtime、server、cli）提供实现

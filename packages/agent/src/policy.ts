@@ -55,7 +55,7 @@
 
 import { homedir } from 'node:os'
 import { CREDENTIAL_FILES, mentionsCredentialFile } from './paths/credentials.ts'
-import { isAbsolutePath, type PlacedPath, placePath } from './paths/place.ts'
+import { driveForm, isAbsolutePath, type PlacedPath, placePath } from './paths/place.ts'
 
 /** 只有两种结论。不属于拒绝清单即放行。 */
 export type PolicyDecision = { kind: 'allow'; reason: string } | { kind: 'deny'; reason: string }
@@ -359,7 +359,7 @@ function startDir(ctx: PolicyContext): PlacedPath {
 function placeWord(word: string, ctx: PolicyContext, cwd: string | null): PlacedPath | null {
   const expanded = expandSymbol(word)
   if (expanded === '') return { path: word, place: 'home-or-system' }
-  let text = expanded ?? word
+  let text = driveForm(expanded ?? word)
   const cut = text.search(/\$|%\w+%/)
   if (cut === 0) return null
   if (cut > 0) text = text.slice(0, cut)
@@ -816,11 +816,11 @@ function expandSymbol(word: string): string | null {
 }
 
 /**
- * 命令文本中可能位于工作区外的引用：`~`、各符号写法与绝对路径，连同其后的路径尾部。
+ * 命令文本中可能位于工作区外的引用：`~`、各符号写法与绝对路径（含 `\\` 开头的 UNC 路径），连同其后的路径尾部。
  * `~` 必须单独成词或后接分隔符：`git diff HEAD~1` 中的 `~` 不是家目录。
  */
 const OUTSIDE_REF = new RegExp(
-  String.raw`(?<=^|[\s"'=(,])(?:~(?=[\\/\s"',)]|$)|${OUTSIDE_SYMBOL_RE}|\/|[A-Za-z]:[\\/])` +
+  String.raw`(?<=^|[\s"'=(,])(?:~(?=[\\/\s"',)]|$)|${OUTSIDE_SYMBOL_RE}|\/|\\\\|[A-Za-z]:[\\/])` +
     '[^\\s"\'`;&|),]*',
   'gi',
 )
