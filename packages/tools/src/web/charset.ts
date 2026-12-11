@@ -59,7 +59,7 @@ export function decodeResponse(body: Uint8Array, contentType: string | null): st
     bom ?? headerCharset(declared) ?? (type.includes('html') ? metaCharset(body) : null) ?? 'utf-8'
   let decoder: TextDecoder
   try {
-    decoder = new TextDecoder(label)
+    decoder = new TextDecoder(label as ConstructorParameters<typeof TextDecoder>[0])
   } catch {
     decoder = new TextDecoder('utf-8')
   }
