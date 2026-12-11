@@ -305,9 +305,13 @@ export async function startRun(
   const controller = new AbortController()
   if (!deps.runs.reserve(conversationId, controller)) {
     if (!deps.runs.updating) {
-      log.warn('run', deps.runs.stopping ? '服务正在停止，本次启动取消' : '会话已有一轮在运行，本次启动取消', {
-        conversationId,
-      })
+      log.warn(
+        'run',
+        deps.runs.stopping ? '服务正在停止，本次启动取消' : '会话已有一轮在运行，本次启动取消',
+        {
+          conversationId,
+        },
+      )
       return
     }
     deps.bus.publish(
