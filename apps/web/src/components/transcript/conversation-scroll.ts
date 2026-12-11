@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, onMount } from 'solid-js'
+import { createComputed, createEffect, createSignal, on, onCleanup, onMount } from 'solid-js'
 import { readSession, writeSession } from '../../lib/session.ts'
 import { loadOlderConversation, viewOf } from '../../lib/store/index.ts'
 
@@ -232,6 +232,26 @@ export function createConversationScroll(conversationId: () => string | null) {
     }
     step()
   }
+
+  /*
+   * 换为另一条会话时恢复跟随底部，并清除上一条会话留下的滚动意图与定位动画：这些状态属于上一条会话的阅读位置，
+   * 保留时新会话停在切换前的滚动位置，运行中新增的内容位于视口下方。
+   * 首次显示时恢复刷新前位置的 effect 在本计算之后执行，仍按记录关闭跟随。
+   */
+  createComputed(
+    on(
+      conversationId,
+      () => {
+        revealRun++
+        scrollIntent = 0
+        touchScroll = 0
+        retreated = false
+        setPinned(true)
+        stickToBottom()
+      },
+      { defer: true },
+    ),
+  )
 
   const onWheel = (event: WheelEvent) => {
     // 只有横向分量的滚轮不移动本容器的纵向位置，不记录意图。

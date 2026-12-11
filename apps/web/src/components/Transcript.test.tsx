@@ -548,6 +548,70 @@ test('切换会话时保留上一条会话的正文，新会话首页历史读�
 })
 
 /**
+ * 原始失败形状：在会话甲中向上回看后切换到会话乙，乙停在切换前的滚动位置，
+ * 运行中新增的内容不跟随到底部。
+ */
+test('切换会话后跟随底部，不沿用上一条会话的回看位置', async () => {
+  const store = await import('../lib/store/index.ts')
+  const { batch } = await import('solid-js')
+  const { render } = await import('solid-js/web')
+  const { Transcript } = await import('./Transcript.tsx')
+  const workspaceBefore = store.workspace()
+  const a = 'cv_follow_a'
+  const b = 'cv_follow_b'
+  const loaded = { loading: null, nextCursor: null, earlierTurns: [], error: null }
+  store.setState({ activeConversation: a, busyConversations: [], views: {}, followUps: [] })
+  store.openView(a)
+  store.setState('views', a, {
+    transcript: [{ id: 'u-follow-a', kind: 'user', text: '会话甲' }] as never,
+    history: loaded,
+  })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <Transcript />, host as unknown as HTMLElement)
+  try {
+    const scroller = host.querySelector<HTMLElement>('.transcript')!
+    const inner = host.querySelector<HTMLElement>('.transcript-inner')!
+    let height = 1000
+    Object.defineProperties(scroller, {
+      scrollHeight: { configurable: true, get: () => height },
+      clientHeight: { configurable: true, get: () => 100 },
+    })
+    resize(inner)
+    expect(scroller.scrollTop).toBe(1000)
+    scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }))
+    scroller.scrollTop = 200
+    scroller.dispatchEvent(new Event('scroll'))
+    height = 1100
+    resize(inner)
+    expect(scroller.scrollTop).toBe(200)
+
+    batch(() => {
+      store.setState('activeConversation', b)
+      store.openView(b)
+      store.setState('views', b, {
+        transcript: [{ id: 'u-follow-b', kind: 'user', text: '会话乙' }] as never,
+        history: loaded,
+      })
+      store.dropView(a)
+    })
+    await Promise.resolve()
+    expect(host.textContent).toContain('会话乙')
+    height = 1400
+    resize(inner)
+    expect(scroller.scrollTop).toBe(1400)
+    height = 1600
+    resize(inner)
+    expect(scroller.scrollTop).toBe(1600)
+  } finally {
+    dispose()
+    host.remove()
+    await resetStore()
+    store.setWorkspace(workspaceBefore)
+  }
+})
+
+/**
  * 原始失败形状：本机时钟比服务端快 7 秒，服务端的开始时刻直接与本机时钟相减，
  * 由其他设备发起、已运行 3 秒的一轮显示为 10.0s。
  */
