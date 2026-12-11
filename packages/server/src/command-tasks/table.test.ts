@@ -757,6 +757,7 @@ describe('删除会话', () => {
       store,
       runs,
       commands,
+      bus,
       closeBrowserPages: async () => {},
       collectGarbage: () => {},
     } as never)

@@ -135,9 +135,9 @@ describe('一轮结束时的临时目录', () => {
 })
 
 describe('删除会话时的临时目录', () => {
-  test('同时删除子会话的临时目录', async () => {
+  test('传入的每条会话的临时目录都被删除', async () => {
     const f = await fixture(null)
-    await removeConversationTemp(f.store, f.root, f.parent)
+    await removeConversationTemp(f.root, [f.parent, f.child])
     expect(existsSync(conversationTempDir(f.root, f.parent))).toBe(false)
     expect(existsSync(conversationTempDir(f.root, f.child))).toBe(false)
   })

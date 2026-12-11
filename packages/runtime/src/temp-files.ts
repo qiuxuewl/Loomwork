@@ -64,14 +64,15 @@ async function discard(workspaceRoot: string, dirs: string[]): Promise<void> {
   })()
 }
 
-/** 删除一条会话及其全部子会话的临时目录。必须在会话记录删除之前调用：子会话随父会话级联删除后无法再列出。 */
+/**
+ * 删除一组会话的临时目录。删除会话时传入删除账本记录之前列出的会话树：子会话随父会话级联删除后无法再从账本列出，
+ * 而账本记录须在忙碌检查的同一个同步段中删除（`api/conversations.ts`），本函数在其后执行。
+ */
 export async function removeConversationTemp(
-  store: Store,
   workspaceRoot: string,
-  conversationId: ConversationId,
+  conversationIds: readonly ConversationId[],
 ): Promise<void> {
-  const ids = [conversationId, ...listChildConversations(store, conversationId).map((c) => c.id)]
-  await Promise.all(ids.map((id) => remove(conversationTempDir(workspaceRoot, id))))
+  await Promise.all(conversationIds.map((id) => remove(conversationTempDir(workspaceRoot, id))))
 }
 
 /**

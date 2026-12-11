@@ -81,7 +81,18 @@ async function setup() {
     store.close()
     content.close()
   }
-  return { store, ws, cv, events, busy, delegating, post, close, collected: () => collected }
+  return {
+    store,
+    ws,
+    cv,
+    events,
+    busy,
+    delegating,
+    deps,
+    post,
+    close,
+    collected: () => collected,
+  }
 }
 
 async function turn(
@@ -129,6 +140,39 @@ test('撤回：返回被撤回的正文，回收正文空间并广播会话更�
     expect(listMessages(store, cv.id).map((m) => m.content)).toEqual(['第一问'])
     expect(collected()).toBe(1)
     expect(events.map((e) => e.type)).toEqual(['conversation.updated'])
+  } finally {
+    close()
+  }
+})
+
+/**
+ * 原始失败形状：撤回先检查忙碌、再等待读取请求体，其间开始的一轮通过了检查，它正在写入的轮次与步骤随即被删除。
+ */
+test('读取请求体期间开始了一轮：撤回返回 409，不修改记录', async () => {
+  const { store, ws, cv, busy, events, deps, close } = await setup()
+  try {
+    await turn(store, cv.id, ws.id, '第一问')
+    const second = await turn(store, cv.id, ws.id, '第二问')
+    const body = Promise.withResolvers<void>()
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await body.promise
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ messageId: second })))
+        controller.close()
+      },
+    })
+    const url = new URL(`http://x/api/conversations/${cv.id}/rewind`)
+    const pending = handleConversationsApi(
+      url,
+      new Request(url.href, { method: 'POST', body: stream, duplex: 'half' } as RequestInit),
+      deps,
+    )
+    // 请求体尚未到达时开始了一轮。
+    busy.add(cv.id)
+    body.resolve()
+    expect((await pending)?.status).toBe(409)
+    expect(listMessages(store, cv.id)).toHaveLength(2)
+    expect(events).toEqual([])
   } finally {
     close()
   }

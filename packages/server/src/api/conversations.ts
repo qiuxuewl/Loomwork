@@ -586,11 +586,12 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
   const rewindMatch = /^\/api\/conversations\/([^/]+)\/rewind$/.exec(p)
   if (rewindMatch && req.method === 'POST') {
     const id = rewindMatch[1] as ConversationId
+    // 先读取请求体：忙碌检查与改写须在同一个同步段中，其间有 await 时新的一轮可以在检查之后开始写入这些行。
+    const body = (await req.json().catch(() => ({}))) as { messageId?: unknown }
     const conversation = getConversation(d.store, id)
     if (!conversation) return json({ error: 'conversation not found', message: '会话不存在' }, 404)
     if (conversation.parentConversationId) return json({ error: '子会话不支持该操作' }, 422)
     if (d.runs.isBusy(id)) return json({ error: '该会话正在执行，请先中断' }, 409)
-    const body = (await req.json().catch(() => ({}))) as { messageId?: unknown }
     const messageId =
       typeof body.messageId === 'string' && body.messageId ? (body.messageId as MessageId) : null
     if (!messageId) return json({ error: '缺少 messageId' }, 422)
@@ -663,6 +664,10 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       const conversation = getConversation(d.store, id)
       if (!conversation)
         return json({ error: 'conversation not found', message: '会话不存在' }, 404)
+      /*
+       * 检查与删除账本记录在同一个同步段中完成，其后才 await。两者之间有 await 时，
+       * 新的一轮可以在检查之后占用该会话，它的 run 与 step 随即被级联删除。删除之后发起的一轮查不到会话，以 `run.error` 结束。
+       */
       if (d.runs.isBusy(id)) return json({ error: '该会话正在执行，请先中断再删除' }, 409)
       /*
        * 停止该会话与其子会话的后台任务（命令、生成、制作文档等），不送达回执：会话删除之后回执无处投递，
@@ -670,12 +675,14 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
        */
       const tree = listConversationTreeIds(d.store, id)
       for (const cv of tree) d.commands.stopOf(cv)
-      // 先关闭该会话名下的内置浏览器 AI 页面：会话删除后页面归属无从追溯，保留即成为孤立页面。
-      await d.closeBrowserPages(id)
-      // 临时目录在删除账本记录之前删除：子会话随父会话级联删除后无法再列出它们的目录。
       const root = getWorkspace(d.store, conversation.workspaceId)?.rootPath
-      if (root) await removeConversationTemp(d.store, root, id)
       deleteConversation(d.store, id)
+      // 其他客户端据此从列表中移除该会话；不广播时它们打开该会话的每个请求都返回 404。
+      d.bus.publish({ type: 'conversation.deleted', conversationId: id })
+      // 关闭该会话名下的内置浏览器 AI 页面：会话删除后页面归属无从追溯，保留即成为孤立页面。
+      await d.closeBrowserPages(id)
+      // 临时目录按删除之前列出的会话树删除：子会话随父会话级联删除后无法再从账本列出。
+      if (root) await removeConversationTemp(root, tree)
       /*
        * 附件目录随会话一并删除。只删除该目录，不按 `Attachment.path` 逐条删除：
        * 路径型附件指向用户自己的文件（拖入的原图、项目中的文档），逐条删除即删除用户数据。

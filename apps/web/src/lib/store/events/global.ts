@@ -5,6 +5,7 @@
  */
 
 import { produce } from 'solid-js/store'
+import { dropConversation } from '../actions.ts'
 import { loadAnnouncements } from '../announcements.ts'
 import { setPersonalizationChange } from '../appearance/personalization.ts'
 import { setPetsChange } from '../appearance/pet.ts'
@@ -97,6 +98,15 @@ export const globalEvents = handlers({
   'conversation.busy': {
     process(ev) {
       settleBusy(ev.conversationId, ev.busy)
+    },
+  },
+  /*
+   * 任一端删除了会话：与本端删除使用同一个 `dropConversation`，从列表中移除，当前会话被删除时另选一条。
+   * 发起删除的一端在响应之后再调用一次，此时该会话已不在列表中、也不是当前会话，结果不变。
+   */
+  'conversation.deleted': {
+    process(ev) {
+      void dropConversation(ev.conversationId)
     },
   },
 

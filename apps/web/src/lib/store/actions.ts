@@ -496,7 +496,7 @@ export async function deleteConversation(id: string): Promise<string | null> {
  * `loadConversations` 发现存在活动会话时直接返回，不置空会使界面停留在
  * 已不存在的会话上，之后每个请求都返回 404。
  */
-async function dropConversation(id: string): Promise<void> {
+export async function dropConversation(id: string): Promise<void> {
   const wasActive = state.activeConversation === id
   setState('conversations', (list) => list.filter((c) => c.id !== id))
   if (!wasActive) return

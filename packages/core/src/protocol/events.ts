@@ -57,6 +57,7 @@ export type AgentEvent =
   // ── 会话 ──
   | ConversationCreatedEvent
   | ConversationUpdatedEvent
+  | ConversationDeletedEvent
   | ConversationBusyEvent
   // ── run 生命周期 ──
   | RunStartedEvent
@@ -129,8 +130,8 @@ export interface ConversationCreatedEvent {
  * 必须经事件总线广播，不能只返回给发起方：手机与桌面可能同时打开同一个会话，
  * 一端切换模型而另一端仍显示旧模型时，下一轮的实际用量与计价将与界面不一致。
  *
- * 不设「会话被删除 / 被归档」事件：该事件没有消费端，添加即成为未接通的链路（C1 第 1 款）。
- * 代价是另一端需刷新一次列表才能显示该变化。
+ * 不设「会话被归档」事件：该事件没有消费端，添加即成为未接通的链路（C1 第 1 款）。
+ * 代价是另一端需刷新一次列表才能显示归档。删除见 `ConversationDeletedEvent`。
  */
 export interface ConversationUpdatedEvent {
   type: 'conversation.updated'
@@ -142,6 +143,17 @@ export interface ConversationUpdatedEvent {
   mode: PermissionMode
   /** 账本中的 `updated_at`，即侧栏中该会话行显示的时间。 */
   updatedAt: number
+}
+
+/**
+ * 会话已从账本中删除（`DELETE /api/conversations/:id`，子会话随之删除）。
+ *
+ * 工作区级事件：信封上不带 `conversationId`，理由同 `conversation.created`：需要它的是列表中仍显示该会话的客户端，
+ * 不限于打开它的客户端。经事件总线广播而不只回复发起方：另一端仍显示该会话时，打开它的每个请求都返回 404。
+ */
+export interface ConversationDeletedEvent {
+  type: 'conversation.deleted'
+  conversationId: ConversationId
 }
 
 /**

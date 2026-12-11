@@ -16,6 +16,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -65,6 +66,7 @@ import {
   settleToolStep,
   upsertWorkspace,
 } from '@qywork/store'
+import { conversationTempDir } from '@qywork/tools'
 import { CanvasService } from '../canvas/service.ts'
 import type { ModelsResponse } from './conversations.ts'
 import { type ApiDeps, handleApi } from './index.ts'
@@ -2453,6 +2455,49 @@ describe('会话的重命名 / 归档 / 删除', () => {
     const res = await call(`/api/conversations/${c.id}`, { method: 'DELETE' }, d)
     expect(res?.status).toBe(200)
     expect(getConversation(d.store, c.id)).toBeNull()
+  })
+
+  /*
+   * 原始失败形状：检查忙碌之后先 await 关闭页面与删除临时目录，再删除账本记录；其间开始的一轮写入的 run 随即被级联删除。
+   * 等待关闭页面时会话已不存在，此后发起的一轮查不到会话。删除经事件总线广播，其他客户端据此移除该会话。
+   */
+  test('检查与删除账本记录之间没有 await，删除后广播 conversation.deleted', async () => {
+    const d = deps()
+    const c = conv(d)
+    const published: unknown[] = []
+    ;(d as { bus: unknown }).bus = { publish: (ev: unknown) => published.push(ev) }
+    let during: unknown = 'not-called'
+    d.closeBrowserPages = async () => {
+      during = getConversation(d.store, c.id)
+    }
+    const res = await call(`/api/conversations/${c.id}`, { method: 'DELETE' }, d)
+    expect(res?.status).toBe(200)
+    expect(during).toBeNull()
+    expect(published).toEqual([{ type: 'conversation.deleted', conversationId: c.id }])
+  })
+
+  /* 临时目录在账本记录删除之后删除，子会话的目录按删除之前列出的会话树取得。 */
+  test('删除会话时其子会话的临时目录一并删除', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qywork-delete-temp-'))
+    const d = deps(root)
+    const c = conv(d)
+    const child = createConversation(d.store, {
+      workspaceId: d.wsId as never,
+      provider: 'p',
+      model: 'm',
+      source: 'temp',
+      parentConversationId: c.id,
+    })
+    for (const id of [c.id, child.id]) {
+      await mkdir(conversationTempDir(root, id), { recursive: true })
+      await writeFile(join(conversationTempDir(root, id), 'crop.png'), 'x')
+    }
+    const res = await call(`/api/conversations/${c.id}`, { method: 'DELETE' }, d)
+    expect(res?.status).toBe(200)
+    expect(getConversation(d.store, child.id)).toBeNull()
+    expect(existsSync(conversationTempDir(root, c.id))).toBe(false)
+    expect(existsSync(conversationTempDir(root, child.id))).toBe(false)
+    await rm(root, { recursive: true, force: true }).catch(() => {})
   })
 
   /*
