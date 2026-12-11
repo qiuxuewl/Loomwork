@@ -5,6 +5,8 @@
  * 实现，导出它们等于声明它们可以被单独复用。
  */
 
+// 配置的读接口形状（明文 key 换为 `hasApiKey`）：CLI 的 `qy config` 与 `GET /api/config` 使用同一实现
+export { redactConfig } from './api/config.ts'
 // 云端账号：CLI 的 `qy login` / `qy logout` 与桌面端账号区块使用同一个账号对象
 export { CloudAccount, CloudAccountError } from './cloud/account.ts'
 export { cloudOrigin } from './cloud/origin.ts'

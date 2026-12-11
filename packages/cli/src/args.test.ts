@@ -1,6 +1,7 @@
 /**
  * 覆盖 `index.ts` 的 `main` 与 `parseFlags`：子命令后的 `--help` 只输出用法，`exec` 遇到未知参数时报错退出，
- * `exec --model` 按指定模型发出请求、未配置的模型报错退出。
+ * `exec --model` 按指定模型发出请求、未配置的模型报错退出；`qy config` 不输出明文凭证；未配置云端地址时用法中没有
+ * `qy login` / `qy logout`。
  *
  * 失败形状：`qy exec --help` 把 `--help` 当作任务描述，按当前目录创建工作区与会话并发出一次真实请求。
  * 测试启动真实进程，核对退出码、输出，以及数据目录中未创建数据库文件。
@@ -46,11 +47,11 @@ const TWO_MODELS = {
   mode: 'auto',
 }
 
-async function run(args: string[], config?: unknown) {
+async function run(args: string[], config?: unknown, env: Record<string, string> = {}) {
   const home = await mkdtemp(join(tmpdir(), 'qywork-cli-args-'))
   if (config) await writeFile(join(home, 'config.json'), JSON.stringify(config), 'utf8')
   const proc = Bun.spawn([process.execPath, CLI, ...args], {
-    env: { ...process.env, QYWORK_HOME: home },
+    env: { ...process.env, QYWORK_HOME: home, ...env },
     stdout: 'pipe',
     stderr: 'pipe',
   })
@@ -102,4 +103,47 @@ test('exec --model 无法确定接口时报错退出，不创建数据库、不�
   expect(r.err).toContain('无法确定模型 shared-model 所属的接口')
   expect(r.db).toBe(false)
   expect(requestedModels.length).toBe(before)
+})
+
+/** 原始失败形状：`qy config` 把配置原样写到标准输出，接口的明文 key 与请求头中的令牌随之输出。 */
+test('config 不输出明文 key 与形似凭证的请求头的值，其余请求头原样输出', async () => {
+  const config = {
+    ...TWO_MODELS,
+    providers: {
+      fake: {
+        ...TWO_MODELS.providers.fake,
+        apiKey: 'sk-plain-0123456789',
+        headers: {
+          Authorization: 'Bearer tok-short',
+          'X-Api-Key': 'k1',
+          'User-Agent': 'agent/1.0',
+        },
+      },
+    },
+  }
+  const r = await run(['config'], config)
+  expect(r.code).toBe(0)
+  for (const secret of ['sk-plain-0123456789', 'tok-short', 'k1'])
+    expect(r.out).not.toContain(secret)
+  const json = JSON.parse(r.out.slice(r.out.indexOf('{'))) as {
+    providers: { fake: { hasApiKey?: boolean; apiKey?: string; headers: Record<string, string> } }
+  }
+  expect(json.providers.fake.hasApiKey).toBe(true)
+  expect(json.providers.fake.apiKey).toBeUndefined()
+  expect(json.providers.fake.headers).toEqual({
+    Authorization: '[REDACTED]',
+    'X-Api-Key': '[REDACTED]',
+    'User-Agent': 'agent/1.0',
+  })
+})
+
+/** 原始失败形状：未配置云端地址的构建中用法仍列出 `qy login` / `qy logout`，两个命令执行即失败。 */
+test('未配置云端地址时用法中没有登录与退出，配置后列出', async () => {
+  const without = await run(['--help'], undefined, { QYWORK_CLOUD: '' })
+  expect(without.code).toBe(0)
+  expect(without.out).not.toContain('qy login')
+  expect(without.out).not.toContain('qy logout')
+  const withCloud = await run(['--help'], undefined, { QYWORK_CLOUD: 'http://127.0.0.1:9' })
+  expect(withCloud.out).toContain('qy login')
+  expect(withCloud.out).toContain('qy logout')
 })

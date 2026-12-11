@@ -31,16 +31,19 @@ import {
   fileLogSink,
   loadConfig,
   MCP_CONFIG,
+  type QyConfig,
   resolveModel,
   Session,
 } from '@qywork/runtime'
 import {
   CommandTaskTable,
+  cloudOrigin,
   commandPortOf,
   directoryAssets,
   embeddedAssets,
   fileSource,
   processExitObservationOf,
+  redactConfig,
   serve,
   settleAfterRound,
   systemPowerPort,
@@ -48,8 +51,10 @@ import {
 import { ContentStore, contentPathFor, type ProcessExitObservation, Store } from '@qywork/store'
 import {
   CommandPort,
+  CREDENTIAL_NAME_PATTERN,
   detectSandbox,
   OfficePort,
+  REDACTED,
   runCommandRunner,
   setCommandRunner,
   startCommandRunner,
@@ -65,17 +70,20 @@ import { runTui } from './tui.ts'
 import { runUsage } from './usage.ts'
 import { embeddedWeb } from './web-assets.ts'
 
-const USAGE = `qy —— Loomwork 编码 agent
+/** 登录与退出云端账号。未配置云端地址时两个命令必然失败，用法中不列出（B5）。 */
+const LOGIN_USAGE = `  qy login                以邮箱与密码登录 Loomwork 账号，之后可使用内置模型
+  qy logout               退出登录并移除本设备
+
+`
+
+const usage = (): string => `qy —— Loomwork 编码 agent
 
   qy                      交互模式（多轮，同一会话）
 
   qy init                 生成配置（首次使用时先执行此命令）
     --force               覆盖已有配置
 
-  qy login                以邮箱与密码登录 Loomwork 账号，之后可使用内置模型
-  qy logout               退出登录并移除本设备
-
-  qy exec "<任务>"        在当前目录执行一次任务
+${cloudOrigin() ? LOGIN_USAGE : ''}  qy exec "<任务>"        在当前目录执行一次任务
     --cwd <路径>          指定工作区（默认当前目录）
     --model <模型名>      本次使用的模型（默认取配置中的默认模型）
     --json                输出 JSONL 事件流（供 CI 使用）
@@ -123,14 +131,14 @@ async function main(argv: string[]): Promise<number> {
 
   // 子命令后的 --help 同样只输出用法：若交给 exec，会被当作任务描述，打开数据库并发出一次真实请求。
   if (cmd === '--help' || cmd === '-h' || rest.includes('--help') || rest.includes('-h')) {
-    process.stdout.write(USAGE)
+    process.stdout.write(usage())
     return 0
   }
   if (!cmd) {
     // 无参数时进入交互模式，但**非 TTY 下仍只输出用法**：在 `qy | cat` 或 CI 中进入
     // 等待输入的循环会使进程不返回。
     if (!process.stdin.isTTY) {
-      process.stdout.write(USAGE)
+      process.stdout.write(usage())
       return 0
     }
     await mkdir(configDir(), { recursive: true })
@@ -146,7 +154,7 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === 'config') {
     const cfg = await loadConfig()
     process.stdout.write(`配置文件：${configPath()}\n账本：${dataPath()}\n\n`)
-    process.stdout.write(`${JSON.stringify(cfg, null, 2)}\n`)
+    process.stdout.write(`${JSON.stringify(printableConfig(cfg), null, 2)}\n`)
     // 体检结果写入 stderr：stdout 中的 JSON 需要能直接通过管道交给 jq，混入提示文字后不再是合法 JSON。
     for (const p of [...diagnoseConfig(cfg), ...diagnoseRunnable(cfg), ...configNotices(cfg)]) {
       process.stderr.write(`\n${YELLOW}⚠${RESET} ${p}\n`)
@@ -175,7 +183,7 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === 'probe') return runProbe(rest)
   if (cmd === 'exec') return runExec(rest)
   /*
-   * 命令 runner 一侧。**不写入 USAGE**：它不是供用户使用的子命令，而是
+   * 命令 runner 一侧。**不写入用法**：它不是供用户使用的子命令，而是
    * `qy serve` 再次执行本程序，作为「执行命令的父进程」。
    * 原因见 `tools/runner.ts` 的模块注释。
    */
@@ -186,8 +194,27 @@ async function main(argv: string[]): Promise<number> {
   }
   if (cmd === 'serve') return runServe(rest)
 
-  process.stderr.write(`未知命令：${cmd}\n\n${USAGE}`)
+  process.stderr.write(`未知命令：${cmd}\n\n${usage()}`)
   return 2
+}
+
+/**
+ * `qy config` 输出的配置。明文凭证不随配置输出（CLAUDE.md E 节）：接口的 `apiKey` 换为 `hasApiKey`，与 `GET /api/config`
+ * 是同一实现；名称形似凭证的请求头（`CREDENTIAL_NAME_PATTERN`，`collectSecrets` 按同一判据收集）的值换为屏蔽标记。
+ * `GET /api/config` 保留请求头的原值，供设置页编辑。
+ */
+function printableConfig(cfg: QyConfig): ReturnType<typeof redactConfig> {
+  const shown = redactConfig(cfg)
+  for (const provider of Object.values(shown.providers)) {
+    if (!provider.headers) continue
+    provider.headers = Object.fromEntries(
+      Object.entries(provider.headers).map(([name, value]) => [
+        name,
+        CREDENTIAL_NAME_PATTERN.test(name) ? REDACTED : value,
+      ]),
+    )
+  }
+  return shown
 }
 
 /** 存在未知参数时报错并返回退出码 2；否则返回 null。 */
@@ -195,7 +222,7 @@ function rejectUnknown(flags: Flags): number | null {
   if (!flags.unknown.length) return null
   process.stderr.write(`未知参数：${flags.unknown.join(' ')}
 
-${USAGE}`)
+${usage()}`)
   return 2
 }
 

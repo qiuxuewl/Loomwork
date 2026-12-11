@@ -196,10 +196,12 @@ export {
   scopePaths,
   scopeRoots,
 } from './scopes.ts'
-// 脱敏：team/cli-backend.ts 启动外部 CLI 前剥离凭证；runtime 写入诊断前对异常原文脱敏，并按名称模式收集请求头与 MCP 配置中的凭证。
+// 脱敏：team/cli-backend.ts 启动外部 CLI 前剥离凭证；runtime 写入诊断前对异常原文脱敏，并按名称模式收集请求头与 MCP 配置中的凭证；
+// cli 的 `qy config` 按同一名称模式屏蔽请求头的值。
 export {
   CREDENTIAL_NAME_PATTERN,
   createStreamRedactor,
+  REDACTED,
   redactSecrets,
   scrubEnv,
 } from './secrets.ts'
