@@ -9,6 +9,8 @@
  * 补全菜单以输入框定位，运行位置行的显隐不改变定位基准，选择候选不提交表单。
  * 草稿、待发送附件与异步上传按会话隔离，切回与刷新后均恢复所属会话的内容。
  * 视频附件只在模型既不接受视频也不接受图片时拦截。
+ * 补全面板没有可选的候选时回车按正文发送；附件上传完成前不发送；斜杠命令未执行时草稿保留；
+ * 队列卡片的正文显示（`FollowUpCards.tsx`）。
  */
 import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
@@ -985,6 +987,237 @@ describe('视频附件', () => {
         notice: null,
         conversations: conversationsBefore,
       })
+    }
+  })
+})
+
+/** 回车的 keydown，在输入框上派发；返回事件以便检查是否被拦截。 */
+function pressEnter(textarea: HTMLTextAreaElement): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  textarea.dispatchEvent(event)
+  return event
+}
+
+describe('正文末尾的 # 与 @', () => {
+  /**
+   * 原始失败形状：「这段代码用 C#」按回车，有技能时正文被补全为「这段代码用 C#release 」而不发送；
+   * 「编号 #1」「联系@」没有匹配的候选时回车没有任何响应。
+   */
+  test('语言名中的 # 不弹出候选；没有匹配的候选时回车照常发送', async () => {
+    const store = await import('../lib/store/index.ts')
+    const conversationsBefore = [...store.state.conversations]
+    store.setState({
+      activeConversation: 'cv_sigil',
+      busyConversations: [],
+      followUps: [],
+      conversations: [{ id: 'cv_sigil', provider: 'test', model: 'test-model' }] as never,
+    })
+    const { dispose, host, textarea } = await mountComposer(false)
+    const mountedApi = store.client.api
+    store.client.api = async <T,>(path: string, init?: RequestInit) => {
+      if (path === '/api/skills') {
+        return {
+          dirs: [],
+          skills: [
+            { name: 'release', description: '发布', scope: 'project', dir: '/w', shadowedBy: null },
+          ],
+        } as T
+      }
+      if (path === '/api/team') return { roles: [], error: null } as T
+      if (path === '/api/team/cli') return { agents: [] } as T
+      if (path === '/api/tools') return { tools: [] } as T
+      return mountedApi.call(store.client, path, init) as Promise<T>
+    }
+    const beforeSend = store.client.send
+    const sent: string[] = []
+    store.client.send = (command) => {
+      if (command.type === 'message.send') sent.push(command.content)
+      return true
+    }
+    const settle = () => new Promise((done) => setTimeout(done, 0))
+    try {
+      input(textarea, '这段代码用 C#')
+      await settle()
+      expect(host.querySelector('[role="listbox"]')).toBeNull()
+      pressEnter(textarea)
+      expect(sent).toEqual(['这段代码用 C#'])
+
+      input(textarea, '编号 #1')
+      await settle()
+      expect(host.querySelector('[role="listbox"]')?.textContent).toContain('没有匹配的技能')
+      expect(pressEnter(textarea).defaultPrevented).toBe(true)
+      expect(sent).toEqual(['这段代码用 C#', '编号 #1'])
+
+      input(textarea, '联系@')
+      await settle()
+      expect(host.querySelector('[role="listbox"]')?.textContent).toContain('没有匹配的调用目标')
+      pressEnter(textarea)
+      expect(sent).toEqual(['这段代码用 C#', '编号 #1', '联系@'])
+
+      // 有匹配的候选时回车仍选中候选，不发送。
+      input(textarea, '请按 #rel')
+      await settle()
+      pressEnter(textarea)
+      expect(textarea.value).toBe('请按 #release ')
+      expect(sent).toHaveLength(3)
+    } finally {
+      store.client.send = beforeSend
+      store.client.api = mountedApi
+      dispose()
+      store.setState({
+        activeConversation: null,
+        busyConversations: [],
+        followUps: [],
+        conversations: conversationsBefore,
+      })
+    }
+  })
+})
+
+describe('上传中的附件', () => {
+  /** 原始失败形状：附件上传完成前按回车，消息只带正文发出，附件随后落入已清空的草稿。 */
+  test('上传完成前不发送；完成后发送的消息带上该附件', async () => {
+    const store = await import('../lib/store/index.ts')
+    const conversationsBefore = [...store.state.conversations]
+    store.setState({
+      activeConversation: 'cv_uploading_send',
+      busyConversations: [],
+      followUps: [],
+      conversations: [{ id: 'cv_uploading_send', provider: 'test', model: 'test-model' }] as never,
+    })
+    const { dispose, host, textarea } = await mountComposer(false)
+    const mountedApi = store.client.api
+    let finish!: (value: unknown) => void
+    store.client.api = async <T,>(path: string, init?: RequestInit) => {
+      if (path.includes('/attachments')) {
+        return (await new Promise<unknown>((resolve) => {
+          finish = resolve
+        })) as T
+      }
+      return mountedApi.call(store.client, path, init) as Promise<T>
+    }
+    const beforeSend = store.client.send
+    const sent: { content: string; attachments?: unknown[] }[] = []
+    store.client.send = (command) => {
+      if (command.type === 'message.send') sent.push(command)
+      return true
+    }
+    try {
+      const paste = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(paste, 'clipboardData', {
+        value: { files: [new File(['png'], 'shot.png', { type: 'image/png' })] },
+      })
+      textarea.dispatchEvent(paste)
+      input(textarea, '看这张图')
+      expect(host.textContent).toContain('上传中 1')
+      pressEnter(textarea)
+      click(host.querySelector('.send-btn') as HTMLButtonElement)
+      expect(sent).toEqual([])
+      expect((host.querySelector('.send-btn') as HTMLButtonElement).disabled).toBe(true)
+      expect(textarea.value).toBe('看这张图')
+
+      finish({
+        attachment: {
+          type: 'image',
+          name: 'shot.png',
+          mime: 'image/png',
+          size: 3,
+          path: 'C:/shot.png',
+        },
+      })
+      await until(() => !host.textContent?.includes('上传中'), '上传完成')
+      pressEnter(textarea)
+      expect(sent).toEqual([
+        expect.objectContaining({
+          content: '看这张图',
+          attachments: [expect.objectContaining({ path: 'C:/shot.png' })],
+        }),
+      ])
+    } finally {
+      store.client.send = beforeSend
+      store.client.api = mountedApi
+      dispose()
+      store.setState({
+        activeConversation: null,
+        busyConversations: [],
+        followUps: [],
+        conversations: conversationsBefore,
+      })
+    }
+  })
+})
+
+describe('斜杠命令未执行时保留草稿', () => {
+  /** 原始失败形状：连接断开时输入「/goal 修复全部测试」按回车，指令未发出而输入框已清空。 */
+  test('/goal 与 /compact 的指令未发出时草稿保留，发出后清空', async () => {
+    const store = await import('../lib/store/index.ts')
+    const conversationsBefore = [...store.state.conversations]
+    store.setState({
+      activeConversation: 'cv_slash_offline',
+      busyConversations: [],
+      followUps: [],
+      conversations: [{ id: 'cv_slash_offline', provider: 'test', model: 'test-model' }] as never,
+    })
+    const { dispose, textarea } = await mountComposer(false)
+    const beforeSend = store.client.send
+    let online = false
+    const sent: string[] = []
+    store.client.send = (command) => {
+      if (!online) return false
+      sent.push(command.type)
+      return true
+    }
+    const settle = () => new Promise((done) => setTimeout(done, 0))
+    try {
+      input(textarea, '/goal 修复全部测试')
+      pressEnter(textarea)
+      await settle()
+      expect(textarea.value).toBe('/goal 修复全部测试')
+
+      input(textarea, '/compact')
+      pressEnter(textarea)
+      await settle()
+      expect(textarea.value).toBe('/compact')
+
+      online = true
+      input(textarea, '/goal 修复全部测试')
+      pressEnter(textarea)
+      await settle()
+      expect(sent).toEqual(['goal.set'])
+      expect(textarea.value).toBe('')
+    } finally {
+      store.client.send = beforeSend
+      dispose()
+      store.setState({
+        activeConversation: null,
+        busyConversations: [],
+        followUps: [],
+        conversations: conversationsBefore,
+      })
+    }
+  })
+})
+
+describe('队列卡片的正文', () => {
+  /** 原始失败形状：「Fix the failing tests」显示为「Fix the failing te t 」，字母 s 被替换为空格。 */
+  test('正文原样显示，连续空白合并为一个空格', async () => {
+    const store = await import('../lib/store/index.ts')
+    store.setState({
+      activeConversation: 'cv_queue_label',
+      followUps: [
+        { id: 'q_s', content: 'Fix the failing tests', steer: false },
+        { id: 'q_ws', content: '第一行\n\n  第二行', steer: false },
+      ],
+    })
+    const { dispose, host } = await mountComposer(false)
+    try {
+      expect([...host.querySelectorAll('.followup-text')].map((n) => n.textContent)).toEqual([
+        'Fix the failing tests',
+        '第一行 第二行',
+      ])
+    } finally {
+      dispose()
+      store.setState({ activeConversation: null, followUps: [] })
     }
   })
 })

@@ -110,7 +110,7 @@ export function FollowUpCards(props: {
 /** 一条排队消息的显示文字：正文，没有正文时为附件名或附件数。给出 `max` 时超出的部分以省略号代替。 */
 function followUpLabel(f: FollowUp, max?: number): string {
   const text =
-    f.content.trim().replace(/s+/g, ' ') ||
+    f.content.trim().replace(/\s+/g, ' ') ||
     (f.attachments?.length === 1
       ? (f.attachments[0]?.name ?? '')
       : `${f.attachments?.length ?? 0} 个附件`)

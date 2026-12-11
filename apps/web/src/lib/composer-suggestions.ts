@@ -23,10 +23,11 @@ export function mentionQuery(draft: string): MentionQuery | null {
   const sigil = match[1] as '#' | '@'
   const start = match.index
   /*
-   * 邮箱地址不是调用：`name@example.com` 中的 @ 紧接在 ASCII 用户名字符之后。
+   * 紧接在 ASCII 单词字符之后的符号不是引用：`name@example.com` 是邮箱地址，`C#`、`F#` 是语言名。
    * 中文正文中的「让@reviewer 看」仍可触发，用户无需先补一个空格。
    */
-  if (sigil === '@' && start > 0 && /[A-Za-z0-9._%+-]/.test(draft[start - 1]!)) return null
+  const word = sigil === '@' ? /[A-Za-z0-9._%+-]/ : /[A-Za-z0-9]/
+  if (start > 0 && word.test(draft[start - 1]!)) return null
 
   return {
     kind: sigil === '#' ? 'skill' : 'target',

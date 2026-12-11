@@ -233,7 +233,8 @@ export function interrupt(): void {
 }
 
 /**
- * 设定目标（`/goal`），或改写当前目标。这是设定目标的唯一入口。
+ * 设定目标（`/goal`），或改写当前目标。这是设定目标的唯一入口。返回指令是否已发出：
+ * 连接断开时为 false，输入区据此保留草稿。
  *
  * 空正文在此处直接拦截：空的 `/goal` 发送到服务端只会得到一条拒绝，
  * 已输入的内容被清除，界面上增加一条错误提示。
@@ -241,11 +242,11 @@ export function interrupt(): void {
  * 不在此处判定「已有目标」：这是账本的规则（改写运行中的目标是合法的），
  * 前端复制一份判定会形成两处可能不一致的规则。
  */
-export function setGoal(objective: string): void {
+export function setGoal(objective: string): boolean {
   const id = state.activeConversation
   const text = objective.trim()
-  if (!id || !text) return
-  client.send({ type: 'goal.set', conversationId: id as never, objective: text })
+  if (!id || !text) return false
+  return client.send({ type: 'goal.set', conversationId: id as never, objective: text })
 }
 
 /**
@@ -345,11 +346,12 @@ export async function setEffort(
  *
  * 不要按 `isRunning()` 提前返回：忙态包含运行中的子 agent，而服务端只在有一轮运行时拒绝压缩（`runs.reserve`），
  * 并以 `command.rejected` 显示原因。按忙态返回时，等待子任务期间的压缩既不执行也没有任何提示。
+ * 返回指令是否已发出，含义同 `setGoal`。
  */
-export function compactContext(): void {
+export function compactContext(): boolean {
   const id = state.activeConversation
-  if (!id) return
-  client.send({ type: 'conversation.compact', conversationId: id as never })
+  if (!id) return false
+  return client.send({ type: 'conversation.compact', conversationId: id as never })
 }
 
 export interface TeamRoleRow {

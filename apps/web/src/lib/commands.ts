@@ -39,8 +39,11 @@ export interface Command {
    * `optional` 为 true 时参数可省略：不写参数直接回车即执行。
    */
   arg?: { placeholder: string; optional?: true; verbatim?: true }
-  /** 异步命令返回未发送参数应保存到的会话 id；null 表示已发送。 */
-  run(arg?: string): undefined | Promise<string | null>
+  /**
+   * 执行命令。false 表示未执行，原因已由该动作提示，草稿保留；同步命令执行后返回 true。
+   * 异步命令返回未发送参数应保存到的会话 id，null 表示已发送。
+   */
+  run(arg?: string): boolean | Promise<string | null | false>
 }
 
 export function buildCommands(): Command[] {
@@ -53,17 +56,18 @@ export function buildCommands(): Command[] {
       icon: IconNewChat,
       // 参数是新会话的第一条消息：回车后新建会话并发送；不写参数直接回车只新建会话。
       arg: { placeholder: '新会话的第一条消息', optional: true },
+      // 首条消息未发出时保存到已打开的新会话的草稿。
       run: (message) =>
-        void newConversation()
-          .then(() => {
-            if (message) sendMessage(message)
-          })
-          .catch((e: unknown) =>
+        newConversation().then(
+          () => (message && !sendMessage(message) ? state.activeConversation : null),
+          (e: unknown) => {
             setState('notice', {
               reason: 'new_conversation_failed',
               message: `无法新建会话：${explainApiError(e, '请求失败')}`,
-            }),
-          ),
+            })
+            return false as const
+          },
+        ),
     },
     {
       id: 'fork',
@@ -81,7 +85,7 @@ export function buildCommands(): Command[] {
       slash: 'compact',
       hint: '早期轮次压缩为摘要，模型不再读取原文',
       icon: IconSpinner,
-      run: () => void compactContext(),
+      run: () => compactContext(),
     },
     {
       id: 'goal',
@@ -91,7 +95,7 @@ export function buildCommands(): Command[] {
       hint: '逐轮自动执行，直到完成或点击停止',
       arg: { placeholder: '描述要达成的目标' },
       icon: IconTarget,
-      run: (objective) => void setGoal(objective ?? ''),
+      run: (objective) => setGoal(objective ?? ''),
     },
     {
       id: 'role',
@@ -102,7 +106,7 @@ export function buildCommands(): Command[] {
       icon: IconUsers,
       // 原文作为用户消息进入当前会话；提示词依据该前缀将其识别为明确的创建角色请求。
       // 角色是持久定义，不是本次任务的子 agent。
-      run: (description) => void sendMessage(`${ROLE_COMMAND} ${description ?? ''}`.trimEnd()),
+      run: (description) => sendMessage(`${ROLE_COMMAND} ${description ?? ''}`.trimEnd()),
     },
   ]
 }

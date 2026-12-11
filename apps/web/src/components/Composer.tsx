@@ -357,9 +357,10 @@ export function Composer(props: { empty: boolean }) {
     const submitted = text()
     pendingCommands.add(source)
     try {
-      const draftIn = await cmd.run(arg)
-      if (draftIn && arg) {
-        updateDraft(draftIn, (d) => ({ ...d, text: d.text ? `${arg}\n\n${d.text}` : arg }))
+      const result = await cmd.run(arg)
+      if (result === false) return
+      if (typeof result === 'string' && arg) {
+        updateDraft(result, (d) => ({ ...d, text: d.text ? `${arg}\n\n${d.text}` : arg }))
       }
       // 只移除已执行的命令；附件与请求期间输入的文字仍属于原会话。
       updateDraft(source, (d) => (d.text === submitted ? { ...d, text: '' } : d))
@@ -479,7 +480,8 @@ export function Composer(props: { empty: boolean }) {
    * **不因「正在运行」提前返回**：运行期间发送的消息进入队列，不被拒绝。
    */
   const submit = (flip = false) => {
-    if (awaitingForkMessage()) return
+    // 上传完成前不发送：`pending()` 中还没有上传中的附件，此时发送的消息不带附件，附件随后落入已清空的草稿。
+    if (awaitingForkMessage() || uploading() > 0) return
     const v = text().trim()
     const files = pending()
     // 只有附件没有文字时也可发送：「看这张图」这类意图不应要求用户再输入文字。
@@ -722,10 +724,11 @@ export function Composer(props: { empty: boolean }) {
                   queueMicrotask(autosize)
                   return
                 }
-                if (e.key === 'Enter' && !e.shiftKey) {
+                // 没有可选的候选时回车按正文处理：`编号 #`、`联系@` 末尾的符号不应使回车失效。
+                const option = hits[menuCursor()]
+                if (e.key === 'Enter' && !e.shiftKey && option) {
                   e.preventDefault()
-                  const option = hits[menuCursor()]
-                  if (option) pickOption(option)
+                  pickOption(option)
                   return
                 }
               }
@@ -798,7 +801,7 @@ export function Composer(props: { empty: boolean }) {
                 <button
                   class="send-btn"
                   type="submit"
-                  disabled={!hasInput() || awaitingForkMessage()}
+                  disabled={!hasInput() || uploading() > 0 || awaitingForkMessage()}
                   aria-label="发送"
                 >
                   <IconSend size={16} />
