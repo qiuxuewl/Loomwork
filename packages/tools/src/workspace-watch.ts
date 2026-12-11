@@ -34,13 +34,15 @@
  * 无法取得改动前的内容，因此修改与删除的文件不带行数；新建的文本文件按写入磁盘的内容计算行数，
  * 计算方式与文件工具相同（`countDiff` 对空的旧内容：新内容按 `\n` 分割的段数）。
  * `changeType` 按收尾时的磁盘状态判定：不存在 = deleted；创建时间不早于窗口起点 = created；其余为 modified。
+ * 文件工具经 `replaceFile` 以改名替换的路径，创建时间取替换前的值（`noteReplaced`）：改名后的文件是新建的临时文件，
+ * 其创建时间不表示该路径何时出现，按它判定时与窗口重叠的一次编辑报告为新建。
  * **窗口起点与文件时间戳取自同一个时钟。** 队列为空时打开的窗口立即拥有事件，此时等待文件时间戳越过当前刻度，
  * 以越过后的值为起点（`stampTick`）：打开前写入的文件时间戳都小于起点，打开后写入的都不小于起点。调用方必须在
  * 窗口打开之后才开始写入；因此打开操作最多多阻塞一个刻度（Linux 按 HZ 为 1–10 ms）。排队的窗口以前一个
  * 窗口收尾时的 `Date.now()` 为起点，后台观察以转入后台时的 `Date.now()` 为起点，文件时间戳比它落后至多一个刻度，
  * 此后一个刻度内新建的文件判定为 modified。
  * 临时文件（窗口内创建、收尾前删除）不进入结果，前提是观察器在它消失之前 stat 过它：存在时间短于
- * 事件交付延迟的临时文件判定为 deleted。原子保存（写入临时文件再改名）判定为 created。
+ * 事件交付延迟的临时文件判定为 deleted。本进程之外的原子保存（写入临时文件再改名）判定为 created。
  * 结果中只有文件：仍在磁盘上的按 `stat` 判定，已不存在的按同一批中是否有路径以它为父段判定。
  *
  * **不报告哪些路径由 Git 裁决，事件收集与收尾扫描共用同一策略。**
@@ -74,7 +76,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { delimiter, dirname, join, relative, resolve } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { FileChange } from '@qywork/core'
 import { IGNORED_DIRS } from './paths.ts'
 import { collectProcess } from './process/collect.ts'
@@ -148,7 +150,7 @@ let markerSeq = 0
 
 /** 路径首次被报告时的磁盘状态。null = 首次报告时已不存在。 */
 interface FirstSeen {
-  bornInWindow: boolean
+  birthtimeMs: number
 }
 
 interface Window {
@@ -160,6 +162,8 @@ interface Window {
   paths: Map<string, Promise<FirstSeen | null>>
   /** 事件命中运行产物目录而被剪枝时记录的目录，收尾时交由索引补齐。 */
   prunedDirs: Set<string>
+  /** 本窗口打开期间经 `replaceFile` 替换的路径（工作区相对）→ 替换前的创建时间，见 `noteReplaced`。 */
+  replaced: Map<string, number>
 }
 
 interface Shared {
@@ -349,26 +353,50 @@ async function countCreated(abs: string, size: number): Promise<number | null> {
   return bytes.length === 0 ? 0 : bytes.toString('utf8').split('\n').length
 }
 
+/** 该路径在本窗口中的创建时间：经 `replaceFile` 替换过的取替换前的值，其余取文件自身的值。 */
+function bornAt(window: Window, rel: string, birthtimeMs: number): number {
+  return window.replaced.get(rel) ?? birthtimeMs
+}
+
 /** 收尾时该路径的变更；目录不计入。 */
-async function describe(root: string, rel: string, since: number): Promise<FileChange | null> {
+async function describe(root: string, rel: string, window: Window): Promise<FileChange | null> {
+  const since = window.startedAt
   const abs = join(root, rel)
   const s = await stat(abs)
   if (s.isDirectory()) return null
   // FSEvents 可能延迟投递窗口打开前的事件；ctime 用于保留修改后又恢复 mtime 的实际变更。
   if (Math.max(s.mtimeMs, s.ctimeMs) < since) return null
-  if (s.birthtimeMs < since) return { path: rel, changeType: 'modified' }
+  if (bornAt(window, rel, s.birthtimeMs) < since) return { path: rel, changeType: 'modified' }
   const lines = await countCreated(abs, s.size)
   return lines === null
     ? { path: rel, changeType: 'created' }
     : { path: rel, changeType: 'created', additions: lines, deletions: 0 }
 }
 
-async function firstSeen(root: string, rel: string, since: number): Promise<FirstSeen | null> {
+async function firstSeen(root: string, rel: string): Promise<FirstSeen | null> {
   try {
-    const s = await stat(join(root, rel))
-    return { bornInWindow: s.birthtimeMs >= since }
+    return { birthtimeMs: (await stat(join(root, rel))).birthtimeMs }
   } catch {
     return null
+  }
+}
+
+/**
+ * `replaceFile` 在替换 `abs`（真实路径）之前调用：把替换前的创建时间记入此刻打开的全部窗口与后台观察。
+ * 同一窗口中多次替换保留最早的值，即首次替换前该路径上文件的创建时间。没有打开的窗口时不记录：
+ * 此后打开的窗口起点晚于替换，替换后的创建时间早于其起点，按文件自身的值判定为 modified。
+ *
+ * 必须在改名之前记录：改名之后、记录之前收尾的窗口仍按临时文件的创建时间判定。
+ * 改名失败时记录的值仍是该路径的创建时间，不需要撤销。
+ */
+export function noteReplaced(abs: string, birthtimeMs: number): void {
+  for (const [root, owner] of shared) {
+    const rel = relative(root, abs)
+    if (rel === '' || isAbsolute(rel) || rel.split(sep)[0] === '..') continue
+    const key = rel.replaceAll('\\', '/')
+    for (const window of [...owner.windows, ...owner.background]) {
+      window.replaced.set(key, Math.min(window.replaced.get(key) ?? birthtimeMs, birthtimeMs))
+    }
   }
 }
 
@@ -600,17 +628,17 @@ async function collect(
     const first = await seen
     if (skip.has(rel)) continue
     try {
-      const change = await describe(root, rel, window.startedAt)
+      const change = await describe(root, rel, window)
       if (change) changes.push(change)
     } catch {
       // 窗口内出现、收尾前消失：属于临时文件，而不是用户文件被删除。
-      if (first?.bornInWindow) continue
+      if (first !== null && bornAt(window, rel, first.birthtimeMs) >= window.startedAt) continue
       changes.push({ path: rel, changeType: 'deleted' })
     }
   }
   for (const rel of [...walkOnly, ...tracked]) {
     if (skip.has(rel)) continue
-    const change = await describe(root, rel, window.startedAt).catch(() => null)
+    const change = await describe(root, rel, window).catch(() => null)
     if (change) changes.push(change)
   }
   if (opts.reported) {
@@ -631,7 +659,12 @@ async function collect(
 
 export function openChangeWindow(workspaceRoot: string, opts: ChangeWindowOptions): ChangeWindow {
   const root = realpathSync.native(workspaceRoot)
-  const window: Window = { startedAt: Date.now(), paths: new Map(), prunedDirs: new Set() }
+  const window: Window = {
+    startedAt: Date.now(),
+    paths: new Map(),
+    prunedDirs: new Set(),
+    replaced: new Map(),
+  }
   let entry = shared.get(root)
   if (!entry) {
     const repoRoot = repoRootOf(root)
@@ -666,7 +699,7 @@ export function openChangeWindow(workspaceRoot: string, opts: ChangeWindowOption
       }
       for (const owner of owners) {
         if (prunedAt !== null) owner.prunedDirs.add(prunedAt)
-        else if (!owner.paths.has(rel)) owner.paths.set(rel, firstSeen(root, rel, owner.startedAt))
+        else if (!owner.paths.has(rel)) owner.paths.set(rel, firstSeen(root, rel))
       }
     })
     created.watcher.on('error', () => {
@@ -710,7 +743,12 @@ export function openChangeWindow(workspaceRoot: string, opts: ChangeWindowOption
     async detach() {
       const closedAt = Date.now()
       // 后台观察在让出队列的同一时刻加入：标记之前的事件归属本窗口，之后的进入后台观察。
-      const late: Window = { startedAt: closedAt, paths: new Map(), prunedDirs: new Set() }
+      const late: Window = {
+        startedAt: closedAt,
+        paths: new Map(),
+        prunedDirs: new Set(),
+        replaced: new Map(),
+      }
       const settled = await leaveQueue(closedAt, () => owner.background.add(late))
       const observed = await collect(root, owner, window, closedAt, settled, opts)
       return {

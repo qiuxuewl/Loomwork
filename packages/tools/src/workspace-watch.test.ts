@@ -1,14 +1,25 @@
 /**
  * 覆盖 `workspace-watch.ts`：执行窗口内的路径归集、忽略判定、收尾时的变更类型判定、后台观察，
- * 以及收尾时启动 git 所用的环境。
+ * 收尾时启动 git 所用的环境，以及 `files/replace.ts` 改名替换文件时告知的替换前创建时间。
  */
 import { describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, readFileSync, rmSync } from 'node:fs'
-import { mkdir, mkdtemp, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rename,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FileChange } from '@qywork/core'
 import { until } from '@qywork/core/until.test-helper'
+import { replaceFile } from './files/replace.ts'
 import { scrubbedEnv } from './shell.ts'
 import {
   type ChangeWindowOptions,
@@ -653,6 +664,47 @@ describe('执行窗口内的工作区变更', () => {
       ]),
     )
     expect(late.incomplete).toBe(false)
+  })
+
+  /**
+   * 原始失败形状：`replaceFile` 写入临时文件后改名，改名后的文件创建时间晚于窗口起点，与写入重叠的窗口
+   * 把被编辑的已有文件报告为「新建（+全部行）」；替换后又被删除时按窗口内的临时文件处理，删除不报告。
+   */
+  test('经 replaceFile 替换的已有文件判为 modified，替换后被删除时判为 deleted，窗口内新建的仍判为 created', async () => {
+    const root = await gitRepo()
+    await writeFile(join(root, 'edited.ts'), 'a\n')
+    await writeFile(join(root, 'removed.ts'), 'b\n')
+    const bytes = new TextEncoder().encode('x\ny\n')
+
+    // 排在最前的窗口与后台观察各自记录替换前的创建时间，两者都要核对。
+    const window = open(root)
+    const queued = open(root)
+    await started(root)
+    const { background } = await queued.detach()
+    // 后台观察以 `Date.now()` 为起点，文件时间戳越过它之后再写入。
+    await clockPast()
+    await replaceFile(await realpath(join(root, 'edited.ts')), bytes)
+    await replaceFile(await realpath(join(root, 'edited.ts')), bytes)
+    await replaceFile(await realpath(join(root, 'removed.ts')), bytes)
+    await writeFile(join(root, 'fresh.ts'), 'c\n')
+    await replaceFile(await realpath(join(root, 'fresh.ts')), bytes)
+    // 删除之前观察器须已 stat 过替换后的文件，否则删除按首次报告时已不存在处理。
+    await observed(root)
+    await rm(join(root, 'removed.ts'))
+    const got = await window.close()
+    const late = await background.close()
+
+    for (const changes of [got.changes, late.changes]) {
+      const byPath = typeOf(changes)
+      expect(byPath.get('edited.ts')).toBe('modified')
+      expect(byPath.get('removed.ts')).toBe('deleted')
+      expect(changes.find((c) => c.path === 'fresh.ts')).toEqual({
+        path: 'fresh.ts',
+        changeType: 'created',
+        additions: 3,
+        deletions: 0,
+      })
+    }
   })
 })
 

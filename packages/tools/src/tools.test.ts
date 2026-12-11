@@ -1789,10 +1789,11 @@ describe('文件工具', () => {
 
   /**
    * 原始失败形状：覆盖写入是在原文件上写入再截断，写入期间读取方看到新旧内容混合，中途失败时原内容无法恢复。
-   * 改为写入临时文件后改名。POSIX 上写入之前打开的句柄仍读取到完整的旧内容；Windows 上文件被打开时无法以改名替换，
-   * 写入失败，原文件不变。两种情况都不遗留临时文件。
+   * 改为写入临时文件后改名。POSIX 上写入之前打开的句柄仍读取到完整的旧内容。两种情况都不遗留临时文件。
+   * Windows 上文件被其他句柄打开时改名在重试后仍以 EPERM 失败，改为原地写入：
+   * 原始失败形状是改用临时文件后这次写入失败，而原地写入可以完成。
    */
-  test('write_file 与 edit_file 以改名替换文件：不出现新旧混合的内容，不遗留临时文件', async () => {
+  test('write_file 与 edit_file 以改名替换文件：不出现新旧混合的内容，不遗留临时文件；无法改名时原地写入', async () => {
     const root = await workspace()
     const old = `${'旧'.repeat(50_000)}\n`
     await writeFile(join(root, 'big.txt'), old, 'utf8')
@@ -1807,8 +1808,8 @@ describe('文件工具', () => {
         c,
       )
       if (process.platform === 'win32') {
-        expect(out.status).toBe('failure')
-        expect(await readFile(join(root, 'big.txt'), 'utf8')).toBe(old)
+        expect(out.status).toBe('success')
+        expect(await readFile(join(root, 'big.txt'), 'utf8')).toBe('新\n')
       } else {
         expect(out.status).toBe('success')
         expect((await held.readFile()).toString('utf8')).toBe(old)
