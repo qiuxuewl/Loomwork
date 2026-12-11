@@ -41,7 +41,7 @@ export function openRun(
      * 间隔若干 await，用户可能刚修改过名称，因此「标题为空」由写入语句自行判断（`onlyIfEmpty`）。
      */
     if (!conversation?.title) {
-      const derived = deriveConversationTitle(prompt)
+      const derived = deriveConversationTitle(options?.titleSource ?? prompt)
       if (derived) setConversationTitle(store, conversationId, derived, { onlyIfEmpty: true })
     }
 

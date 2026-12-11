@@ -19,6 +19,7 @@ import type {
   ConversationId,
   Currency,
   MessageId,
+  MessageOrigin,
   PermissionMode,
   ProviderKind,
   ProviderRequestContentKind,
@@ -77,8 +78,8 @@ export interface MessageRow {
   role: 'user'
   content: string
   attachments: string | null
-  /** `CHECK (origin IN ('subagent','workflow','command'))`。NULL 表示用户本人发送的消息。 */
-  origin: 'subagent' | 'workflow' | 'command' | null
+  /** `CHECK (origin IN ('subagent','workflow','command','goal'))`。NULL 表示用户本人发送的消息。 */
+  origin: MessageOrigin | null
   created_at: number
 }
 

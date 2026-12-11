@@ -11,6 +11,7 @@ import {
   foldFileChanges,
   type Message,
   type MessageId,
+  type MessageOrigin,
   newMessageId,
   type Step,
 } from '@qywork/core'
@@ -28,7 +29,7 @@ export function appendMessage(
     content: string
     attachments?: Message['attachments']
     /** 缺失表示用户本人发送，写入 NULL。见 `Message.origin`。 */
-    origin?: 'subagent' | 'workflow' | 'command'
+    origin?: MessageOrigin
   },
 ): Message {
   const msg: Message = {

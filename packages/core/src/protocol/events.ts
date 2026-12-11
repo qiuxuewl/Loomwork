@@ -22,6 +22,7 @@ import type {
   FileChange,
   FollowUp,
   Goal,
+  MessageOrigin,
   NodeState,
   PermissionMode,
   RunUsage,
@@ -207,7 +208,7 @@ export interface MessageInjectedEvent {
    * 界面据此决定将该帧渲染为回执条目还是用户气泡。必须与落库一侧取值相同
    * （step 的 `payload.origin`），否则实时渲染为气泡、刷新后又变为回执条目。
    */
-  origin?: 'subagent' | 'workflow' | 'command'
+  origin?: MessageOrigin
 }
 
 // ─────────────────────────────── 后台命令 ───────────────────────────────
@@ -258,7 +259,7 @@ export interface RunStartedEvent {
   userMessage: {
     content: string
     attachments?: Attachment[]
-    origin?: 'subagent' | 'workflow' | 'command'
+    origin?: MessageOrigin
   } | null
 }
 

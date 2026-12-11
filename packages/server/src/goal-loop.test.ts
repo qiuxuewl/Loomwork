@@ -26,6 +26,7 @@ import {
   createConversation,
   createGoal,
   currentGoal,
+  getConversation,
   listRuns,
   Store,
   updateGoal,
@@ -288,6 +289,16 @@ describe('连续执行多轮', () => {
     // 两轮共三个请求（第一轮一个，第二轮为工具调用与收尾）。不应存在第三轮。
     expect(bodies).toHaveLength(3)
     expect(runs.armedOf(cv)).toBeNull()
+    // 两轮的消息行都由服务端生成：来源标为 goal，界面不把它们渲染为用户气泡。
+    const origins = store.db
+      .query<{ origin: string | null }, [string]>(
+        'SELECT origin FROM messages WHERE conversation_id = ? ORDER BY id',
+      )
+      .all(cv)
+      .map((r) => r.origin)
+    expect(origins).toEqual(['goal', 'goal'])
+    // 会话标题取目标正文，而不是系统生成的提示首行。
+    expect(getConversation(store, cv)?.title).toBe('把 calc 修好，跑到测试全绿')
   }, 20_000)
 
   /**

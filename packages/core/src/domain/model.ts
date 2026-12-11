@@ -275,6 +275,13 @@ export function deriveConversationTitle(prompt: string): string {
   return chars.length > TITLE_MAX ? `${chars.slice(0, TITLE_MAX).join('')}…` : line
 }
 
+/**
+ * 消息的来源，`Message.origin` 等字段共用这一取值集合：子 agent 的回执、workflow 的回执、后台命令的回执、
+ * 目标的自动继续（`goal`，由服务端在每一轮开始时发出）。用户本人发送的消息没有来源。
+ * 新增取值时同时新增迁移，放宽 `messages.origin` 的 CHECK 约束。
+ */
+export type MessageOrigin = 'subagent' | 'workflow' | 'command' | 'goal'
+
 /** 用户发送的一条消息。助手回复与工具记录保存在 run 的 steps 中，不在此处。 */
 export interface Message {
   id: MessageId
@@ -283,7 +290,7 @@ export interface Message {
   content: string
   attachments: Attachment[]
   /**
-   * 该消息的来源：子 agent 的回执、workflow 的回执、后台命令的回执；`null` 表示用户本人。
+   * 该消息的来源（`MessageOrigin`）；`null` 表示用户本人。
    *
    * 在 wire 上这几种都是 user 角色（provider 不接受脱离调用的 tool 角色），
    * 只能依据该字段区分：界面据此决定渲染为回执行还是用户气泡，
@@ -292,7 +299,7 @@ export interface Message {
    * 必填且允许 `null`，不要写成可选：落盘列可空，读取结果必须是显式的 `null`；
    * 缺少该键时，消费方会把「没有来源」与「记录未携带来源」判定为同一种情况。
    */
-  origin: 'subagent' | 'workflow' | 'command' | null
+  origin: MessageOrigin | null
   createdAt: number
 }
 
@@ -1121,7 +1128,7 @@ export type StepPayload =
       kind: 'user'
       attachments?: Attachment[]
       /** 同 `Message.origin`：该消息的来源，缺失表示用户本人。 */
-      origin?: 'subagent' | 'workflow' | 'command'
+      origin?: MessageOrigin
       /**
        * 装配层提供给模型的执行事实（待办未完成、重复告警、断流后续发），不是任何参与者的发言：
        * 界面与导出不显示，投影到历史时归入运行上下文。
@@ -1204,7 +1211,7 @@ export interface FollowUp {
    * 队列不落盘，该字段只负责把来源传递到落库环节：注入时写入 step 的
    * `payload.origin`，开始新一轮时写入 `messages.origin`。
    */
-  origin?: 'subagent' | 'workflow' | 'command'
+  origin?: MessageOrigin
   /**
    * 发送时该工作区最近在面板中查看的文件（服务端按工作区记录，任一客户端的面板显示画布或文件时更新）。开始新一轮时写入上下文快照；
    * 注入当前轮次时与本轮已知的值不同才告知模型。

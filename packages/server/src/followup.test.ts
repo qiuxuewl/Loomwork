@@ -470,6 +470,7 @@ describe('收尾之后发起下一轮', () => {
     void startRun(cv, '第一句', undefined, deps(), undefined, {
       kind: 'goal',
       arm: { goalId: live.id, revision: live.revision },
+      objective: live.objective,
     })
     await waitFor((e) => e.type === 'run.started')
     await handleCommand(

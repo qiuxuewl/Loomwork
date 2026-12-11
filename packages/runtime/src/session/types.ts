@@ -8,6 +8,7 @@ import type {
   EffortLevel,
   FollowUp,
   MediaSpend,
+  MessageOrigin,
   RunId,
   RunUsage,
   StepId,
@@ -71,10 +72,15 @@ export interface AskOptions {
    */
   attachments?: Attachment[]
   /**
-   * 该消息的来源：子 agent 的回执、workflow 的回执、后台命令的回执，缺省为用户本人。
+   * 该消息的来源（`MessageOrigin`），缺省为用户本人。
    * 写入 `messages.origin`，界面据此区分回执行与用户气泡。
    */
-  origin?: 'subagent' | 'workflow' | 'command'
+  origin?: MessageOrigin
+  /**
+   * 会话尚无标题时用于生成标题的正文；未传入时取本条消息。目标自动继续的消息由服务端生成，
+   * 以它生成的标题是系统提示的首行，因此传入目标正文。
+   */
+  titleSource?: string
   /** 发送时该工作区在面板中打开的文件（服务端按工作区记录，见 `viewingLine`），写入本轮的上下文快照。 */
   viewing?: string
   /**

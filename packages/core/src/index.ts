@@ -320,6 +320,7 @@ export {
   isInlineVideo,
   isNoticeStep,
   type Message,
+  type MessageOrigin,
   matchesToolCallCheck,
   mimeOf,
   modelMention,

@@ -2122,3 +2122,23 @@ VALUES ('pr_1', 'rn_one', 0, 0, 'turn', 'qywork', 'm', 'received', 1, '{}', '{}'
     db.close()
   })
 })
+
+describe('迁移 91：目标自动继续的消息行标明来源', () => {
+  test('服务端生成的目标轮次消息回填为 goal；用户消息与已有来源保持不变', () => {
+    const db = dbBefore(91)
+    db.exec(`
+INSERT INTO messages (id, conversation_id, role, content, attachments, created_at, origin)
+VALUES ('ms_goal', 'cv', 'user', '[自动继续] 本消息由系统发出，不是用户发言。\n\n目标：修复测试', NULL, 0, NULL),
+       ('ms_user', 'cv', 'user', '/goal 修复测试', NULL, 1, NULL),
+       ('ms_receipt', 'cv', 'user', '[子 agent 回执] 已返回', NULL, 2, 'subagent');
+`)
+    applyOne(db, 91)
+
+    expect(db.query('SELECT id, origin FROM messages ORDER BY id').all()).toEqual([
+      { id: 'ms_goal', origin: 'goal' },
+      { id: 'ms_receipt', origin: 'subagent' },
+      { id: 'ms_user', origin: null },
+    ])
+    db.close()
+  })
+})

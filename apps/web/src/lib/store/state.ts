@@ -25,6 +25,7 @@ import type {
   FollowUp,
   GitStateEvent,
   Goal,
+  MessageOrigin,
   NodeState,
   ProviderRequestContentKind,
   RunUsage,
@@ -125,7 +126,7 @@ export interface TranscriptItem {
   /** kind='user' 专有：该消息携带的附件，只保存定位信息，不保存字节。 */
   attachments?: Attachment[]
   /** kind='receipt' 专有：回执的投递方。标题行据此决定移除哪一个来源前缀。 */
-  origin?: 'subagent' | 'workflow' | 'command'
+  origin?: MessageOrigin
   /** kind='tool' 专有 */
   toolName?: string
   action?: ActionDescriptor
@@ -165,7 +166,7 @@ export type ChangeStep = ConversationChangeStep
 export interface ChangeTurn {
   userMessageId: string
   text: string
-  origin: 'subagent' | 'workflow' | 'command' | null
+  origin: MessageOrigin | null
   createdAt: number
   steps: ChangeStep[]
 }

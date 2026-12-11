@@ -36,6 +36,7 @@ import type {
   ErrorCode,
   FollowUp,
   Goal,
+  MessageOrigin,
   RunId,
   StopReason,
   Workspace,
@@ -227,8 +228,8 @@ export async function topLevelPanelEnvelope(
  * 缺省值为用户（发送消息、重试、定时触发）。
  */
 export type RoundSource =
-  | { kind: 'goal'; arm: GoalArm }
-  | { kind: 'receipt'; origin: 'subagent' | 'workflow' | 'command' }
+  | { kind: 'goal'; arm: GoalArm; objective: string }
+  | { kind: 'receipt'; origin: MessageOrigin }
 
 /**
  * 向会话投递一条消息：有 run 在运行时排入队列，空闲时立即启动一轮。
@@ -437,8 +438,9 @@ export async function startRun(
       for await (const ev of session.ask(content, conversationId, {
         ...(model ? { model } : {}),
         ...(attachments?.length ? { attachments } : {}),
-        // 由回执启动的一轮，消息行必须标明投递方：界面据此渲染为回执行，而不是用户气泡。
-        ...(source?.kind === 'receipt' ? { origin: source.origin } : {}),
+        // 由回执或目标自动继续启动的一轮，消息行必须标明来源：界面据此不把它渲染为用户气泡，待办清单据此沿用上一轮。
+        ...(source ? { origin: source.kind === 'goal' ? 'goal' : source.origin } : {}),
+        ...(source?.kind === 'goal' ? { titleSource: source.objective } : {}),
         ...(viewing ? { viewing } : {}),
         startedAt,
       })) {
@@ -762,6 +764,7 @@ async function fireGoalRound(
   await startRun(conversationId, goalRoundPrompt(goal), undefined, deps, undefined, {
     kind: 'goal',
     arm: { goalId: goal.id, revision: goal.revision },
+    objective: goal.objective,
   })
 }
 

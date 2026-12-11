@@ -138,11 +138,11 @@ describe('待办读取', () => {
     store.close()
   })
 
-  test('子任务与工作流回执仍接续父任务，用户追问不继承续接执行权', () => {
+  test('子任务与工作流回执、目标自动继续仍接续父任务，用户追问不继承续接执行权', () => {
     const { store, ws, conversationId } = fresh()
     const first = newRun(store, conversationId, ws.id, 'parent')
     submitItems(store, first.id, 1, [{ content: '父任务待验收', status: 'in_progress' }])
-    for (const origin of ['subagent', 'workflow', undefined] as const) {
+    for (const origin of ['subagent', 'workflow', 'goal', undefined] as const) {
       const message = appendMessage(store, {
         conversationId,
         role: 'user',

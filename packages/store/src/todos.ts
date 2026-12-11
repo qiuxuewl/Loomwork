@@ -21,7 +21,7 @@ import type { Store } from './db.ts'
  *
  * 按 run 的先后与 run 内的 seq 倒序取第一条。必须跨 run 读取：一轮完成三项、
  * 下一轮继续第四项是常见情况。传入 runId 时，用户新消息只读取本轮提交；子任务或工作流
- * 回执沿用会话清单，因为它们是在接续父任务，而不是用户发起的新指令。
+ * 回执与目标的自动继续沿用会话清单，因为它们是在接续已有的任务，而不是用户发起的新指令。
  */
 export function latestTodos(
   store: Store,
@@ -37,7 +37,7 @@ export function latestTodos(
             SELECT m.origin FROM runs current
               JOIN messages m ON m.id = current.user_message_id
              WHERE current.id = ? AND current.conversation_id = r.conversation_id
-          ) IN ('subagent', 'workflow'))
+          ) IN ('subagent', 'workflow', 'goal'))
           AND s.tool_name = 'write_todos'
           AND s.status = 'success'
         ORDER BY r.created_at DESC, r.id DESC, s.seq DESC
