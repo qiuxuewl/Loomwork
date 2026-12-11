@@ -744,8 +744,8 @@ function classify(
 
 /**
  * HTTP 失败按状态码与原文得到的失败码，对话请求（`classify`）与生成请求（`media/http.ts`）共用；正文中已收录的错误码由调用方
- * 先按 `upstreamFailureCode` 判定。`error` 是接口的错误对象，`message` 是对端原文。本表未列出的状态码返回 null，由调用方按自身的判据归类：
- * 对话请求归为传输层失败或 `internal_error`。上下文超限与技能拒绝由 `classify` 在本函数之前判定，不在本表中。
+ * 先按 `upstreamFailureCode` 判定。`error` 是接口的错误对象，`message` 是对端原文。本表未列出的 4xx 返回 null，由调用方按自身的判据归类：
+ * 对话请求归为传输层失败或 `internal_error`，生成请求归为请求被拒绝。上下文超限与技能拒绝由 `classify` 在本函数之前判定，不在本表中。
  */
 export function httpFailureCode(status: number, error: unknown, message: string): ErrorCode | null {
   switch (status) {
@@ -786,13 +786,10 @@ export function httpFailureCode(status: number, error: unknown, message: string)
        */
       if (quotaExhausted(message)) return 'insufficient_quota'
       return looksRetryableRejection(status, message) ? 'provider_unavailable' : 'invalid_request'
-    case 500:
-    case 502:
-    case 503:
-    case 529:
-      return 'provider_unavailable'
     default:
-      return null
+      // 408 与全部 5xx（含网关的 504、CDN 的 520–524）按状态码归为暂时不可用。不要交给传输层的文案匹配：
+      // 同一个 504，正文写作「Gateway Timeout」时匹配为超时，写作「Gateway Time-out」时归为不重发的 `internal_error`。
+      return status === 408 || status >= 500 ? 'provider_unavailable' : null
   }
 }
 

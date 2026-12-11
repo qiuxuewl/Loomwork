@@ -10,6 +10,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
+import type { ProviderKind } from '@qywork/core'
 import { APIConnectionError } from 'openai'
 import {
   classifyProviderError,
@@ -19,6 +20,7 @@ import {
   streamErrorOf,
   transportFailureKind,
 } from './errors.ts'
+import { buildAdapter } from './factory.ts'
 import { drainAdapter, FAULT_PROTOCOLS, withFault } from './providers/fault-server.test-helper.ts'
 
 const P = 'openai_responses' as const
@@ -29,6 +31,55 @@ function http(status: number, message = 'boom'): Error & { status: number } {
 
 function transport(code: string, message: string): Error & { code: string } {
   return Object.assign(new Error(message), { code })
+}
+
+const KINDS = [
+  'openai_chat_completions',
+  'openai_responses',
+  'anthropic_messages',
+  'gemini_generate_content',
+] as const satisfies readonly ProviderKind[]
+
+/** 四种协议的适配器各向本机端点发送一次请求，返回各自抛出的错误。端点对任何路径都以 `status` 与 `body` 答复。 */
+async function failuresOf(
+  status: number,
+  body: string,
+  contentType = 'text/html',
+): Promise<[ProviderKind, ProviderError][]> {
+  const server = Bun.serve({
+    port: 0,
+    fetch: () => new Response(body, { status, headers: { 'content-type': contentType } }),
+  })
+  try {
+    const out: [ProviderKind, ProviderError][] = []
+    for (const kind of KINDS) {
+      const adapter = buildAdapter({
+        kind,
+        apiKey: 'sk-test',
+        baseUrl: `http://127.0.0.1:${server.port}/v1`,
+        model: 'model-x',
+      })
+      let caught: unknown = null
+      try {
+        for await (const _ of adapter.stream({
+          model: 'model-x',
+          system: [],
+          messages: [{ role: 'user', content: 'hi' }],
+          tools: [],
+          maxOutputTokens: 64,
+        })) {
+          // 只检查抛出的错误，不检查事件本身。
+        }
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toBeInstanceOf(ProviderError)
+      out.push([kind, caught as ProviderError])
+    }
+    return out
+  } finally {
+    await server.stop(true)
+  }
 }
 
 describe('传输层失败必须可重试', () => {
@@ -728,6 +779,43 @@ describe('按用户的下一步动作分类', () => {
     for (const s of [500, 502, 503, 529]) {
       expect(classifyProviderError(P, http(s)).code).toBe('provider_unavailable')
     }
+  })
+
+  /**
+   * 原始失败形状：504 与 520–524 不在状态码分支中，交给传输层的文案匹配。nginx 的「504 Gateway Time-out」
+   * 归为不重发的 `internal_error`，「504 Gateway Timeout」归为带本地超时标记的 `network_error`，CDN 的 520 页面归为 `internal_error`。
+   * 四种协议的适配器经本机端点发送真实请求。
+   */
+  test('408 与全部 5xx 按状态码归为 provider_unavailable，不依据正文措辞，四种协议一致', async () => {
+    const nginx504 =
+      '<html>\r\n<head><title>504 Gateway Time-out</title></head>\r\n<body>\r\n<center><h1>504 Gateway Time-out</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n'
+    const cases: [number, string][] = [
+      [504, nginx504],
+      [504, '504 Gateway Timeout'],
+      [
+        520,
+        '<!DOCTYPE html><html><head><title>api.example.com | 520: Web server is returning an unknown error</title></head><body>Error code 520</body></html>',
+      ],
+      [522, 'Connection timed out'],
+      [524, 'A timeout occurred'],
+      [408, 'Request Timeout'],
+    ]
+    for (const [status, body] of cases) {
+      for (const [kind, err] of await failuresOf(status, body)) {
+        expect([kind, status, err.code, err.timedOut]).toEqual([
+          kind,
+          status,
+          'provider_unavailable',
+          false,
+        ])
+      }
+    }
+    expect(classifyProviderError(P, http(504, '504 Gateway Time-out')).code).toBe(
+      'provider_unavailable',
+    )
+    expect(classifyProviderError(P, http(504, '504 Gateway Timeout')).code).toBe(
+      'provider_unavailable',
+    )
   })
 
   /**

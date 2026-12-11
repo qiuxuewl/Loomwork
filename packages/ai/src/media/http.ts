@@ -156,7 +156,7 @@ function providerMessage(res: Response, text: string): string {
 
 /**
  * 错误状态的失败码。正文中的错误码已收录时以它为准（`upstreamFailureCode`）；其余与对话请求同一分类（`httpFailureCode`），
- * 原文的额度判定（`quotaExhausted`）另覆盖全部状态码。对话分类未列出的状态码按类别归入：408 与其余 5xx 为暂时不可用，其余为请求被拒绝。
+ * 原文的额度判定（`quotaExhausted`）另覆盖全部状态码。对话分类未列出的状态码为请求被拒绝。
  * 查询与下载阶段的 404 是任务或结果不存在（超过保留期、地址失效），为请求被拒绝：`httpFailureCode` 的 404 是对话请求的型号不存在。
  * 两者都不在重试范围内（`retriesSubmission` 只处理提交与上传，`transientFailure` 只认限流与暂时不可用），改动只影响失败码。
  */
@@ -172,7 +172,7 @@ function failureCode(
     (quotaExhausted(message) ? 'insufficient_quota' : null) ??
     (status === 404 && (stage === 'query' || stage === 'download') ? 'invalid_request' : null) ??
     httpFailureCode(status, body, message) ??
-    (status === 408 || status >= 500 ? 'provider_unavailable' : 'invalid_request')
+    'invalid_request'
   )
 }
 
