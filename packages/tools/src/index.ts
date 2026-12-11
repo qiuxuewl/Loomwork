@@ -234,6 +234,8 @@ export {
   externalSchemaTokens,
   makeLoadToolTool,
 } from './tool-pool.ts'
+// 网络响应正文的解码：插件的 host.net.fetch 与 web_fetch 使用同一判定
+export { decodeResponse } from './web/charset.ts'
 // 联网搜索：runtime 按配置列出可用来源，经同一个选择器搜索并记账
 export {
   BrowserSearchPort,

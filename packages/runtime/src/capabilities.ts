@@ -26,6 +26,7 @@ import type { HostCallContext } from '@qywork/plugins'
 import {
   collectProcess,
   commandShell,
+  decodeResponse,
   displayPath,
   PROTECTED_DIRS,
   resolveInWorkspace,
@@ -182,11 +183,14 @@ export function makeCapabilityHandler(opts: CapabilityOptions): CapabilityHandle
         if (res.blocked) {
           throw new Error(`${res.blocked.message}（规则：${res.blocked.reason}）`)
         }
+        // 文本按声明的编码解码；不是文本时按 base64 返回原字节，`encoding` 与 fs.read 的写法相同。
+        const text = decodeResponse(res.body, res.contentType)
         return {
           status: res.status,
           url: res.url,
           contentType: res.contentType ?? null,
-          body: new TextDecoder('utf-8').decode(res.body),
+          body: text ?? Buffer.from(res.body).toString('base64'),
+          encoding: text === null ? 'base64' : 'utf8',
           truncated: res.truncated,
           redirects: res.redirects,
         }

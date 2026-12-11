@@ -305,6 +305,38 @@ describe('net.fetch 经过 SSRF 防护', () => {
     const { call } = await fixture()
     expect(call('net.fetch', {})).rejects.toThrow('缺少 url')
   })
+
+  /** 原始失败形状：正文一律按 UTF-8 解码，GBK 网页的汉字全部变为 U+FFFD，二进制响应同样解码为乱码。 */
+  test('文本按声明的编码解码；不是文本时按 base64 返回原字节', async () => {
+    const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4])
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d])
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: (req) =>
+        new URL(req.url).pathname === '/png'
+          ? new Response(png, { headers: { 'content-type': 'image/png' } })
+          : new Response(gbk, { headers: { 'content-type': 'text/plain; charset=gbk' } }),
+    })
+    try {
+      const { call } = await fixture()
+      const base = `http://127.0.0.1:${server.port}`
+      const text = (await call('net.fetch', { url: `${base}/` }, { unrestrictedPaths: true })) as {
+        body: string
+        encoding: string
+      }
+      expect([text.body, text.encoding]).toEqual(['中文', 'utf8'])
+      const binary = (await call(
+        'net.fetch',
+        { url: `${base}/png` },
+        { unrestrictedPaths: true },
+      )) as { body: string; encoding: string }
+      expect(binary.encoding).toBe('base64')
+      expect(Buffer.from(binary.body, 'base64')).toEqual(png)
+    } finally {
+      await server.stop(true)
+    }
+  })
 })
 
 describe('未登记的方法', () => {

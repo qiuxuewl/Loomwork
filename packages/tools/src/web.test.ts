@@ -228,3 +228,55 @@ describe('抓取内容的完整性', () => {
     }
   })
 })
+
+/**
+ * 原始失败形状：正文一律按 UTF-8 解码，GBK 编码的网页每个汉字都变为 U+FFFD；二进制响应同样按文本解码为乱码。
+ * 编码依次取 `Content-Type` 的 charset 与 HTML 的 meta 声明。
+ */
+describe('响应正文的编码', () => {
+  // 「中文网页」的 GBK 字节
+  const GBK = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xcd, 0xf8, 0xd2, 0xb3])
+  const serve = (routes: Record<string, { type: string; body: Uint8Array }>) =>
+    Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: (req) => {
+        const route = routes[new URL(req.url).pathname]
+        return route
+          ? new Response(route.body, { headers: { 'content-type': route.type } })
+          : new Response('', { status: 404 })
+      },
+    })
+
+  test('按 Content-Type 的 charset 与 HTML 的 meta 声明解码；不是文本时不读取', async () => {
+    const html = (head: string) =>
+      Buffer.concat([Buffer.from(`<html><head>${head}</head><body><p>`), GBK, Buffer.from('</p>')])
+    const server = serve({
+      '/header': { type: 'text/plain; charset=GBK', body: GBK },
+      '/meta': { type: 'text/html', body: html('<meta charset="gb2312">') },
+      '/equiv': {
+        type: 'text/html',
+        body: html('<meta http-equiv="Content-Type" content="text/html; charset=gbk">'),
+      },
+      '/png': {
+        type: 'image/png',
+        body: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]),
+      },
+    })
+    try {
+      const fetchPath = (path: string) =>
+        loopback(() => webFetchTool.fn({ url: `http://127.0.0.1:${server.port}${path}` }, ctx()))
+      for (const path of ['/header', '/meta', '/equiv']) {
+        const r = await fetchPath(path)
+        expect(r.status).toBe('success')
+        expect(String(r.data?.content)).toBe('中文网页')
+      }
+      const png = await fetchPath('/png')
+      expect(png.status).toBe('failure')
+      expect(png.message).toContain('不是文本')
+      expect(png.data?.content).toBeUndefined()
+    } finally {
+      await server.stop(true)
+    }
+  })
+})

@@ -16,6 +16,7 @@ import type { IntermediateResourceRef } from '@qywork/core'
 import { badIntMessage, intArg } from './args.ts'
 import { safeFetch } from './net-safety.ts'
 import { deliver, excerptBytes } from './sink.ts'
+import { decodeResponse } from './web/charset.ts'
 import {
   DEEPSEEK_QUERY_MAX,
   SEARCH_SOURCE_LABEL,
@@ -87,11 +88,18 @@ export const webFetchTool: ToolSpec = {
     }
 
     const contentType = res.contentType ?? ''
+    const decoded = decodeResponse(res.body, res.contentType)
+    if (decoded === null) {
+      return {
+        status: 'failure',
+        message:
+          `${res.url} 返回的内容不是文本（类型：${contentType || '未声明'}），web_fetch 不读取。` +
+          '需要该文件时用 run_command 下载后处理。',
+        data: { url: res.url, contentType },
+      }
+    }
     const isHtml = contentType.includes('html')
-    const text =
-      args.raw === true || !isHtml
-        ? new TextDecoder('utf-8').decode(res.body)
-        : htmlToText(new TextDecoder('utf-8').decode(res.body))
+    const text = args.raw === true || !isHtml ? decoded : htmlToText(decoded)
 
     const landed = deliver(ctx.sink, {
       toolName: 'web_fetch',
