@@ -35,6 +35,7 @@ import {
   classifyCapacityRejection,
   classifyStreamCapacity,
 } from './capacity.ts'
+import { NotSseBody } from './sse.ts'
 import type { ProviderUsage } from './types.ts'
 
 export class ProviderError extends Error {
@@ -664,6 +665,7 @@ function classify(
 ): ProviderError {
   const carried = carriedProviderError(err)
   if (carried) return carried
+  if (err instanceof NotSseBody) return classifyNotSse(provider, err.body, vendor)
 
   const status = statusOf(err)
   const message = providerText(err, status, errorBody)
@@ -740,6 +742,31 @@ function classify(
   if (transport) return build('network_error', transport.text, transport.timedOut)
 
   return build('internal_error')
+}
+
+/**
+ * 以 200 答复、正文是 JSON 而不是 SSE 的响应（`sse.ts` 的 `NotSseBody`）。
+ *
+ * 正文是接口的错误对象（带 `error` 字段，或顶层错误码 `code`）时按流内错误事件归类：原文与错误码都在其中，
+ * 额度、鉴权等类别与流内错误事件相同，不重发。不要按传输中断归类：那样原文丢失，且额度用尽也会被重发。
+ * 其余 JSON（端点未按流式答复）没有可归类的字段，归为暂时不可用，正文取原文的开头一段。
+ */
+function classifyNotSse(
+  provider: ProviderKind,
+  text: string,
+  vendor: ChannelVendor | null,
+): ProviderError {
+  const body = recordOf(parsedBody(text))
+  const nested = body?.error
+  const error =
+    recordOf(nested) ??
+    (typeof nested === 'string' ? { message: nested } : body?.code != null ? body : null)
+  if (error) return classifyStreamError(provider, error, vendor)
+  return new ProviderError({
+    code: 'provider_unavailable',
+    message: `响应不是 SSE：${text.slice(0, 500)}`,
+    provider,
+  })
 }
 
 /**

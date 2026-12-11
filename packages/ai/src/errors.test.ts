@@ -819,6 +819,46 @@ describe('按用户的下一步动作分类', () => {
   })
 
   /**
+   * 原始失败形状：接口以 200 答复 JSON 错误对象，四种协议都报告为可重发的「流在终态之前结束」或「不含任何 SSE 数据」，
+   * 服务商原文丢失，额度用尽也被重发。四种协议的适配器经本机端点发送真实请求。
+   */
+  test('200 的 JSON 错误正文保留服务商原文，按错误类别归类：额度与鉴权不重发', async () => {
+    const cases: [string, string, string][] = [
+      [
+        '{"error":{"message":"quota exceeded","code":"insufficient_quota"}}',
+        'insufficient_quota',
+        'quota exceeded',
+      ],
+      [
+        ': keep-alive\n\n{"error":{"message":"Invalid API key","type":"authentication_error"}}',
+        'auth_failed',
+        'Invalid API key',
+      ],
+      [
+        '{"type":"error","error":{"type":"rate_limit_error","message":"Too many requests"}}',
+        'rate_limited',
+        'Too many requests',
+      ],
+    ]
+    for (const [body, code, message] of cases) {
+      for (const contentType of ['application/json', 'text/event-stream']) {
+        for (const [kind, err] of await failuresOf(200, body, contentType)) {
+          expect([kind, err.code, err.message, err.rejected]).toEqual([kind, code, message, true])
+          expect(err.transport?.status).toBe(200)
+        }
+      }
+    }
+    // 不是错误对象的 JSON（端点未按流式答复）：没有可归类的字段，归为暂时不可用，正文保留原文的开头一段。
+    for (const [kind, err] of await failuresOf(200, '{"id":"r1","object":"chat.completion"}')) {
+      expect([kind, err.code, err.message]).toEqual([
+        kind,
+        'provider_unavailable',
+        '响应不是 SSE：{"id":"r1","object":"chat.completion"}',
+      ])
+    }
+  })
+
+  /**
    * `max_tokens must be ≤ 8192` 是**输出**参数校验。判定为上下文超限会触发
    * 无效的压缩重发，而重发请求的参数错误完全相同，形成持续计费的循环。
    */

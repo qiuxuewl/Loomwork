@@ -1,5 +1,5 @@
 /**
- * 覆盖范围：`sse.ts` 的 `readSse`、`SseSplitter` 与 `sseJson`。三种协议的适配器与云端网关共用此分帧实现，
+ * 覆盖范围：`sse.ts` 的 `readSse`、`NotSseBody`、`SseSplitter` 与 `sseJson`。三种协议的适配器与云端网关共用此分帧实现，
  * 各协议语义的测试位于 `providers/` 下。
  *
  * 本文件只输入内存流，不启动 HTTP 服务：分帧规则与传输无关。读取器在真实响应体上的取消行为
@@ -7,7 +7,15 @@
  */
 
 import { expect, test } from 'bun:test'
-import { readSse, SSE_DONE, type SseBlock, type SseFrame, SseSplitter, sseJson } from './sse.ts'
+import {
+  NotSseBody,
+  readSse,
+  SSE_DONE,
+  type SseBlock,
+  type SseFrame,
+  SseSplitter,
+  sseJson,
+} from './sse.ts'
 
 const enc = new TextEncoder()
 
@@ -112,6 +120,39 @@ test('body 出错原样抛出，不改写成协议错误', async () => {
   }
   expect(seen).toEqual([{ data: '{"a":1}' }])
   expect(thrown).toBe(boom)
+})
+
+/**
+ * 原始失败形状：接口以 200 答复 JSON 错误对象，正文没有 `data:` 行，读取器不输出任何帧也不报错，原文丢失。
+ * 保活行之后的 JSON 与跨分片、多行的 JSON 同样识别；有帧的流与 HTML 页面不在其列。
+ */
+test('正文不是 SSE 而是 JSON 时抛出 NotSseBody，携带去除注释行的原文', async () => {
+  const thrownBy = async (...chunks: (string | Uint8Array)[]) => {
+    try {
+      await collect(...chunks)
+      return null
+    } catch (err) {
+      return err
+    }
+  }
+  const quota = '{"error":{"message":"quota exceeded","code":"insufficient_quota"}}'
+  const multiline = '{\n  "error": {\n    "message": "额度不足"\n  }\n}\n'
+  const bytes = enc.encode(multiline)
+  // 「额」的 UTF-8 编码在 `"message": "` 之后，第二个字节处切开。
+  const cut = enc.encode('{\n  "error": {\n    "message": "').byteLength + 1
+  for (const [chunks, json] of [
+    [[quota], quota],
+    [[`${quota}\n`], quota],
+    [[': keep-alive\n\n', quota], quota],
+    [[bytes.slice(0, cut), bytes.slice(cut)], multiline],
+  ] as const) {
+    const err = await thrownBy(...chunks)
+    expect(err).toBeInstanceOf(NotSseBody)
+    expect((err as NotSseBody).body).toBe(json.trim())
+  }
+  expect(await thrownBy('data: {"a":1}\n\n')).toBeNull()
+  expect(await thrownBy('<html><title>Welcome</title></html>')).toBeNull()
+  expect(await thrownBy(': keep-alive\n\n')).toBeNull()
 })
 
 /** 逐段送入分帧器，返回输出的各段；`cuts` 为切分处的字节偏移。 */

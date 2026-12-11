@@ -13,6 +13,7 @@
  *   它是 chat/completions 的终止标记，另两种协议不发送。
  * - **正文出错时原样抛出**，包括连接被重置等读取错误。不要在此处改写为
  *   协议错误：断流与流内错误事件的重试语义不同。
+ * - **正文不是 SSE 而是一个 JSON 值时抛出 `NotSseBody`**，携带正文原文，由 `errors.ts` 按其中的错误对象归类。
  */
 
 /** chat/completions 的终止标记。它不是协议事件，没有 JSON 体。 */
@@ -109,6 +110,11 @@ export class SseSplitter {
   }
 }
 
+/** 只由行尾组成的一段，即空行。 */
+function blankLine(bytes: Uint8Array): boolean {
+  return bytes.every((b) => b === LF || b === CR)
+}
+
 /** 一帧各行的解析：`event:` 取最后一行的值，多条 `data:` 行以换行合并；没有 `data:` 行时为 null。 */
 function frameOf(text: string): SseFrame | null {
   let event: string | undefined
@@ -126,17 +132,45 @@ function frameOf(text: string): SseFrame | null {
   return data.length ? { ...(event === undefined ? {} : { event }), data: data.join('\n') } : null
 }
 
+/**
+ * 响应体读完时没有任何帧，正文是一个 JSON 值：接口以 200 答复了 JSON 错误对象。按 SSE 分帧时该正文是一个没有 `data:` 行的帧，
+ * 原文随之丢失，各适配器只能报告「流在终态之前结束」并重发。`body` 是去除注释行之后的正文原文。
+ */
+export class NotSseBody extends Error {
+  readonly body: string
+  constructor(body: string) {
+    super('响应不是 SSE')
+    this.name = 'NotSseBody'
+    this.body = body
+  }
+}
+
 export async function* readSse(
   body: ReadableStream<Uint8Array>,
 ): AsyncGenerator<SseFrame, void, unknown> {
   const reader = body.getReader()
   const splitter = new SseSplitter()
+  // 第一帧之前、不成帧的字段行的原始字节。注释行与空行不计入：接口可能先发送保活行，再以 JSON 答复错误。
+  let framed = false
+  let unframed = ''
+  const decoder = new TextDecoder()
   try {
     for (;;) {
       const result = await reader.read()
       const blocks = result.done ? splitter.end() : splitter.push(result.value)
-      for (const block of blocks) if (block.frame) yield block.frame
-      if (result.done) return
+      for (const block of blocks) {
+        if (block.frame) {
+          framed = true
+          yield block.frame
+        } else if (!framed && block.bytes[0] !== COLON && !blankLine(block.bytes)) {
+          unframed += decoder.decode(block.bytes, { stream: true })
+        }
+      }
+      if (result.done) {
+        const text = framed ? '' : (unframed + decoder.decode()).trim()
+        if (text.startsWith('{') || text.startsWith('[')) throw new NotSseBody(text)
+        return
+      }
     }
   } finally {
     // 调用方提前结束时，此步骤取消上游 body；流已出错时取消操作本身会被拒绝，不得覆盖原错误。
