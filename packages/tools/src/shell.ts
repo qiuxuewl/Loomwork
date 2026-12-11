@@ -1498,8 +1498,10 @@ const PROBE_INTERVAL_MS = 200
  * 失败时也要带回进程输出。探测失败时最有用的信息通常在服务器自己的 stderr 中（端口被占用、
  * 模块缺失）。调用方收到 `ok:false` 后仍会把 out/err 拼入结果，因此此处只返回判定。
  *
- * `collecting` 完成即命令已退出，此后的一次探测仍失败时立即结束，不等到时限：启动失败的服务
+ * 命令以非 0 退出、且没有后代进程持有输出管道时，此后的一次探测仍失败即结束，不等到时限：启动失败的服务
  * （端口被占用、模块缺失）在一秒内退出，继续轮询时本次调用要到时限才返回。
+ * 其余退出继续探测到就绪或时限：`srv &`、`docker compose up -d`、`start /b`、`Start-Process` 启动服务的命令
+ * 在服务就绪之前即以 0 退出，服务由脱离父子关系的进程提供；不要改为以退出本身结束探测。
  */
 async function probeThenKill(
   url: URL,
@@ -1512,11 +1514,11 @@ async function probeThenKill(
   let attempts = 0
   let lastError = ''
   // 以对象持有：闭包中的赋值不参与类型收窄，写成 `let` 时循环中的判断被收窄为恒为 null。
+  // 只记录不会再有服务就绪的退出；拒绝由调用方的收尾处理。
   const exit: { code: number | null } = { code: null }
-  // 拒绝由调用方的收尾处理，此处只记录退出。
   void collecting.then(
     (got) => {
-      exit.code = got.exitCode
+      if (got.exitCode !== 0 && !got.backgroundHeld) exit.code = got.exitCode
     },
     () => {},
   )

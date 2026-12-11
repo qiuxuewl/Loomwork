@@ -1017,6 +1017,62 @@ describe('run_command 的 probe_url', () => {
     expect(out.message).toContain('就绪之前已退出（退出码 3')
     expect(String(out.data?.stdout)).toContain('port-in-use')
   }, 30_000)
+
+  /**
+   * 原始失败形状：`bun srv.ts &` 在服务就绪（约 1 秒）之前以 0 退出，探测在约 1.2 秒时以「就绪之前已退出（退出码 0）」失败，
+   * 而服务随后返回 200。两种退出都继续探测：后台进程持有输出管道，与输出已重定向（同 `docker compose up -d`）。
+   * 服务脱离父子关系，进程树终止无法结束它，测试按服务写下的进程号结束。
+   */
+  for (const [name, launch] of [
+    ['后台进程持有输出管道', (srv: string) => `bun "${srv}" &`],
+    ['后台进程的输出已重定向', (srv: string) => `(bun "${srv}" > /dev/null 2>&1 &)`],
+  ] as const) {
+    test(`命令以 0 退出且服务稍后就绪时继续探测到就绪（${name}）`, async () => {
+      const found = commandShell()
+      if (!found?.scriptArgv) throw new Error('本测试需要 bash')
+      const root = await mkdtemp(join(tmpdir(), 'qywork-shell-probe-bg-'))
+      const listener = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } })
+      const port = listener.port
+      listener.stop(true)
+      const pidFile = join(root, 'srv.pid').replaceAll('\\', '/')
+      const srv = join(root, 'srv.ts').replaceAll('\\', '/')
+      await writeFile(
+        srv,
+        `await Bun.write(${JSON.stringify(pidFile)}, String(process.pid))\n` +
+          'await Bun.sleep(1000)\n' +
+          `Bun.serve({ hostname: '127.0.0.1', port: ${port}, fetch: () => new Response('ok') })\n` +
+          'await Bun.sleep(30_000)\n' +
+          'process.exit(0)\n',
+      )
+      const ctx = {
+        workspaceRoot: root,
+        signal: new AbortController().signal,
+        conversationId: 'cv_probe_bg',
+        contextWindow: 200_000,
+        density: DEFAULT_DENSITY,
+        state: openBatchBudget(new Map<string, unknown>(), Number.POSITIVE_INFINITY, 0),
+        sink: null,
+        port: () => null,
+        emit: () => {},
+      } as unknown as ToolContext
+      try {
+        const out = await makeShellTool(found).fn(
+          { command: launch(srv), probe_url: `http://127.0.0.1:${port}/`, timeout_ms: 20_000 },
+          ctx,
+        )
+        expect(out.message).toContain('服务已就绪')
+        expect(out.status).toBe('success')
+        expect((out.data?.probe as { status: number }).status).toBe(200)
+      } finally {
+        const pid = Number(await readFile(pidFile, 'utf8').catch(() => ''))
+        if (pid > 0) {
+          try {
+            process.kill(pid)
+          } catch {}
+        }
+      }
+    }, 40_000)
+  }
 })
 
 /**
