@@ -145,6 +145,81 @@ marked.use({
 })
 
 /**
+ * 独占一行起始的块级公式 `$$…$$` 与 `\[…\]`。公式不跨空行：跨空行的块在流式渲染中会被已定稿区切开，
+ * 与整段渲染的结果不一致（见 `createStreamRenderer`）。
+ */
+const MATH_BLOCK =
+  /^ {0,3}(?:\$\$(?:[^\n]|\n(?![ \t]*\n))+?\$\$|\\\[(?:[^\n]|\n(?![ \t]*\n))+?\\\])[ \t]*(?:\n|$)/
+/** 同一规则的粘连版本：在原文的指定位置判定，不截取子串。 */
+const MATH_BLOCK_AT = new RegExp(MATH_BLOCK.source.slice(1), 'y')
+
+/**
+ * 行内公式，按顺序尝试：`$$…$$`、`$…$`、`\(…\)`、`\[…\]`。
+ * `$…$` 按常见约定判定，避免把金额与变量当作公式：开头的 `$` 之后与结尾的 `$` 之前不是空白，
+ * 结尾的 `$` 之后不是数字（`$5 和 $10` 不是公式），且不跨行。
+ */
+const MATH_INLINE = [
+  /^\$\$(?:\\[\s\S]|[^\\$])+?\$\$/,
+  /^\$(?![\s$])(?:\\[\s\S]|[^\\$\n])*?[^\s\\$]\$(?!\d)/,
+  /^\\\((?:\\[^)]|[^\\])+?\\\)/,
+  /^\\\[(?:\\[^\]]|[^\\])+?\\\]/,
+]
+
+/**
+ * 数学公式按原文显示，不经过 Markdown 的行内语法：不处理时 `$a*b*c$` 中的星号成为斜体，
+ * `\\` 与 `\(` 按转义处理，分别变为 `\` 与 `(`，公式原文被改写。
+ *
+ * 行内公式不提供 `start`，改为让纯文本在 `$` 之前截止：`\` 本身已是纯文本的截止字符，
+ * 而 `start` 在每个纯文本 token 上都扫描剩余正文，一段正文的开销为平方级。
+ * 截止方式与 `url` 相同：先由 marked 识别，再在 token 之内截断。
+ */
+marked.use({
+  tokenizer: {
+    inlineText(src) {
+      const token = Tokenizer.prototype.inlineText.call(this, src)
+      if (!token) return token
+      const cut = token.raw.indexOf('$', 1)
+      return cut < 0 ? token : Tokenizer.prototype.inlineText.call(this, src.slice(0, cut))
+    },
+  },
+  extensions: [
+    {
+      name: 'mathBlock',
+      level: 'block',
+      // 块级公式可以紧接在段落之后开始。只在段落之内查找，且只返回确实能构成公式块的位置：
+      // 以 `$$` 开头而不成公式的行不得把段落切开。
+      start(src) {
+        const end = src.search(/\n[ \t]*\n/)
+        const paragraph = end < 0 ? src : src.slice(0, end)
+        for (const m of paragraph.matchAll(/(?:^|\n) {0,3}(?:\$\$|\\\[)/g)) {
+          const at = m.index + (m[0].startsWith('\n') ? 1 : 0)
+          MATH_BLOCK_AT.lastIndex = at
+          if (MATH_BLOCK_AT.test(src)) return at
+        }
+        return undefined
+      },
+      tokenizer(src) {
+        const raw = MATH_BLOCK.exec(src)?.[0]
+        return raw ? { type: 'mathBlock', raw } : undefined
+      },
+      renderer: (token) => `<p>${escapeHtml(token.raw.trim()).replace(/\n/g, '<br>')}</p>`,
+    },
+    {
+      name: 'math',
+      level: 'inline',
+      tokenizer(src) {
+        for (const pattern of MATH_INLINE) {
+          const raw = pattern.exec(src)?.[0]
+          if (raw) return { type: 'math', raw }
+        }
+        return undefined
+      },
+      renderer: (token) => escapeHtml(token.raw),
+    },
+  ],
+})
+
+/**
  * 被渲染的工作区文件。提供时相对地址按该文件所在目录解析，工作区内的图片内嵌显示；
  * 不提供时（模型正文、公告）相对地址由 `openLink` 按工作区根解析，本机图片显示为路径链接。
  */

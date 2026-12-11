@@ -220,6 +220,37 @@ describe('外部链接', () => {
   })
 })
 
+/**
+ * 原始失败形状：`$a*b*c$` 渲染为斜体，`$$` 块中的 `\\` 变为 `\`，`\(E=mc^2\)` 变为 `(E=mc^2)`。
+ */
+describe('数学公式', () => {
+  test('行内与块级公式按原文显示，不经过 Markdown 的行内语法', () => {
+    expect(renderMarkdown('行内 $a*b*c$ 与 $x_i^2$')).toBe('<p>行内 $a*b*c$ 与 $x_i^2$</p>\n')
+    expect(renderMarkdown('\\(E = mc^2\\) 与 \\[ \\frac{1}{2} \\]')).toBe(
+      '<p>\\(E = mc^2\\) 与 \\[ \\frac{1}{2} \\]</p>\n',
+    )
+    expect(renderMarkdown('$$\n\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}\n$$')).toBe(
+      '<p>$$<br>\\begin{aligned} a &amp;= b \\\\ c &amp;= d \\end{aligned}<br>$$</p>',
+    )
+    expect(renderMarkdown('前文\n\\[\nx^2\n\\]\n后文')).toBe(
+      '<p>前文</p>\n<p>\\[<br>x^2<br>\\]</p><p>后文</p>\n',
+    )
+  })
+
+  test('金额、变量名、代码与转义的 $ 不是公式', () => {
+    expect(renderMarkdown('价格 $5 和 $10，*强调*')).toBe('<p>价格 $5 和 $10，<em>强调</em></p>\n')
+    expect(renderMarkdown('变量 $HOME 与 $PATH')).toBe('<p>变量 $HOME 与 $PATH</p>\n')
+    expect(renderMarkdown('`$a*b$` 与 \\$5')).toBe('<p><code>$a*b$</code> 与 $5</p>\n')
+    // 以 `$$` 开头而不成公式的行不切开段落。
+    expect(renderMarkdown('$$ 很贵\n一般')).toBe('<p>$$ 很贵\n一般</p>\n')
+  })
+
+  test('公式中的标签按字面转义', () => {
+    expect(renderMarkdown('$a<b>c$')).toBe('<p>$a&lt;b&gt;c$</p>\n')
+    expect(renderMarkdown('$$\n<img src=x onerror=alert(1)>\n$$')).not.toContain('<img')
+  })
+})
+
 describe('表格', () => {
   test('外层包裹 table-wrap，宽表格独立横向滚动', () => {
     const html = renderMarkdown('| a | b |\n|---|---|\n| 1 | 2 |')
@@ -335,6 +366,11 @@ describe('增量渲染与整段渲染一致', () => {
     ['表格', '| a | b |\n| - | - |\n| 1 | 2 |\n\n后面\n'],
     ['嵌套引用', '> 引用一\n>\n> 引用二\n\n正文\n'],
     ['典型混合', '## 标题\n\n正文 `code` **粗**。\n\n- 甲\n- 乙\n\n```js\nx()\n```\n\n收尾。\n'],
+    [
+      '数学公式',
+      '行内 $a*b*c$ 与 \\(x_1\\)\n\n$$\n\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}\n$$\n\n后文 \\[ \\frac{1}{2} \\] 尾\n',
+    ],
+    ['段落之后紧接块级公式', '前文\n$$\nE=mc^2\n$$\n后文 $5 和 $10\n'],
   ]
 
   for (const [name, doc] of CASES) {
