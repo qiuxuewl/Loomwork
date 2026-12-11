@@ -12,7 +12,6 @@ import { ApiError } from '../client.ts'
 import { readSession, writeSession } from '../session.ts'
 import { client } from './client.ts'
 import { report } from './client-log.ts'
-import { discardPace } from './events/pace.ts'
 import {
   addWorkspace,
   loadServerConfig,
@@ -191,14 +190,12 @@ export async function activateWorkspace(target: WorkspaceTarget): Promise<void> 
 /**
  * 切换到另一条会话。
  *
- * 两处必须有终态，否则都会静默失败：
+ * 此处不丢弃流式缓冲：缓冲按会话区分（`events/pace.ts` 的缓冲键），离开的会话的积压只写入它自己的视图，
+ * 视图已移除时不写入；右侧子会话页的积压照常输出。新会话的积压由 `reloadActiveConversation` 在发出请求之前丢弃。
  *
- * 1. `discardPace()` 与切换视图表必须在同一处。若只在 `reloadActiveConversation`
- *    中丢弃积压内容，丢弃发生在 await 之后，其间到达的 delta 会写入新会话的正文
- *    末尾，使新会话开头出现上一条会话的部分正文。
- * 2. 获取失败时写入该会话的 `error`。调用点写的是 `void selectConversation(id)`，
- *    其中任何一次 `client.api` 抛错都会成为 unhandled rejection：视图表刚建立且为空、
- *    正文未加载，界面停留在空会话上且没有任何提示。
+ * 获取失败时必须有终态：写入该会话的 `error`。调用点写的是 `void selectConversation(id)`，
+ * 其中任何一次 `client.api` 抛错都会成为 unhandled rejection：视图表刚建立且为空、
+ * 正文未加载，界面停留在空会话上且没有任何提示。
  */
 export async function selectConversation(id: string): Promise<void> {
   const current = state.views[id]
@@ -213,7 +210,6 @@ export async function selectConversation(id: string): Promise<void> {
     notice: null,
   })
   writeSession(conversationKey(), id)
-  discardPace()
   // 在此处显式建立视图表并订阅，不等待 effect 执行：下方紧接着 await，
   // 重新获取的结果要写入该会话的视图表，视图表尚未建立时正文无处写入。
   syncViews()

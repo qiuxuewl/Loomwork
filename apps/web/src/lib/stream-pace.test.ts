@@ -398,11 +398,20 @@ describe('定时器编排', () => {
     h.pacer.push('s1', 'z'.repeat(500))
     h.tick()
     const before = h.text('s1').length
-    h.pacer.discard()
+    h.pacer.discard((id) => id === 's1')
     expect(h.text('s1').length).toBe(before)
     h.tick(10)
     expect(h.text('s1').length).toBe(before)
     expect(h.running()).toBe(false)
+  })
+
+  /** 原始失败形状：重新获取当前会话时丢弃全部积压，右侧子会话页正在输出的正文缺失一段。 */
+  test('discard 只丢弃判定范围内的积压，其他积压照常输出', () => {
+    const h = harness()
+    h.pacer.push('child', 'c'.repeat(200))
+    h.pacer.discard((id) => id === 'main')
+    h.tick(40)
+    expect(h.text('child')).toBe('c'.repeat(200))
   })
 
   /** 切换 step 时须先完整写入上一条，否则其末尾会被计入新的一条。 */
@@ -505,9 +514,19 @@ describe('工具输出合帧', () => {
   test('discard 丢弃缓冲内容，不写入', () => {
     const h = harness()
     h.framer.push('s1', 'zzz')
-    h.framer.discard()
+    h.framer.discard(() => true)
     h.tick(3)
     expect(h.written).toHaveLength(0)
+    expect(h.running()).toBe(false)
+  })
+
+  test('discard 只丢弃判定范围内的缓冲，其他缓冲照常写入', () => {
+    const h = harness()
+    h.framer.push('main', 'm')
+    h.framer.push('child', 'c')
+    h.framer.discard((id) => id === 'main')
+    h.tick(2)
+    expect(h.written).toEqual([['child', 'c']])
     expect(h.running()).toBe(false)
   })
 

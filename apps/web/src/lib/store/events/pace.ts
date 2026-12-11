@@ -137,10 +137,14 @@ export function flushPace(): void {
   thinkFrames.flush()
 }
 
-/** 丢弃积压内容。切换会话、整段重新获取时使用：积压文字的归属已不存在。 */
-export function discardPace(): void {
-  pacer.discard()
-  toolFrames.discard()
-  nodeFrames.discard()
-  thinkFrames.discard()
+/**
+ * 丢弃一条会话的积压内容。整段重新获取该会话时使用：积压文字属于重新获取之前的那份 transcript。
+ * 只丢弃该会话的缓冲键：当前会话与右侧的子会话页同时接收增量，丢弃全部时子会话页的正文缺失一段。
+ */
+export function discardPace(cid: string): void {
+  const owns = (key: string) => key.split(SEP)[0] === cid
+  pacer.discard(owns)
+  toolFrames.discard(owns)
+  nodeFrames.discard(owns)
+  thinkFrames.discard(owns)
 }

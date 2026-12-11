@@ -437,7 +437,7 @@ export async function retryConversationHistory(id: string): Promise<void> {
 export async function reloadActiveConversation(): Promise<void> {
   const id = state.activeConversation
   if (!id) return
-  discardPace()
+  discardPace(id)
   activeHistoryLease?.controller.abort()
   const lease = beginHistoryLoad(id)
   activeHistoryLease = lease

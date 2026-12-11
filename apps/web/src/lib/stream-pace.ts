@@ -211,8 +211,11 @@ export interface Pacer {
   push(stepId: string, delta: string): void
   /** 一次性输出全部积压。终态以及任何非正文事件之前都须调用。 */
   flush(): void
-  /** 丢弃积压。切换会话、整段重新获取时使用：这段文字的归属已不存在。 */
-  discard(): void
+  /**
+   * 丢弃 `owns` 判定为真的缓冲键的积压。整段重新获取一条会话时使用：这段文字属于重新获取之前的那份 transcript；
+   * 其他会话（右侧的子会话页）的积压照常输出。
+   */
+  discard(owns: (stepId: string) => boolean): void
 }
 
 export function createPacer(host: PacerHost): Pacer {
@@ -252,10 +255,11 @@ export function createPacer(host: PacerHost): Pacer {
       if (stepId) host.write(stepId, takeAll(state))
       stepId = null
     },
-    discard() {
+    discard(owns) {
+      if (stepId !== null && !owns(stepId)) return
       stop()
       takeAll(state)
-      // 已切换会话，上一条的流速与到达节奏对新的一条无效。
+      // 重新获取之后是另一段正文，上一段的流速与到达节奏对它无效。
       state.rate = 0
       state.lastPushAt = -1
       state.gapHold = GAP_HOLD_INIT
@@ -283,8 +287,8 @@ export interface Framer {
   push(stepId: string, delta: string): void
   /** 立即写入缓冲内容。终态以及任何需要读取该 transcript 的事件之前都须调用。 */
   flush(): void
-  /** 丢弃缓冲内容。切换会话、整段重新获取时使用。 */
-  discard(): void
+  /** 丢弃 `owns` 判定为真的缓冲键的内容，范围与理由同 `Pacer.discard`。 */
+  discard(owns: (stepId: string) => boolean): void
 }
 
 export function createFramer(host: FrameHost): Framer {
@@ -315,9 +319,9 @@ export function createFramer(host: FrameHost): Framer {
       commit()
       stop()
     },
-    discard() {
-      pending.clear()
-      stop()
+    discard(owns) {
+      for (const id of [...pending.keys()]) if (owns(id)) pending.delete(id)
+      if (pending.size === 0) stop()
     },
   }
 }

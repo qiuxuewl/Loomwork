@@ -130,6 +130,7 @@ const {
   workspace,
 } = await import('./store/index.ts')
 const { flushSession } = await import('./session.ts')
+const { flushPace } = await import('./store/events/pace.ts')
 
 /** 历史页附带的运行状态快照：没有运行中的轮次。历史接口总是携带它。 */
 const NO_LIVE = { runId: null, seq: 0, request: null }
@@ -1496,6 +1497,47 @@ describe('事件按会话归属过滤', () => {
     syncViews()
   })
 
+  /** 原始失败形状：重新获取当前会话时丢弃全部流式缓冲，右侧子会话页正在输出的正文缺失一段。 */
+  test('重新获取当前会话不丢弃子会话页缓冲中的正文', async () => {
+    reset('cv_now')
+    openConversationTab('cv_child', '子 agent')
+    syncViews()
+    const apiBefore = client.api
+    ;(client as unknown as { api: (path: string) => Promise<unknown> }).api = async (path) => {
+      if (path.includes('/history')) {
+        return {
+          messages: [],
+          runs: [],
+          steps: [],
+          todos: [],
+          workflowStarts: [],
+          earlierTurns: [],
+          nextCursor: null,
+          live: NO_LIVE,
+        }
+      }
+      if (path.includes('/context')) return { context: null }
+      if (path.includes('/goal')) return { goal: null }
+      if (path.includes('/queue')) return { queue: [] }
+      if (path.includes('/commands')) return { commands: [] }
+      throw new Error(`未预期请求：${path}`)
+    }
+    try {
+      applyEvent(deltaFrame('cv_child', '子 agent 在写的话'))
+      await reloadActiveConversation()
+      flushPace()
+      expect(
+        viewOf('cv_child')
+          .transcript.map((t) => t.text)
+          .join(''),
+      ).toBe('子 agent 在写的话')
+    } finally {
+      client.api = apiBefore
+      closePanelTab('conversation-cv_child')
+      syncViews()
+    }
+  })
+
   test('新派发的单个子 agent 只在卡片的规范字段中保存子会话 id', () => {
     reset('cv_parent')
     applyEvent({
@@ -2165,7 +2207,7 @@ describe('事件按会话归属过滤', () => {
   })
 
   test('工具参数进度推进内容时刻，不提前创建工具步骤', () => {
-    discardPace()
+    discardPace('cv_now')
     reset('cv_now')
     applyEvent(requestFrame('sent', 0))
     applyEvent(contentFrame(3_000))
@@ -4787,7 +4829,7 @@ describe('思考流合帧', () => {
     const textAt = items.findIndex((t) => t.id === 'st_text')
     expect(textAt === -1 || textAt > thinking).toBe(true)
     // 正文仍积压在节拍器中，不丢弃时其定时器会阻止进程退出。
-    discardPace()
+    discardPace('cv_think')
   })
 })
 
