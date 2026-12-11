@@ -57,12 +57,29 @@ export function SettingsDialog() {
     onCleanup(() => window.removeEventListener('keydown', onKey))
   })
 
+  /*
+   * 关闭时先使焦点离开弹窗中的输入框：API Key、Base URL 等字段在失焦时保存，按 Esc 或返回手势关闭时
+   * 焦点仍在输入框中，而移除带焦点的元素时引擎不一定派发 blur，不派发时这次输入不保存。
+   * 必须在卸载的清理中执行：关闭的入口还有遮罩、关闭按钮、返回手势与 `askInChat`。
+   */
+  let dialog!: HTMLDivElement
+  onCleanup(() => {
+    const focused = document.activeElement
+    if (focused instanceof HTMLElement && dialog.contains(focused)) focused.blur()
+  })
+
   return (
     <>
       {/* 关闭遮罩是对话框的兄弟节点而非父节点，原因见 overlays.css 中的说明。 */}
       <button class="backdrop-close" type="button" aria-label="关闭设置" onClick={closeSettings} />
       <div class="sheet-backdrop pass-through">
-        <div class="settings-dialog" role="dialog" aria-modal="true" aria-label="设置">
+        <div
+          ref={dialog}
+          class="settings-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-label="设置"
+        >
           <SettingsNav />
 
           <div class="settings-pane">

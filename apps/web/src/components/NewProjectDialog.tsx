@@ -35,13 +35,15 @@ export function NewProjectDialog(props: {
     () => props.onClose(),
   )
 
-  // 每次打开都使用空白表单：保留上一次的输入会被误认为弹窗记住了某些设置。
+  let nameInput: HTMLInputElement | undefined
+  // 每次打开都使用空白表单：保留上一次的输入会被误认为弹窗记住了某些设置。焦点移到名称输入框。
   createEffect(() => {
     if (props.open) {
       setName('')
       setFolder(null)
       setError(null)
       setBusy(false)
+      nameInput?.focus()
     }
   })
 
@@ -98,6 +100,7 @@ export function NewProjectDialog(props: {
           <label class="np-field">
             <span class="np-label">工作区名称</span>
             <input
+              ref={nameInput}
               class="np-input"
               type="text"
               value={name()}

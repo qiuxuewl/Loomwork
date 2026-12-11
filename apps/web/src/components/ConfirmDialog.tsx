@@ -31,16 +31,36 @@ export function ConfirmDialog(props: {
     () => props.onCancel(),
   )
 
+  let dialog: HTMLDivElement | undefined
+  let cancel: HTMLButtonElement | undefined
+  /*
+   * 打开期间接管键盘：焦点移到「取消」，Tab 只在对话框的按钮之间循环，关闭后焦点回到打开前的元素。
+   * 在 document 的捕获阶段处理并停止传播：外层弹窗（设置、创作广场）在 window 上监听 Escape，
+   * 不拦截时一次 Escape 连同外层弹窗一起关闭。
+   */
   createEffect(() => {
     if (!props.open) return
+    const previous = document.activeElement
+    cancel?.focus()
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
+        e.stopImmediatePropagation()
         props.onCancel()
+        return
       }
+      if (e.key !== 'Tab' || !dialog) return
+      e.preventDefault()
+      const items = [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+      const at = items.indexOf(document.activeElement as HTMLButtonElement)
+      const step = e.shiftKey ? items.length - 1 : 1
+      items[at < 0 ? 0 : (at + step) % items.length]?.focus()
     }
-    window.addEventListener('keydown', onKey)
-    onCleanup(() => window.removeEventListener('keydown', onKey))
+    document.addEventListener('keydown', onKey, true)
+    onCleanup(() => {
+      document.removeEventListener('keydown', onKey, true)
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus()
+    })
   })
 
   return (
@@ -49,13 +69,19 @@ export function ConfirmDialog(props: {
           （button 内不能放交互内容），且需要 stopPropagation 才能避免误触发。 */}
       <button class="backdrop-close" type="button" aria-label="取消" onClick={props.onCancel} />
       <div class="sheet-backdrop pass-through">
-        <div class="confirm-dialog" role="alertdialog" aria-modal="true" aria-label={props.title}>
+        <div
+          ref={dialog}
+          class="confirm-dialog"
+          role="alertdialog"
+          aria-modal="true"
+          aria-label={props.title}
+        >
           <h2 class="confirm-title">{props.title}</h2>
           <Show when={props.message}>
             <p class="confirm-message">{props.message}</p>
           </Show>
           <div class="confirm-actions">
-            <button class="btn-ghost" type="button" onClick={props.onCancel}>
+            <button ref={cancel} class="btn-ghost" type="button" onClick={props.onCancel}>
               取消
             </button>
             <button
