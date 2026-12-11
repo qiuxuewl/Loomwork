@@ -11,6 +11,8 @@
 
 import type {
   BrowserCapability,
+  ClientCommand,
+  ClientOrigin,
   DesktopCapability,
   EventEnvelope,
   HelloFrame,
@@ -30,6 +32,48 @@ import type { RunManager } from './runs.ts'
  * 各包的 package.json；手写字面量不在该脚本的覆盖范围内，升级版本时不会更新。
  */
 const PKG_VERSION: string = pkg.version
+
+/** `ClientOrigin` 的全部取值。以该类型为键：增减取值时此处缺项或多项都是编译错误。 */
+const CLIENT_ORIGINS: Readonly<Record<ClientOrigin, true>> = {
+  desktop: true,
+  mobile: true,
+  cli: true,
+  external: true,
+}
+
+/**
+ * 解析 `/stream` 上的一帧：不是 JSON 对象，或 `type` 为 `hello` 而字段不符合 `HelloFrame` 时返回 null。
+ *
+ * 帧来自尚未鉴权的连接，之后的处理按协议类型读取字段，形状只能在此判定：`null` 帧读取 `type` 时抛出，
+ * 令牌为数组时 `timingSafeEqual` 抛出，拒绝无人捕获，进程随之退出。指令帧只判定为对象，
+ * 其字段由各指令的处理器读取，抛出时由指令入口回执。
+ */
+export function parseClientFrame(raw: string): HelloFrame | ClientCommand | null {
+  let frame: unknown
+  try {
+    frame = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!isRecord(frame)) return null
+  if (frame.type !== 'hello') return frame as unknown as ClientCommand
+  const { token, origin, resume, subscribe } = frame
+  const valid =
+    typeof token === 'string' &&
+    typeof origin === 'string' &&
+    Object.hasOwn(CLIENT_ORIGINS, origin) &&
+    (resume === undefined ||
+      (isRecord(resume) &&
+        typeof resume.streamId === 'string' &&
+        Number.isFinite(resume.lastSeq))) &&
+    (subscribe === undefined ||
+      (Array.isArray(subscribe) && subscribe.every((id) => typeof id === 'string')))
+  return valid ? (frame as unknown as HelloFrame) : null
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
 
 export function handleHello(
   ws: ServerWebSocket<SocketData>,

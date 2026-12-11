@@ -563,6 +563,45 @@ describe('WebSocket 协议与一轮完整 run', () => {
     ])
   })
 
+  /**
+   * 原始失败形状：未鉴权的连接发送 `null`，或 `token` 为数组的 hello 帧，消息处理在读取字段时抛出，
+   * 拒绝无人捕获，`qy serve` 的进程级处理随之退出进程。
+   */
+  test('形状不符的帧：回复 bad frame，不产生未处理的拒绝，同一连接仍可完成握手', async () => {
+    const rejections: unknown[] = []
+    const onRejection = (reason: unknown) => rejections.push(reason)
+    process.on('unhandledRejection', onRejection)
+    const ws = new WebSocket(`ws://127.0.0.1:${handle.port}/stream?origin=desktop`)
+    const frames: { type?: string; message?: string }[] = []
+    ws.addEventListener('message', (e) => frames.push(JSON.parse(String(e.data))))
+    try {
+      await new Promise<void>((res) => ws.addEventListener('open', () => res(), { once: true }))
+      const tokenArray = Array.from(handle.token, (ch) => ch.charCodeAt(0))
+      for (const frame of [
+        'null',
+        '[]',
+        '7',
+        JSON.stringify({ type: 'hello', token: tokenArray, origin: 'desktop' }),
+        JSON.stringify({ type: 'hello', token: handle.token, origin: 'desktop', subscribe: 5 }),
+        JSON.stringify({ type: 'hello', token: handle.token, origin: 'desktop', resume: 'x' }),
+        JSON.stringify({ type: 'hello', token: handle.token, origin: 'robot' }),
+      ]) {
+        ws.send(frame)
+      }
+      ws.send(JSON.stringify({ type: 'hello', token: handle.token, origin: 'desktop' }))
+      await until(() => frames.some((f) => f.type === 'hello.ok'), '合法的 hello 得到应答')
+      for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(rejections).toEqual([])
+      expect(frames.slice(0, 7)).toEqual(
+        Array.from({ length: 7 }, () => ({ type: 'error', message: 'bad frame' })),
+      )
+      expect(frames[7]?.type).toBe('hello.ok')
+    } finally {
+      process.off('unhandledRejection', onRejection)
+      ws.close()
+    }
+  })
+
   test('未发送 hello 的连接不会收到任何事件，指令被忽略', async () => {
     const idle = new WebSocket(`ws://127.0.0.1:${handle.port}/stream?origin=desktop`)
     const frames: unknown[] = []
@@ -574,7 +613,7 @@ describe('WebSocket 协议与一轮完整 run', () => {
     // 再发送一帧无法解析的内容：它的应答在此前的广播之后经同一条连接到达。
     idle.send('不是 JSON')
     await until(() => frames.length > 0, '无法解析的帧得到应答')
-    expect(frames).toEqual([expect.objectContaining({ type: 'error', message: 'bad json' })])
+    expect(frames).toEqual([expect.objectContaining({ type: 'error', message: 'bad frame' })])
     idle.close()
   })
 

@@ -224,7 +224,7 @@ test('普通配对连接自报 desktop 时同样无法注册宿主', async () =>
   ws.send(JSON.stringify(samples().hostReady))
   // 同一条连接上的帧按序分派：其后一帧的应答到达时，宿主帧已被分派过。
   ws.send('不是 JSON')
-  await until(() => replies.some((r) => r.includes('bad json')), '后一帧的应答')
+  await until(() => replies.some((r) => r.includes('bad frame')), '后一帧的应答')
   expect(handle.browser?.available()).toBe(false)
 })
 

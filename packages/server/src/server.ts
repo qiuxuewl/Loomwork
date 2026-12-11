@@ -11,14 +11,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { lookupMediaModel } from '@qywork/ai'
-import type {
-  AgentEvent,
-  ClientCommand,
-  ConversationId,
-  EventEnvelope,
-  HelloFrame,
-  TunnelPush,
-} from '@qywork/core'
+import type { AgentEvent, ConversationId, EventEnvelope, TunnelPush } from '@qywork/core'
 import {
   BROWSER_VIEW_PATH,
   CHAT_MENTION,
@@ -86,7 +79,7 @@ import { DesktopBridge } from './desktop/bridge.ts'
 import { desktopCapability } from './desktop/capability.ts'
 import { DesktopCoordinator } from './desktop/coordinator.ts'
 import { createGitWatch } from './git-watch.ts'
-import { handleHello } from './handshake.ts'
+import { handleHello, parseClientFrame } from './handshake.ts'
 import { CORS_HEADERS, hostLabel, type WebSource, withCors } from './http-util.ts'
 import { startIdleCompaction } from './idle-compaction.ts'
 import { extractToken, Pairing, timingSafeEqual } from './pairing.ts'
@@ -863,11 +856,9 @@ export function serve(opts: ServeOptions) {
           desktopBridge?.message(ws, String(raw))
           return
         }
-        let frame: HelloFrame | ClientCommand
-        try {
-          frame = JSON.parse(String(raw))
-        } catch {
-          ws.send(JSON.stringify({ type: 'error', message: 'bad json' }))
+        const frame = parseClientFrame(String(raw))
+        if (!frame) {
+          ws.send(JSON.stringify({ type: 'error', message: 'bad frame' }))
           return
         }
 
@@ -893,7 +884,7 @@ export function serve(opts: ServeOptions) {
           return
         }
 
-        const cmd = frame as ClientCommand
+        const cmd = frame
         /*
          * 指令处理抛出异常时也必须回执。此处 await 之外没有捕获方，抛出即成为一条
          * unhandled rejection：客户端无法收到任何帧，界面上无法区分「服务端正在处理」与
