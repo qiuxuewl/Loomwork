@@ -192,11 +192,9 @@ server 声明了、而 Loomwork 没接的能力（目前是 `prompts` 和 `loggi
 
 ## 目前不做的
 
-- **SSE / streamable HTTP 传输。** 本地工具用 stdio 就够；远程 server 涉及鉴权、
-  重连、会话恢复，是另一件事。
 - **把 Loomwork 暴露成 MCP server。** 反方向，与本文无关。
 - **`prompts/*`。** 它是给「用户从菜单里挑一条提示词」用的，而本仓没有那个交互位——
   `qy exec` 场景下没有人在场。硬接的话只能由模型自己挑，那与它直接读 resource
   没有区别，却多一套协议。
-- **`notifications/tools/list_changed`。** 收到会记日志，但不会重扫工具表——
+- **`notifications/tools/list_changed`。** 收到即忽略，不重扫工具表——
   重扫意味着会话中途工具集变化，而冻结前缀里的工具 schema 一变整个缓存就失效。

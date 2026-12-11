@@ -523,6 +523,10 @@ MCP 一条的现象最值得记录：一个只提供 `resources`、不提供 `to
 `run_command` 曾在输出超过 60000 字符时把中间部分**永久丢弃**。命令输出不可重放，
 一次 `npm test` 的失败详情丢弃后无法恢复，模型只能依据首尾推测，或要求用户重新运行。
 
+现状：`run_command` 前台与后台的每条输出流都保留最近约 100 万字符，超出部分从头部丢弃，结果写明丢弃的字符数；
+保留部分完整落入正文库。上限之外仍会丢失，这是以内存有界换取的代价：不设上限时，持续输出的命令（实测 `yes` 运行 2 秒）
+使服务进程的内存增长约 800 MB。
+
 ### 两个库，顺序是硬约束
 
 正文在 `qywork_content.sqlite3`（内容寻址、分片、可 GC），事实在主账本的
@@ -669,7 +673,7 @@ MCP 一条的现象最值得记录：一个只提供 `resources`、不提供 `to
   不是「新能力对所有插件无条件开放」。
 - 插件的 `console.log` 会污染 stdout，因此**解析失败的行一律忽略**而不是视为协议错误，
   否则一条调试输出即可破坏整个通道。
-- 进程崩溃时进行中的调用**逐个拒绝**，不保留至超时：超时在界面上表现为停滞。
+- 进程崩溃时进行中的调用**逐个拒绝**，不保留至超时：超时在界面上表现为停滞；崩溃后的下一次调用重新启动插件进程，主动停止的插件不再启动。
 
 ### 17.1 子进程本身不限制插件的系统调用
 
@@ -690,7 +694,7 @@ MCP 一条的现象最值得记录：一个只提供 `resources`、不提供 `to
 
 ### 17.2 插件的 exec 不能透传环境变量
 
-`run_command` 内置工具把剥离凭证后的宿主环境交给子进程（`commandEnv`），PATH、代理等变量照常传入。
+`run_command` 内置工具把剥离凭证后的宿主环境交给子进程（`commandEnv`），PATH、不带密码的代理地址等变量照常传入。
 **插件的 `exec.run` 不能这样做**：宿主已剥离插件进程环境中的凭证，
 插件若能经 exec 执行 `echo $ANTHROPIC_API_KEY`，这项剥离即失效。
 
@@ -890,11 +894,11 @@ Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'
 | 出网路径 | 手段 |
 |---|---|
 | `import 'node:net'` / `require('net')` | 同步 resolve 钩子（一个钩子同时覆盖 ESM 与 CJS） |
-| `node:tls` / `http` / `https` / `http2` / `dgram` / `dns` / `inspector` | 同上 |
+| 放行清单（`ALLOWED_BUILTINS`）之外的全部内置模块：`node:tls` / `http` / `https` / `http2` / `dgram` / `dns` / `inspector` / `cluster`、`_http_client` / `_http_agent` / `_tls_wrap` 等内部模块，以及此后新增的内置模块 | 同上 |
 | `globalThis.fetch` / `WebSocket` / `EventSource` / `XMLHttpRequest` | 移除 |
 | `process.binding('tcp_wrap')` | `--permission` 已拦截 |
 | `process.getBuiltinModule('node:net')` | 绕过模块加载器，单独覆盖 |
-| 插件自行 `registerHooks` 以短路宿主的钩子 | 把 `node:module` 一并列入黑名单 |
+| 插件自行 `registerHooks` 以短路宿主的钩子 | `node:module` 不在放行清单中 |
 | 在 `data:` URL 中再次 import | 内层 import 仍经过 resolve |
 
 ### 24.2 它**不提供**的保证
@@ -947,6 +951,7 @@ server **每条消息新建一个 Session**。扩展加载绑定在 Session 上�
 - 扩展按工作区缓存 + 引用计数。缓存的是 **Promise** 而不是结果：两条消息几乎
   同时到达时，第二条等待第一条触发的加载，而不是再启动一遍。
 - Session 只借用，`dispose()` 释放引用，计数归零时才关闭子进程。
+- stdio MCP server 的进程退出后，下一次取得扩展时重新连接；连接失败时进入 failures，设置页列为未连接。
 
 ## 26. 流的终态：连接断开由读取出错给出，静默不判定为断开
 
@@ -1007,6 +1012,8 @@ Bun 的 fetch 自带 300 秒 socket 空闲超时（`BUN_CONFIG_HTTP_IDLE_TIMEOUT
 粘性路由到固定的上游节点，节点故障时同一键持续失败，换键使重发落到其他节点。前缀缓存因此失效、输入按全量计费，
 恢复执行优先于缓存命中。实测（2026-12-08，一个第三方接口）：同一会话在 33 轮后连续 13 分钟返回
 `Upstream service temporarily unavailable`（HTTP 200 的流内错误），新建会话换键后恢复正常。
+408 与全部 5xx（含 504、520–524）按状态码归为 `provider_unavailable`，不依据正文措辞；HTTP 200 而正文是 JSON 错误、
+无法细分类别时同样归为该码。这些失败的重发同样更换键。
 
 ## 27. 探测器最容易出现的错误：把「未测试」写成「不支持」
 

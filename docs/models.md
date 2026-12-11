@@ -616,7 +616,7 @@ MiniMax 官方的 `/v1/models` 只列出对话型号。拉取模型时，若接�
 
 接口页「模型」右侧的「拉取模型」读取该接口上的型号，勾选后添加。以下适用于 New API 部署的第三方接口：
 
-- 型号清单与类别来自公开计费清单 `/api/pricing`（不需要 Key）：接口类型含 `openai-video` 的为视频，
+- 型号清单与类别来自公开计费清单 `/api/pricing`（不带 Key，带接口配置的自定义请求头）：接口类型含 `openai-video` 的为视频，
   含 `image-generation` 的为图像，其余对话类接口为对话。没有该接口时改读 `{Base URL}/models`（带 Key），
   只有型号名：与生成目录 id 相同的按目录归类；目录 id 之后带 `-`、`.` 或 `_` 开头的后缀的（如 `gpt-image-2.5-sunburst-4k`、
   `gemini-3-pro-image-preview`）按该目录 id 归类，取最长的目录 id，协议按接口地址取默认值；其余作为对话型号。

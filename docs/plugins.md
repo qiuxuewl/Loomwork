@@ -15,7 +15,7 @@
 
 - 宿主的环境变量。插件进程只拿到 `PATH` 和几个必需项，看不到你的 API Key。
 - 宿主的进程内对象。工具注册表、正文库句柄、权限回调都在另一个进程里。
-- 崩溃与卡死。插件段错误不会带走宿主，调用超时只拒绝那一次调用。
+- 崩溃与卡死。插件段错误不会带走宿主，调用超时只拒绝那一次调用；崩溃后的下一次调用重新启动插件进程。
 - 越权使用宿主能力。每次 `host.*` 调用都按清单声明的权限校验。
 
 ### 强制隔离
@@ -257,7 +257,7 @@ stdin/stdout 上的行分隔 JSON，每行一个对象。**stdout 只能走协�
 | `fs.stat` | `workspace:read` | `path` | `{kind, size, mtimeMs}` |
 | `fs.write` | `workspace:write` | `path`, `content`, `append?` | `{path, bytes}` |
 | `fs.delete` | `workspace:write` | `path` | `{deleted}` |
-| `net.fetch` | `network` | `url`, `method?`, `headers?`, `body?` | `{status, url, contentType, body, redirects}` |
+| `net.fetch` | `network` | `url`, `method?`, `headers?`, `body?` | `{status, url, contentType, body, encoding, truncated, redirects}`：文本按声明的编码解码（`encoding` 为 `utf8`），不是文本时按 `base64` 返回原字节 |
 | `exec.run` | `process:exec` | `command`, `cwd?`, `timeoutMs?` | `{exitCode, stdout, stderr, timedOut}` |
 | `storage.get` / `set` / `delete` / `list` | `storage` | `key`, `value?` | 见实现 |
 
