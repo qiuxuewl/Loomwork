@@ -73,7 +73,11 @@ export function isOutsideRelative(rel: string): boolean {
   return rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolutePath(rel)
 }
 
-function absolute(cwd: string, path: string): string {
+/**
+ * `path` 以 `cwd` 为基准解析后的绝对路径，`.` 与 `..` 已消去，盘符的另两类写法已换为盘符写法。
+ * 写法按 `path` 判定，相对路径沿用 `cwd` 的写法；不访问文件系统。
+ */
+export function resolvePath(cwd: string, path: string): string {
   const p = driveForm(path)
   const base = driveForm(cwd)
   return (styleOf(p) ?? styleOf(base) ?? posix).resolve(base, p)
@@ -89,7 +93,7 @@ export function foldCase(p: string): string {
   return insensitive ? p.toLowerCase() : p
 }
 
-/** `target` 是否为 `root` 本身或位于其下。两者都是 `absolute` 的结果；写法不同时不相互包含。 */
+/** `target` 是否为 `root` 本身或位于其下。两者都是 `resolvePath` 的结果；写法不同时不相互包含。 */
 function within(root: string, target: string): boolean {
   const style = styleOf(slashed(root))
   if (style === null || style !== styleOf(slashed(target))) return false
@@ -130,13 +134,13 @@ export function placePath(
   roots: readonly string[],
   guarded: readonly string[] = guardedDirs(),
 ): PlacedPath {
-  const abs = absolute(cwd, path)
-  if (roots.some((r) => r !== '' && within(absolute(cwd, r), abs))) {
+  const abs = resolvePath(cwd, path)
+  if (roots.some((r) => r !== '' && within(resolvePath(cwd, r), abs))) {
     return { path: abs, place: 'root' }
   }
   const touchesGuarded = guarded.some((dir) => {
     if (dir === '') return false
-    const dirAbs = absolute(cwd, dir)
+    const dirAbs = resolvePath(cwd, dir)
     return within(dirAbs, abs) || within(abs, dirAbs)
   })
   const inSystem = within(systemDirOf(abs), abs)

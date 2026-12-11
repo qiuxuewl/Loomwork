@@ -24,8 +24,9 @@
  * - 因此 `undecided` 没有消费者。不属于上述四类的命令即放行。
  *
  * 组合命令无需单独处理。硬拒绝的模式或锚定在命令位（`CMD_POS` 匹配 `;` `&&` `|` `{` 换行之
- * 后的每一段），或扫描整个原始字符串；凭证规则（`paths/credentials.ts`）同样扫描整个原始字符串；
- * 工作区外写入规则先按组合符号切分，再逐段判定写入目标。因此 `ls && rm -rf ~` 中的第二段同样被命中。
+ * 后的每一段），或扫描整个原始字符串；凭证规则（`paths/credentials.ts`）同样扫描整个原始字符串，
+ * 另与工作区外写入规则一样先按组合符号切分，再逐段判定各路径词与写入目标。因此 `ls && rm -rf ~`
+ * 中的第二段同样被命中。
  *
  * 同时识别两种语法，且不依据 process.platform。外层 shell 是 bash 还是 PowerShell，由本机安装的程序
  * 决定（`tools/process/command-shell.ts` 的 `resolveCommandShell`）。本层同时识别两种语法，以下三条理由各自独立成立：
@@ -54,8 +55,18 @@
  */
 
 import { homedir } from 'node:os'
-import { CREDENTIAL_FILES, mentionsCredentialFile } from './paths/credentials.ts'
-import { driveForm, isAbsolutePath, type PlacedPath, placePath } from './paths/place.ts'
+import {
+  CREDENTIAL_FILES,
+  mentionsCredentialFile,
+  reachesCredentialFile,
+} from './paths/credentials.ts'
+import {
+  driveForm,
+  isAbsolutePath,
+  type PlacedPath,
+  placePath,
+  resolvePath,
+} from './paths/place.ts'
 
 /** 只有两种结论。不属于拒绝清单即放行。 */
 export type PolicyDecision = { kind: 'allow'; reason: string } | { kind: 'deny'; reason: string }
@@ -269,12 +280,13 @@ export function decideCommand(command: string, ctx: PolicyContext): PolicyDecisi
     if (rule.pattern.test(command)) return { kind: 'deny', reason: rule.reason }
   }
 
-  // 访问凭证文件，读取同样拦截。扫描整条命令；文件工具按解析出的路径调用同一个判定。
-  if (mentionsCredentialFile(command)) {
-    return { kind: 'deny', reason: `命令会访问${CREDENTIAL_FILES}；需要凭证时由环境变量传入命令` }
-  }
+  /*
+   * 访问凭证文件，读取同样拦截。先扫描整条命令：解释器代码与参数值中的路径不是单独的路径词。
+   * 各路径词按当前目录解析后再判定一次（`pathAccess`），文件工具按解析出的路径调用同一个判定。
+   */
+  if (mentionsCredentialFile(command)) return { kind: 'deny', reason: CREDENTIAL_REASON }
 
-  const outside = outsideWrite(command, ctx)
+  const outside = pathAccess(command, ctx)
   if (outside !== null) return { kind: 'deny', reason: outside }
 
   const install = globalPythonInstall(command, ctx)
@@ -285,6 +297,8 @@ export function decideCommand(command: string, ctx: PolicyContext): PolicyDecisi
     reason: '不属于「越界写入或删除 / 修改系统状态 / 访问凭证 / 全局安装 Python 包」四类',
   }
 }
+
+const CREDENTIAL_REASON = `命令会访问${CREDENTIAL_FILES}；需要凭证时由环境变量传入命令`
 
 /** pip 安装命令：`pip install`、`pip3 install`、`python -m pip install`、`uv pip install`。 */
 const PIP_INSTALL = /(?:\bpip(?:\d+(?:\.\d+)?)?(?:\.exe)?["']?|\s-m\s+pip)\s+install\b/i
@@ -346,8 +360,12 @@ function startDir(ctx: PolicyContext): PlacedPath {
   return placePath(ctx.workspaceRoot, ctx.cwd ?? '.', rootList(ctx))
 }
 
+/** 路径词中的变量引用：bash 与 PowerShell 的 `$`，cmd 的 `%名称%`。 */
+const VARIABLE = /\$|%\w+%/
+
 /**
- * 命令中一个路径词的位置。先展开开头的家目录或系统目录符号，再在变量处截断，最后以当前目录 `cwd` 为基准解析。
+ * 命令中一个路径词的位置。先展开开头的家目录或系统目录符号并换为盘符写法（`driveForm`），再在变量处截断，
+ * 最后以当前目录 `cwd` 为基准解析。
  * 返回 `null`：以变量开头，或为相对路径而当前目录未知，无法从命令文本确定。
  *
  * 路径中段出现变量时按变量之前的字面前缀判定：`$HOME/$X/out` 的前缀是家目录本身，
@@ -360,7 +378,7 @@ function placeWord(word: string, ctx: PolicyContext, cwd: string | null): Placed
   const expanded = expandSymbol(word)
   if (expanded === '') return { path: word, place: 'home-or-system' }
   let text = driveForm(expanded ?? word)
-  const cut = text.search(/\$|%\w+%/)
+  const cut = text.search(VARIABLE)
   if (cut === 0) return null
   if (cut > 0) text = text.slice(0, cut)
   const glob = text.search(/[*?[]/)
@@ -370,6 +388,25 @@ function placeWord(word: string, ctx: PolicyContext, cwd: string | null): Placed
   }
   if (cwd === null && !isAbsolutePath(text)) return null
   return placePath(cwd ?? ctx.workspaceRoot, text, rootList(ctx))
+}
+
+/**
+ * 命令中一个路径词是否指向凭证文件：符号展开与解析同 `placeWord`，通配符原样保留，交给 `reachesCredentialFile`。
+ * `contents` 表示该路径之下的全部内容都会被读取（复制的来源）。
+ * 含变量、符号在本机没有值，或为相对路径而当前目录未知时不在此判定，由命令全文的名称判定处理：
+ * 变量的值无法从命令文本确定（文件头「已知未拦截的写法」第四条）。
+ */
+function credentialWord(
+  word: string,
+  ctx: PolicyContext,
+  cwd: string | null,
+  contents: boolean,
+): boolean {
+  const expanded = expandSymbol(word)
+  if (expanded === '') return false
+  const text = driveForm(expanded ?? word)
+  if (VARIABLE.test(text) || (cwd === null && !isAbsolutePath(text))) return false
+  return reachesCredentialFile(resolvePath(cwd ?? ctx.workspaceRoot, text), contents)
 }
 
 // ───────────────────────── 工作区外的写入与删除 ─────────────────────────
@@ -476,6 +513,8 @@ interface Segment {
   words: string[]
   /** `>` / `>>` 的目标。`2>&1` 这类文件描述符复制没有目标。 */
   redirects: string[]
+  /** `<` 的输入来源。 */
+  inputs: string[]
   /** 传给本段命令的 heredoc 正文。 */
   heredocs: string[]
   /** 双引号内 `$( )` 中的命令。 */
@@ -491,9 +530,12 @@ interface PendingHeredoc {
 }
 
 /**
- * 工作区外的写入或删除。命中时返回拒绝理由，否则返回 `null`。
+ * 逐段判定命令中的路径：凭证文件的访问，与工作区外的写入或删除。命中时返回拒绝理由，否则返回 `null`。
  *
- * 判定的是写入目标，不是命令中出现的路径：`cp <家目录中的附件> docs/` 只读取工作区外的文件。
+ * 凭证文件按每个路径词判定（`credentialWord`），复制命令的来源按其中的全部内容判定：`cp -r ~/.qywork backup`
+ * 之后，`backup/config.json` 的路径中不再有 `.qywork`，文件工具按名称无法识别。
+ *
+ * 写入判定的是写入目标，不是命令中出现的路径：`cp <家目录中的附件> docs/` 只读取工作区外的文件。
  * 不要改为「命令含写入动作且引用工作区外路径即拒绝」：`python -c` 代码中的 `.mkdir()`、
  * `2>/dev/null`、复制来源都会使只读取工作区外文件的命令被拒绝，而同一操作换一种写法即可执行。
  *
@@ -507,7 +549,7 @@ interface PendingHeredoc {
  * 给出了相反结论。只判定家目录、全局数据目录、`/etc`、`C:\Windows`，不判定所有绝对路径：其他绝对路径
  * 可能是用户的另一个项目目录，误拒代价过高。
  */
-function outsideWrite(
+function pathAccess(
   command: string,
   ctx: PolicyContext,
   start: PlacedPath | null = startDir(ctx),
@@ -524,6 +566,15 @@ function outsideWrite(
     }
     const name = commandName(seg.words[k] ?? '')
     const args = seg.words.slice(k + 1)
+    const mode = WRITE_COMMANDS.get(name)
+
+    const sources =
+      mode === 'dest' ? positional(args).filter((a) => !pick(mode, args).includes(a)) : []
+    // 命令名与选项不是路径：按当前目录解析时，`cd ~/.ssh && ls -la` 中的 `ls` 与 `-la` 都位于 `.ssh/` 中。
+    const paths = [...args.filter((a) => !a.startsWith('-')), ...seg.redirects, ...seg.inputs]
+    for (const w of paths) {
+      if (credentialWord(w, ctx, cwd?.path ?? null, sources.includes(w))) return CREDENTIAL_REASON
+    }
 
     if (CHANGE_DIR.has(name)) {
       const target = args.length === 0 ? '~' : args.find((a) => !a.startsWith('-'))
@@ -535,7 +586,6 @@ function outsideWrite(
       continue
     }
 
-    const mode = WRITE_COMMANDS.get(name)
     const inPlace = name !== 'sed' || args.some((a) => /^-(?:[a-zA-Z]*i|-in-place)/.test(a))
     const targets = mode !== undefined && inPlace ? pick(mode, args) : null
     // PowerShell 命令没有路径参数时，写入目标来自管道输入。
@@ -569,7 +619,7 @@ function outsideWrite(
 
     const scripts = SHELLS.has(name) ? [...seg.heredocs, ...inlineScript(name, args)] : []
     for (const inner of [...seg.substitutions, ...scripts]) {
-      const reason = outsideWrite(inner, ctx, cwd)
+      const reason = pathAccess(inner, ctx, cwd)
       if (reason !== null) return reason
     }
   }
@@ -593,6 +643,7 @@ function segments(command: string): Segment[] {
   const fresh = (): Segment => ({
     words: [],
     redirects: [],
+    inputs: [],
     heredocs: [],
     substitutions: [],
     opensExpr: false,
@@ -608,6 +659,7 @@ function segments(command: string): Segment[] {
     if (!inWord) return
     if (role === 'word') seg.words.push(word)
     else if (role === 'redirect') seg.redirects.push(word)
+    else seg.inputs.push(word)
     role = 'word'
     word = ''
     inWord = false
@@ -759,13 +811,18 @@ function commandName(word: string): string {
 }
 
 /**
- * 按 `WRITE_COMMANDS` 的取法从参数中取出写入目标。`/Y`、`/-Y`、`/A:H` 是 cmd 内部命令的开关，不是路径：
- * 计为参数时 `copy a.txt <目标> /Y` 的最后一个参数是开关，写入目标随之被略过。
+ * 非选项参数。`/Y`、`/-Y`、`/A:H` 是 cmd 内部命令的开关，不是路径：计为参数时 `copy a.txt <目标> /Y`
+ * 的最后一个参数是开关，写入目标随之被略过。
  */
+function positional(args: readonly string[]): string[] {
+  return args.filter((a) => !a.startsWith('-') && !/^\/-?[A-Za-z](?::\S*)?$/.test(a))
+}
+
+/** 按 `WRITE_COMMANDS` 的取法从参数中取出写入目标。 */
 function pick(mode: 'all' | 'dest' | 'of', args: readonly string[]): string[] {
   if (mode === 'of') return args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3))
-  const positional = args.filter((a) => !a.startsWith('-') && !/^\/-?[A-Za-z](?::\S*)?$/.test(a))
-  if (mode === 'all') return positional
+  const words = positional(args)
+  if (mode === 'all') return words
   for (const [j, a] of args.entries()) {
     if (a.startsWith('--target-directory=')) return [a.slice('--target-directory='.length)]
     const flag = a.toLowerCase()
@@ -778,7 +835,7 @@ function pick(mode: 'all' | 'dest' | 'of', args: readonly string[]): string[] {
       return args.slice(j + 1, j + 2)
     }
   }
-  return positional.slice(-1)
+  return words.slice(-1)
 }
 
 /**

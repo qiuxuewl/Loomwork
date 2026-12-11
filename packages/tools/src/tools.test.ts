@@ -869,11 +869,8 @@ describe('读取范围', () => {
   }, 30_000)
 
   /**
-   * 两侧对同一组路径的结论逐项一致。命令一侧按命令全文判定，文件工具按解析出的真实路径判定，
+   * 两侧对同一组路径的结论逐项一致。命令一侧按命令全文与各路径词的真实路径判定，文件工具按解析出的真实路径判定，
    * 两侧调用同一个凭证判定。路径都写成绝对路径或相对工作区的写法，判定不访问用户真实的家目录。
-   *
-   * 经目录联接指向凭证文件的路径不在表中：命令文本中不出现凭证文件的名称，命令一侧无法据文本判定，
-   * 文件工具按真实路径拒绝（见上一个用例）。
    */
   test('文件工具与命令裁决对同一组路径的读取结论一致', async () => {
     const { home, root, outside, qywork } = await scopeTree()
@@ -891,6 +888,8 @@ describe('读取范围', () => {
       [join(home, '.ssh', 'id_rsa'), 'deny'],
       [join(home, '.aws', 'credentials'), 'deny'],
       ['.npmrc', 'deny'],
+      ['linked/config.json', 'deny'],
+      ['linked/notes.md', 'allow'],
     ]
     for (const [path, expected] of rows) {
       const file = await resolveInWorkspace(rootsOf(ctx(root)), path).then(
@@ -899,6 +898,31 @@ describe('读取范围', () => {
       )
       const command = decideCommand(`cat '${path}'`, { workspaceRoot: root }).kind
       expect({ path, file, command }).toEqual({ path, file: expected, command: expected })
+    }
+  })
+
+  /**
+   * 原始失败形状：命令一侧只按命令全文的字面写法判定凭证文件，切换目录后的相对路径、通配符与整个目录的复制放行，
+   * 而文件工具读取同一文件时拒绝；复制到工作区之后，`read_file backup/config.json` 不再被识别为凭证文件。
+   */
+  test('命令中指向凭证文件的其他写法与文件工具读取该文件的结论一致', async () => {
+    const { root, qywork } = await scopeTree()
+    const target = join(qywork, 'config.json')
+    await expect(resolveInWorkspace(rootsOf(ctx(root)), target)).rejects.toBeInstanceOf(
+      CredentialPathError,
+    )
+    for (const command of [
+      `cd '${qywork}' && cat config.json`,
+      `cat '${join(qywork, 'conf*.json')}'`,
+      `Get-Content '${join(qywork, '*.json')}'`,
+      `cp -r '${qywork}' ./backup`,
+      `Copy-Item -Recurse '${qywork}' .\\backup`,
+      'cp -r linked ./backup',
+    ]) {
+      expect({ command, kind: decideCommand(command, { workspaceRoot: root }).kind }).toEqual({
+        command,
+        kind: 'deny',
+      })
     }
   })
 

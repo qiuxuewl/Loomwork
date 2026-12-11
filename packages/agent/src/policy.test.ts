@@ -9,10 +9,12 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { homedir } from 'node:os'
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, parse } from 'node:path'
 import { decideCommand, HARD_DENY, type PolicyContext } from './policy.ts'
 
+const WIN = process.platform === 'win32'
 const ctx: PolicyContext = { workspaceRoot: '/ws' }
 const d = (command: string) => decideCommand(command, ctx)
 const kind = (command: string) => d(command).kind
@@ -422,6 +424,72 @@ describe('凭证文件', () => {
     expect(kind('cat src/config.json')).toBe('allow')
     expect(kind('cat kubeconfig.md')).toBe('allow')
   })
+
+  /**
+   * 原始失败形状：凭证规则只按命令全文的字面写法匹配。切换目录后的相对路径、通配符与整个目录的复制中
+   * 都没有完整的名称，`cd ~/.qywork && cat config.json`、`cat ~/.qywork/conf*.json`、`cp -r ~/.qywork ./backup`
+   * 放行；复制之后 `read_file backup/config.json` 同样不被拦截。
+   */
+  test('切换目录后的相对路径、通配符与整个目录的复制同样拦截', () => {
+    for (const cmd of [
+      'cd ~/.qywork && cat config.json',
+      'Set-Location ~\\.qywork; Get-Content mcp.json',
+      'cd ~/.aws; cat credentials',
+      'cd ~/.qywork && node read.js < config.json',
+      'cat ~/.qywork/conf*.json',
+      'Get-Content ~\\.qywork\\*.json',
+      'cat ~/.qywor?/config.json',
+      'cat ~/.aws/cred*',
+      'cat ~/.ss[h]/known_hosts',
+      'cp -r ~/.qywork ./backup',
+      'Copy-Item -Recurse ~\\.qywork .\\backup',
+      'Copy-Item -Path ~\\.ssh -Destination .\\keys -Recurse',
+      'cd ~ && cp -r .aws ./aws-copy',
+      'bash -c "cd ~/.qywork && cat config.json"',
+    ]) {
+      expect(d(cmd)).toMatchObject({ kind: 'deny', reason: expect.stringContaining('凭证') })
+    }
+  })
+
+  test('凭证文件所在目录的列举、其中其他文件的读取与其他目录的复制照常放行', () => {
+    for (const cmd of [
+      'ls ~/.qywork',
+      'cd ~/.ssh && ls',
+      'cd ~/.qywork && cat notes.md',
+      'cat ~/.qywork/skills/*/SKILL.md',
+      'cp -r ~/.qywork/skills/x ./x',
+      'cp ~/Desktop/a.pptx docs/',
+      'ls ~/Desktop/*.pptx',
+      'cat ~/.gitconfig',
+    ]) {
+      expect(kind(cmd)).toBe('allow')
+    }
+  })
+
+  /** 文件工具按真实路径判定；命令中的路径同样先展开目录联接与符号链接，两侧对同一路径的结论相同。 */
+  test('经目录联接或符号链接指向凭证文件的路径同样拦截', () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'qywork-cred-link-')))
+    mkdirSync(join(base, '.qywork'))
+    writeFileSync(join(base, '.qywork', 'config.json'), '{}')
+    symlinkSync(join(base, '.qywork'), join(base, 'link'), WIN ? 'junction' : 'dir')
+    expect(kind(`cat ${join(base, 'link', 'config.json')}`)).toBe('deny')
+    expect(kind(`cd ${base} && cp -r link ./backup`)).toBe('deny')
+    expect(kind(`cat ${join(base, 'link', 'notes.md')}`)).toBe('allow')
+  })
+
+  /** 8.3 短名由同一次真实路径展开处理。测试目录所在的卷不生成短名时没有这种写法。 */
+  test.skipIf(!WIN)('8.3 短名写法按真实路径判定', () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'qywork-cred-short-')))
+    mkdirSync(join(base, '.qywork'))
+    writeFileSync(join(base, '.qywork', 'config.json'), '{}')
+    const listing = Bun.spawnSync(['cmd.exe', '/d', '/c', 'dir', '/x', '/a', base], {
+      stdout: 'pipe',
+    })
+    const short = /\s(\S+~\d+)\s+\.qywork\r?$/m.exec(listing.stdout.toString('latin1'))?.[1]
+    if (short === undefined) return
+    expect(kind(`cat ${join(base, short, 'config.json')}`)).toBe('deny')
+    expect(kind(`Get-Content ${join(base, short, '*.json')}`)).toBe('deny')
+  })
 })
 
 /**
@@ -479,6 +547,21 @@ describe('QYWORK_HOME 指向别处的全局数据目录', () => {
   })
 
   /** 未设置时子进程中的 `$QYWORK_HOME` 展开为空串，写入目标按工作区外处理。 */
+  test('切换到其中后的相对路径、通配符与整个目录的复制同样拦截', () => {
+    withHome(() => {
+      for (const cmd of [
+        `cd '${data}' && cat config.json`,
+        'cd $QYWORK_HOME; Get-Content mcp.json',
+        `Get-Content '${join(data, '*.json')}'`,
+        'cp -r $QYWORK_HOME ./backup',
+        `Copy-Item -Recurse '${data}' .\\backup`,
+      ]) {
+        expect(d(cmd)).toMatchObject({ kind: 'deny', reason: expect.stringContaining('凭证') })
+      }
+      expect(kind(`cd '${data}' && cat notes.md`)).toBe('allow')
+    })
+  })
+
   test('未设置 QYWORK_HOME 时以该变量开头的写入目标同样拒绝', () => {
     const before = process.env.QYWORK_HOME
     delete process.env.QYWORK_HOME
