@@ -1538,6 +1538,99 @@ describe('事件按会话归属过滤', () => {
     }
   })
 
+  /**
+   * 原始失败形状：重连后服务端无法补发缺口（resync），重新读取的最新一页排在已向上翻过的更早记录之前，
+   * 运行中一轮的正文不再是末项，此后到达的增量写成同一 step id 的第二条；右侧子会话页不重新读取。
+   */
+  test('无法补齐缺口时清空投影，重新读取当前会话与子会话页', async () => {
+    reset('cv_now')
+    openConversationTab('cv_child', '子 agent')
+    syncViews()
+    setState('views', 'cv_now', 'transcript', [
+      { id: 'ms_old', kind: 'user', text: '更早的问题' },
+      { id: 'st_old', kind: 'text', text: '更早的回答' },
+      { id: 'ms_new', kind: 'user', text: '最新的问题' },
+      { id: 'st_new', kind: 'text', text: '断线前' },
+    ] as never)
+    setState('views', 'cv_child', 'transcript', [
+      { id: 'st_child', kind: 'text', text: '断线前' },
+    ] as never)
+    const page = (cid: string, content: string, live: { runId: string | null; seq: number }) => ({
+      messages:
+        cid === 'cv_now'
+          ? [{ id: 'ms_new', role: 'user', content: '最新的问题', createdAt: 3 }]
+          : [],
+      runs: [
+        {
+          id: `rn_${cid}`,
+          userMessageId: cid === 'cv_now' ? 'ms_new' : null,
+          createdAt: 3,
+          finishedAt: null,
+          stopReason: null,
+          status: 'running',
+          usage: null,
+          errorMessage: null,
+        },
+      ],
+      steps: [
+        {
+          id: cid === 'cv_now' ? 'st_new' : 'st_child',
+          runId: `rn_${cid}`,
+          seq: 1,
+          kind: 'text',
+          toolName: null,
+          content,
+          payload: null,
+          status: 'running',
+          createdAt: 3,
+          durationMs: null,
+        },
+      ],
+      todos: [],
+      workflowStarts: [],
+      earlierTurns: [],
+      nextCursor: cid === 'cv_now' ? 'ms_new' : null,
+      live: { ...live, request: null },
+    })
+    const apiBefore = client.api
+    ;(client as unknown as { api: (path: string) => Promise<unknown> }).api = async (path) => {
+      if (path.includes('/cv_now/history'))
+        return page('cv_now', '断线前与断线期间的正文', { runId: 'rn_cv_now', seq: 2 })
+      if (path.includes('/cv_child/history'))
+        return page('cv_child', '子会话的完整正文', { runId: 'rn_cv_child', seq: 2 })
+      if (path.includes('/context')) return { context: null }
+      if (path.includes('/goal')) return { goal: null }
+      if (path.includes('/queue')) return { queue: [] }
+      if (path.includes('/commands')) return { commands: [] }
+      throw new Error(`未预期请求：${path}`)
+    }
+    try {
+      ;(client as unknown as { opts: { onResync(): void } }).opts.onResync()
+      await until(
+        () =>
+          viewOf('cv_now').history.loading === null && viewOf('cv_child').history.loading === null,
+        '两条会话重新读取完成',
+      )
+      expect(viewOf('cv_now').transcript.map((t) => t.id)).toEqual(['ms_new', 'st_new'])
+      expect(viewOf('cv_child').transcript.map((t) => t.text)).toEqual(['子会话的完整正文'])
+      applyEvent({
+        seq: 1,
+        at: 0,
+        conversationId: 'cv_now',
+        event: { type: 'text.delta', runId: 'rn_cv_now', stepId: 'st_new', delta: '，重连后' },
+      } as never)
+      flushPace()
+      expect(viewOf('cv_now').transcript.map((t) => [t.id, t.text])).toEqual([
+        ['ms_new', '最新的问题'],
+        ['st_new', '断线前与断线期间的正文，重连后'],
+      ])
+    } finally {
+      client.api = apiBefore
+      closePanelTab('conversation-cv_child')
+      syncViews()
+    }
+  })
+
   test('新派发的单个子 agent 只在卡片的规范字段中保存子会话 id', () => {
     reset('cv_parent')
     applyEvent({

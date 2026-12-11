@@ -4,7 +4,6 @@
  */
 
 import type { AgentEvent, CommandRejectedFrame, EventEnvelope } from '@qywork/core'
-import { produce } from 'solid-js/store'
 import type { ConnectionState } from '../client.ts'
 import { wireClient } from './client.ts'
 import { flushReports, report, reportRequest } from './client-log.ts'
@@ -12,7 +11,7 @@ import type { Entry } from './events/handler.ts'
 import { flushPace } from './events/pace.ts'
 import { EVENT_HANDLERS } from './events/table.ts'
 import { refundBusy, setState, state, syncBusy } from './state.ts'
-import { reloadActiveConversation } from './views/history.ts'
+import { resyncViews } from './views/history.ts'
 
 /**
  * 连接状态写入 `state`。经 console 打开时本页在 iframe 中，握手被拒（电脑端重启后令牌改变）与断线重连时
@@ -56,20 +55,8 @@ wireClient({
   onCapabilities: (caps) => setState('capabilities', caps),
   // 握手携带的忙闲快照直接整表替换：它是服务端当前的完整状态，不是增量。
   onBusy: (ids) => syncBusy(ids),
-  onResync: () => {
-    // 无法补齐缺口：清空本地投影并重新获取，不在不完整的 transcript 上继续。
-    // 缺口两侧或新旧两段事件流的序号不可比较，实时读数的序号归零，由重新获取的快照重新确定；
-    // 不归零时，服务端重启后序号从头开始，新事件与新快照都会被判为旧数据而丢弃。
-    setState(
-      produce((s) => {
-        for (const v of Object.values(s.views)) {
-          v.liveSeq = 0
-          v.runSeq = 0
-        }
-      }),
-    )
-    void reloadActiveConversation()
-  },
+  // 无法补齐缺口：清空本地投影并重新获取，不在不完整的 transcript 上继续。
+  onResync: resyncViews,
   onStreamChanged: () => {
     /*
      * 桌面源码开发时前后端整体同步更新：Vite 不先热替换页面，所有源码改动都先

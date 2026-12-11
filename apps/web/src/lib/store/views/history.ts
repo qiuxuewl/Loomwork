@@ -328,6 +328,7 @@ function foldTranscript({ messages, runs, stepsByRun }: Folded): TranscriptItem[
  */
 export async function loadConversationView(id: string): Promise<void> {
   openView(id)
+  discardPace(id)
   setState('views', id, 'history', {
     loading: 'initial',
     nextCursor: null,
@@ -412,6 +413,31 @@ export async function loadOlderConversation(id: string): Promise<boolean> {
     return false
   } finally {
     finishHistoryLoad(id, lease)
+  }
+}
+
+/**
+ * 服务端无法补齐断线期间的事件（resync）时，清空全部已打开会话的投影并重新获取最新一页：当前会话经
+ * `reloadActiveConversation`，右侧的子会话页经 `loadConversationView`。
+ *
+ * 必须先清空正文，不能在原有正文上合并：已向上翻过的更早记录不在最新一页中，合并后排在最新一页之后，
+ * 运行中一轮的正文随之不再是末项，此后到达的增量写成同一 step id 的第二条。
+ * 实时读数的序号同时归零：缺口两侧或新旧两段事件流的序号不可比较；不归零时，服务端重启后序号从头开始，
+ * 新事件与新快照都会被判为旧数据而丢弃。
+ */
+export function resyncViews(): void {
+  setState(
+    produce((s) => {
+      for (const v of Object.values(s.views)) {
+        v.transcript = []
+        v.liveSeq = 0
+        v.runSeq = 0
+      }
+    }),
+  )
+  for (const id of Object.keys(state.views)) {
+    if (id === state.activeConversation) void reloadActiveConversation()
+    else void loadConversationView(id)
   }
 }
 
