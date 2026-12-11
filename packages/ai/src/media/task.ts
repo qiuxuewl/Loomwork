@@ -8,6 +8,7 @@
 
 import { log, type MediaDiagnostic } from '@qywork/core'
 import { quotaExhausted } from '../errors.ts'
+import { mergeHeaders } from '../types.ts'
 import {
   type RequestPolicy,
   recordingAnswers,
@@ -43,7 +44,10 @@ export async function postTask(
     url,
     {
       method: 'POST',
-      headers: payload instanceof FormData ? auth : { 'content-type': 'application/json', ...auth },
+      headers:
+        payload instanceof FormData
+          ? auth
+          : mergeHeaders({ 'content-type': 'application/json' }, auth),
       body: payload instanceof FormData ? payload : JSON.stringify(payload),
     },
     opts.signal,

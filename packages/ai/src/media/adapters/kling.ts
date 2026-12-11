@@ -14,6 +14,7 @@
  */
 
 import type { Currency, MediaOperation } from '@qywork/core'
+import { mergeHeaders } from '../../types.ts'
 import type { MediaModelSpec } from '../catalog.ts'
 import { count, defined, download, getJson } from '../http.ts'
 import { resolveImages } from '../image-result.ts'
@@ -56,7 +57,7 @@ interface Connection {
 function connection(profile: MediaProfile): Connection {
   return {
     base: (profile.baseUrl ?? '').trim().replace(/\/+$/, '') || DEFAULT_BASE,
-    auth: { authorization: `Bearer ${profile.apiKey}`, ...profile.headers },
+    auth: mergeHeaders({ authorization: `Bearer ${profile.apiKey}` }, profile.headers),
   }
 }
 

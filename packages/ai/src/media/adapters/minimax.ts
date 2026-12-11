@@ -15,6 +15,7 @@
 
 import { resolveMediaParam } from '@qywork/core'
 import { normalizeBaseUrl } from '../../providers/openai-compat.ts'
+import { mergeHeaders } from '../../types.ts'
 import type { MediaModelSpec } from '../catalog.ts'
 import {
   count,
@@ -57,7 +58,7 @@ const FORMAT_MIME: Record<string, string> = {
 }
 
 function auth(profile: MediaProfile): Record<string, string> {
-  return { authorization: `Bearer ${profile.apiKey}`, ...profile.headers }
+  return mergeHeaders({ authorization: `Bearer ${profile.apiKey}` }, profile.headers)
 }
 
 /** `base_resp.status_code` 非 0 时为接口拒绝，报错为错误码与接口原文。 */

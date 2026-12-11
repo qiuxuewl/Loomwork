@@ -7,6 +7,7 @@
  */
 
 import { normalizeBaseUrl } from '../../providers/openai-compat.ts'
+import { mergeHeaders } from '../../types.ts'
 import type { MediaModelSpec } from '../catalog.ts'
 import { count, dataUri, defined, postJson, sniffMime } from '../http.ts'
 import {
@@ -48,7 +49,7 @@ export class MiMoSpeechAdapter implements MediaAdapter {
         audio: { ...audio, ...(sample ? { voice: dataUri(sample.bytes, sample.mime) } : {}) },
         stream: false,
       },
-      { authorization: `Bearer ${this.profile.apiKey}`, ...this.profile.headers },
+      mergeHeaders({ authorization: `Bearer ${this.profile.apiKey}` }, this.profile.headers),
       opts.signal,
     )
     const choice = (body.choices as Record<string, unknown>[] | undefined)?.[0]

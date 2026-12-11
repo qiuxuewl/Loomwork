@@ -22,7 +22,7 @@ import {
   upstreamFailureCode,
 } from '../errors.ts'
 import { formFields, multipartBody, observeBody } from '../transfer/idle.ts'
-import { PROVIDER_HEADERS, PROVIDER_HTTP } from '../types.ts'
+import { mergeHeaders, PROVIDER_HEADERS, PROVIDER_HTTP } from '../types.ts'
 import { type DownloadOptions, MediaError, type MediaInput, type MediaRunOptions } from './types.ts'
 
 /**
@@ -486,7 +486,7 @@ export async function postJson(
     url,
     {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...headers },
+      headers: mergeHeaders({ 'content-type': 'application/json' }, headers),
       body: JSON.stringify(body),
     },
     signal,

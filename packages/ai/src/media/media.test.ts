@@ -3,13 +3,19 @@
  *
  * 覆盖范围：`media/catalog.ts` 的查找方式与计价（`mediaCost`、`quoteMedia` 与各模型的单价）、`media/params.ts` 的校验、
  * `media/adapters/openai-images.ts` 与 `media/adapters/dashscope.ts` 生成图像时实际发出的请求与响应（含计量）的解析方式、
- * `media/http.ts` 的错误原文与格式识别。视频适配器与任务等待见 `media-videos.test.ts`。
+ * `media/http.ts` 的错误原文与格式识别，以及全部内置协议的适配器、`media/http.ts` 的 `postJson` 与 `media/task.ts` 的 `postTask`
+ * 把配置的请求头与内置请求头按名称合并。视频适配器与任务等待见 `media-videos.test.ts`。
  *
  * 适配器测试必须检查真实请求：启动本机端点，原样保存收到的方法、路径、请求头与正文。
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
-import { activeMediaParams, BUILTIN_MEDIA_KINDS, type MediaKind } from '@qywork/core'
+import {
+  activeMediaParams,
+  BUILTIN_MEDIA_KINDS,
+  type MediaKind,
+  mediaKindOutput,
+} from '@qywork/core'
 import { findMediaModel, lookupMediaModel, mediaCost, quoteMedia } from './catalog.ts'
 import { buildMediaAdapter } from './index.ts'
 import { validateMediaCall } from './params.ts'
@@ -856,5 +862,67 @@ describe('计价', () => {
   /** 经第三方接口调用的价格以该接口为准，回退时不保留目录中的官方价。 */
   test('按 id 回退到其他协议时不带单价', () => {
     expect(lookupMediaModel('doubao-seedance-2-5-260628', 'openai_videos').price).toBeUndefined()
+  })
+})
+
+/**
+ * 原始失败形状：适配器以 `{ authorization: …, ...profile.headers }` 拼接请求头，配置的请求头为 `Authorization` 时两个名称同时发出，
+ * fetch 以逗号连接，接口收到 `Bearer <内置>, Bearer <配置>`。请求头按小写名称逐层覆盖（`mergeHeaders`），配置的请求头在最后一层。
+ */
+describe('配置的请求头', () => {
+  test('与内置请求头只差大小写时，全部内置协议发出的都是配置的值', async () => {
+    const received: {
+      kind: string
+      auth: string | null
+      key: string | null
+      type: string | null
+    }[] = []
+    let kind: MediaKind = BUILTIN_MEDIA_KINDS[0]
+    const local = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(req) {
+        received.push({
+          kind,
+          auth: req.headers.get('authorization'),
+          key: req.headers.get('x-goog-api-key'),
+          type: req.headers.get('content-type'),
+        })
+        return Response.json({ error: { message: 'rejected' } }, { status: 400 })
+      },
+    })
+    const operation = { image: 'generate', video: 'text_to_video', audio: 'speech' } as const
+    try {
+      for (const next of BUILTIN_MEDIA_KINDS) {
+        kind = next
+        await buildMediaAdapter({
+          kind,
+          model: 'header-check-model',
+          apiKey: 'builtin-key-0001',
+          baseUrl: `http://127.0.0.1:${local.port}/v1`,
+          headers: {
+            Authorization: 'Bearer custom',
+            'X-Goog-Api-Key': 'custom',
+            'Content-Type': 'application/json',
+          },
+        })
+          .run(
+            { operation: operation[mediaKindOutput(kind)], prompt: 'p', inputs: [], params: {} },
+            { signal: signal() },
+          )
+          .catch(() => {})
+      }
+    } finally {
+      local.stop(true)
+    }
+    expect(new Set(received.map((r) => r.kind))).toEqual(new Set(BUILTIN_MEDIA_KINDS))
+    for (const r of received) {
+      expect(r).toEqual({
+        kind: r.kind,
+        auth: 'Bearer custom',
+        key: 'custom',
+        type: 'application/json',
+      })
+    }
   })
 })

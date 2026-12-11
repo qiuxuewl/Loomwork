@@ -4,6 +4,7 @@
  * 图片请求固定 `response_format: 'b64_json'`，图片内容随生成响应返回。不要改为默认的 `url`：
  * 该值是 `imgen.x.ai` 上的临时地址，需另行连接下载；客户端无法访问该域名或地址过期时，已计费的结果无法取回。
  */
+import { mergeHeaders } from '../../types.ts'
 import type { MediaModelSpec } from '../catalog.ts'
 import { count, dataUri, defined, download, getJson, postJson } from '../http.ts'
 import { resolveImages } from '../image-result.ts'
@@ -32,7 +33,7 @@ function connection(profile: MediaProfile) {
   if (url.pathname === '/') url.pathname = '/v1'
   return {
     base: url.href.replace(/\/+$/, ''),
-    auth: { authorization: `Bearer ${profile.apiKey}`, ...profile.headers },
+    auth: mergeHeaders({ authorization: `Bearer ${profile.apiKey}` }, profile.headers),
   }
 }
 

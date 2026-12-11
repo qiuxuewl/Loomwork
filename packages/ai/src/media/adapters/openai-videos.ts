@@ -8,6 +8,7 @@
 
 import { mediaParamValues } from '@qywork/core'
 import { normalizeBaseUrl } from '../../providers/openai-compat.ts'
+import { mergeHeaders } from '../../types.ts'
 import type { MediaModelSpec } from '../catalog.ts'
 import { count, dataUri, defined, download, getJson } from '../http.ts'
 import {
@@ -115,7 +116,7 @@ export class OpenAIVideosAdapter implements MediaAdapter {
       profile: this.profile,
       spec: this.spec,
       base: normalizeBaseUrl(this.profile.baseUrl),
-      auth: { authorization: `Bearer ${this.profile.apiKey}`, ...this.profile.headers },
+      auth: mergeHeaders({ authorization: `Bearer ${this.profile.apiKey}` }, this.profile.headers),
       signal,
     }
     let taskId = opts.resumeTaskId

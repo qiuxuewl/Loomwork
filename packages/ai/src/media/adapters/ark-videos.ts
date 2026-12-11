@@ -6,6 +6,7 @@
  * 参数（分辨率、画幅、时长等）是请求体顶层字段。
  */
 
+import { mergeHeaders } from '../../types.ts'
 import type { MediaModelSpec } from '../catalog.ts'
 import { count, dataUri, defined, download, getJson, send } from '../http.ts'
 import {
@@ -87,7 +88,10 @@ export class ArkVideosAdapter implements MediaAdapter {
   async run(req: MediaRequest, opts: MediaRunOptions): Promise<MediaResult> {
     const { signal } = opts
     const base = (this.profile.baseUrl ?? '').trim().replace(/\/+$/, '') || DEFAULT_BASE
-    const auth = { authorization: `Bearer ${this.profile.apiKey}`, ...this.profile.headers }
+    const auth = mergeHeaders(
+      { authorization: `Bearer ${this.profile.apiKey}` },
+      this.profile.headers,
+    )
     let taskId = opts.resumeTaskId
     if (!taskId) {
       const submitted = await postTask(
@@ -119,7 +123,10 @@ export class ArkVideosAdapter implements MediaAdapter {
    */
   async cancel(taskId: string, signal: AbortSignal): Promise<MediaCancel> {
     const base = (this.profile.baseUrl ?? '').trim().replace(/\/+$/, '') || DEFAULT_BASE
-    const auth = { authorization: `Bearer ${this.profile.apiKey}`, ...this.profile.headers }
+    const auth = mergeHeaders(
+      { authorization: `Bearer ${this.profile.apiKey}` },
+      this.profile.headers,
+    )
     const queued = async () => {
       const now = await this.check(base, taskId, auth, signal)
       return now.state === 'pending' && now.status === 'queued'

@@ -10,6 +10,7 @@
  */
 
 import { log, type RetryWait } from '@qywork/core'
+import { mergeHeaders } from '../../types.ts'
 import type { MediaModelSpec } from '../catalog.ts'
 import {
   confirmedRejected,
@@ -88,7 +89,7 @@ export class CloudMediaAdapter implements MediaAdapter {
   }
 
   private auth(): Record<string, string> {
-    return { authorization: `Bearer ${this.profile.apiKey}`, ...this.profile.headers }
+    return mergeHeaders({ authorization: `Bearer ${this.profile.apiKey}` }, this.profile.headers)
   }
 
   async run(req: MediaRequest, opts: MediaRunOptions): Promise<MediaResult> {

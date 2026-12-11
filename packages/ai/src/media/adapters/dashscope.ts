@@ -11,6 +11,7 @@ import {
   dashScopeBaseUrl,
   uploadDashScopeMedia,
 } from '../../providers/openai-compat.ts'
+import { mergeHeaders } from '../../types.ts'
 import type { MediaModelSpec } from '../catalog.ts'
 import { count, dataUri, defined, download, getJson, postJson, send, sniffMime } from '../http.ts'
 import { resolveImages } from '../image-result.ts'
@@ -93,7 +94,7 @@ export class DashScopeImagesAdapter implements MediaAdapter {
         input: { messages: [{ role: 'user', content }] },
         ...(Object.keys(req.params).length ? { parameters: req.params } : {}),
       },
-      { authorization: `Bearer ${this.profile.apiKey}`, ...this.profile.headers },
+      mergeHeaders({ authorization: `Bearer ${this.profile.apiKey}` }, this.profile.headers),
       signal,
       syncPolicy('图片', (b) => imageUrls(b).length > 0),
     )
@@ -229,7 +230,7 @@ export class DashScopeSpeechAdapter implements MediaAdapter {
         model: this.profile.model,
         input,
       },
-      { authorization: `Bearer ${this.profile.apiKey}`, ...this.profile.headers },
+      mergeHeaders({ authorization: `Bearer ${this.profile.apiKey}` }, this.profile.headers),
       signal,
       syncPolicy('音频', (b) => {
         const out = audioOf(b)
@@ -300,7 +301,10 @@ export class DashScopeVideosAdapter implements MediaAdapter {
   async run(req: MediaRequest, opts: MediaRunOptions): Promise<MediaResult> {
     const { signal } = opts
     const origin = dashScopeBaseUrl(this.profile.baseUrl)
-    const auth = { authorization: `Bearer ${this.profile.apiKey}`, ...this.profile.headers }
+    const auth = mergeHeaders(
+      { authorization: `Bearer ${this.profile.apiKey}` },
+      this.profile.headers,
+    )
     let taskId = opts.resumeTaskId
     if (!taskId) {
       const payload = await dashScopeVideoPayload(req, this.spec, (input) =>
@@ -340,7 +344,10 @@ export class DashScopeVideosAdapter implements MediaAdapter {
    */
   async cancel(taskId: string, signal: AbortSignal): Promise<MediaCancel> {
     const origin = dashScopeBaseUrl(this.profile.baseUrl)
-    const auth = { authorization: `Bearer ${this.profile.apiKey}`, ...this.profile.headers }
+    const auth = mergeHeaders(
+      { authorization: `Bearer ${this.profile.apiKey}` },
+      this.profile.headers,
+    )
     try {
       await send(
         `${origin}/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`,

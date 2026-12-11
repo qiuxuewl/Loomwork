@@ -6,6 +6,7 @@
  */
 
 import { normalizeBaseUrl } from '../../providers/openai-compat.ts'
+import { mergeHeaders } from '../../types.ts'
 import type { MediaModelSpec } from '../catalog.ts'
 import { send, sniffMime } from '../http.ts'
 import type {
@@ -38,11 +39,10 @@ export class OpenAISpeechAdapter implements MediaAdapter {
       `${normalizeBaseUrl(this.profile.baseUrl)}/audio/speech`,
       {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${this.profile.apiKey}`,
-          ...this.profile.headers,
-        },
+        headers: mergeHeaders(
+          { 'content-type': 'application/json', authorization: `Bearer ${this.profile.apiKey}` },
+          this.profile.headers,
+        ),
         body: JSON.stringify({
           model: this.profile.model,
           input: req.prompt,

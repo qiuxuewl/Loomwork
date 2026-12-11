@@ -10,6 +10,7 @@
 
 import { channelVendorOf } from '@qywork/core'
 import { normalizeBaseUrl } from '../../providers/openai-compat.ts'
+import { mergeHeaders } from '../../types.ts'
 import type { MediaModelSpec } from '../catalog.ts'
 import { count, dataUri, defined, postJson, sendJson, uploadName } from '../http.ts'
 import { resolveImages } from '../image-result.ts'
@@ -35,7 +36,10 @@ export class OpenAIImagesAdapter implements MediaAdapter {
   async run(req: MediaRequest, opts: MediaRunOptions): Promise<MediaResult> {
     const { signal } = opts
     const base = normalizeBaseUrl(this.profile.baseUrl)
-    const auth = { authorization: `Bearer ${this.profile.apiKey}`, ...this.profile.headers }
+    const auth = mergeHeaders(
+      { authorization: `Bearer ${this.profile.apiKey}` },
+      this.profile.headers,
+    )
     const multipart = req.inputs.length > 0 && this.spec.inputs.transport === 'multipart'
     // 同一形状的接口来自不同上游，错误码按接口地址所属的上游归类：火山方舟的 429 `SetLimitExceeded` 是用量上限，不是限流。
     const policy = { upstream: { vendor: channelVendorOf(base) } }
