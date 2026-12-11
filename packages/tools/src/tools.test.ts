@@ -2719,6 +2719,20 @@ describe('受保护目录', () => {
     await expect(resolveWritablePath(dir, '.qyX/a.md')).resolves.toContain('a.md')
   })
 
+  /**
+   * 原始失败形状：逐段比较区分大小写，工作区尚无 `.qy` 时 `.QY/team.json` 放行，而 Windows 与 macOS 上
+   * 该目录即 `.qy`，此后读取 `.qy/team.json` 得到的是写入的内容。Linux 上大小写不同即为另一个目录。
+   */
+  test('工作区尚无 .qy 时，大小写不同的写法按文件系统的规则判定', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'qy-protected-'))
+    const folds = process.platform === 'win32' || process.platform === 'darwin'
+    for (const p of ['.QY/team.json', '.Qy/plugin-data/x.json']) {
+      const written = resolveWritablePath(dir, p)
+      if (folds) await expect(written).rejects.toBeInstanceOf(ProtectedPathError)
+      else await expect(written).resolves.toContain('.json')
+    }
+  })
+
   /** 绕过尝试：`..` 回退、大小写、分隔符混用。判定基于已解析的绝对路径，均应被拦截。 */
   test('绕过尝试均被拦截', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'qy-protected-'))

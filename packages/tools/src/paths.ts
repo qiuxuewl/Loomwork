@@ -14,6 +14,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import {
   CREDENTIAL_FILES,
   driveForm,
+  foldCase,
   isOutsideRelative,
   mentionsCredentialFile,
   placePath,
@@ -594,10 +595,11 @@ export function isProtectedPath(workspaceRoot: string, resolved: string): boolea
   const rel = relative(driveForm(workspaceRoot), driveForm(resolved))
   if (rel === '' || isOutsideRelative(rel)) return false
   // 逐段比较，不用字符串前缀：`.qyX` 不在 `.qy` 目录下，
-  // 而 `startsWith` 会把它一并拦截。
-  const parts = rel.split(sep)
+  // 而 `startsWith` 会把它一并拦截。各段按文件系统的规则折叠大小写：区分大小写时，
+  // 工作区尚无 `.qy` 的情况下 `.QY/team.json` 放行，而 Windows 与 macOS 上该目录即 `.qy`。
+  const parts = foldCase(rel).split(sep)
   return PROTECTED_DIRS.some((p) => {
-    const want = p.split('/')
+    const want = foldCase(p).split('/')
     return want.every((seg, i) => parts[i] === seg)
   })
 }

@@ -80,12 +80,12 @@ function absolute(cwd: string, path: string): string {
 }
 
 /**
- * Windows 写法的路径不区分大小写；POSIX 写法在 Windows 与 macOS 上不区分，在其他平台上区分
- * （Linux 上 `/ETC` 不是 `/etc`）。
+ * 按文件系统比较名称的规则折叠大小写。Windows 写法的路径不区分大小写；POSIX 写法与相对路径在 Windows 与
+ * macOS 上不区分，在其他平台上区分（Linux 上 `/ETC` 不是 `/etc`）。
  */
-function fold(p: string, style: PathStyle): string {
+export function foldCase(p: string): string {
   const insensitive =
-    style === win32 || process.platform === 'win32' || process.platform === 'darwin'
+    styleOf(slashed(p)) === win32 || process.platform === 'win32' || process.platform === 'darwin'
   return insensitive ? p.toLowerCase() : p
 }
 
@@ -93,7 +93,7 @@ function fold(p: string, style: PathStyle): string {
 function within(root: string, target: string): boolean {
   const style = styleOf(slashed(root))
   if (style === null || style !== styleOf(slashed(target))) return false
-  return !isOutsideRelative(style.relative(fold(root, style), fold(target, style)))
+  return !isOutsideRelative(style.relative(foldCase(root), foldCase(target)))
 }
 
 /** 与 `abs` 写法相同的系统目录：POSIX 写法为 `/etc`，Windows 写法为 `abs` 所在盘的 `Windows` 目录。 */
