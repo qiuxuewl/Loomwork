@@ -147,6 +147,26 @@ describe('进程生命周期', () => {
     h.stop()
   })
 
+  /** 原始失败形状：插件进程崩溃后不再启动，它的工具留在表中，此后每次调用都以「插件未启动」失败，直到服务重启。 */
+  test('进程崩溃后下一次调用重新启动进程并照常完成；主动停止后不再启动', async () => {
+    const { dir, entry } = await pluginWith(`
+      function handle(msg) {
+        if (msg.type !== 'call') return
+        if (msg.method === 'crash') process.exit(3)
+        send({ id: msg.id, ok: true, result: process.pid })
+      }
+    `)
+    const h = host(entry, dir)
+    await h.start()
+    const first = await h.call('pid', {}, ctx())
+    expect(await failure(h.call('crash', {}, ctx()))).toContain('插件进程退出')
+    const second = await h.call('pid', {}, ctx())
+    expect(typeof second).toBe('number')
+    expect(second).not.toBe(first)
+    h.stop()
+    expect(await failure(h.call('pid', {}, ctx()))).toBe('插件未启动：test-plugin')
+  })
+
   /**
    * 原始失败形状：插件持续输出而不换行时，stdout 缓冲无限增长，进行中的调用等待至超时。
    * 缓冲不超过上限由 `core` 的 `lines.test.ts` 锁定；此处锁定进程被终止、调用以溢出原因失败。

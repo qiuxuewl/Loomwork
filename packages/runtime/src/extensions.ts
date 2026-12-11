@@ -132,8 +132,19 @@ async function refreshEntry(
     async () => {
       const config = await loadScopedMcpConfig(entry.root)
       const configKey = JSON.stringify(config)
+      /*
+       * 重新连接两类 server：调用方请求重试的失败项，与连接已断开（进程退出）的已连接项。
+       * 后者不重新连接时，其工具一直留在表中、每次调用都以「未运行」失败，设置页仍列为已连接，
+       * 直到配置改变或服务重启。重新连接失败时它进入 failures，设置页列为未连接并给出原因。
+       */
       const retry = new Set(
-        retryNames.filter((name) => entry.connections.get(name)?.registry.failures.length),
+        [...entry.connections]
+          .filter(
+            ([name, connection]) =>
+              connection.registry.servers.some((server) => server.client.closed !== null) ||
+              (retryNames.includes(name) && connection.registry.failures.length > 0),
+          )
+          .map(([name]) => name),
       )
       if (entry.snapshot && entry.configKey === configKey && retry.size === 0) return
       const plugins = await entry.plugins

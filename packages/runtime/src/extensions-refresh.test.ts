@@ -425,3 +425,35 @@ test('stdio 最后句柄释放后可立即删除其工作目录，重复释放�
   await rm(folder, { recursive: true })
   expect(await Bun.file(script).exists()).toBe(false)
 })
+
+/**
+ * 原始失败形状：stdio server 的进程退出后，它的工具仍在表中，此后每次取得扩展都复用这条已断开的连接，
+ * 每次调用都以「未运行」失败，设置页仍列为已连接，直到配置改变或服务重启。
+ */
+test('stdio server 进程退出后，下一次取得扩展时重新连接，工具恢复可用', async () => {
+  const folder = join(root, 'server')
+  await mkdir(folder)
+  const script = join(folder, 'probe.cjs')
+  await writeFile(
+    script,
+    `let b='';process.stdin.on('data',c=>{b+=c;let i;while((i=b.indexOf('\\n'))>=0){const m=JSON.parse(b.slice(0,i));b=b.slice(i+1);if(m.id===undefined)continue;if(m.method==='tools/call'&&m.params.name==='crash')process.exit(3);const result=m.method==='initialize'?{protocolVersion:'2025-06-18',capabilities:{tools:{}}}:m.method==='tools/list'?{tools:[{name:'ping',inputSchema:{type:'object'}},{name:'crash',inputSchema:{type:'object'}}]}:{content:[{type:'text',text:'pong'}]};process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n')}})`,
+  )
+  await mkdir(join(root, '.agents'))
+  const text = JSON.stringify({
+    mcpServers: { probe: { command: process.execPath, args: [script], cwd: 'server' } },
+  })
+  await writeFile(join(root, '.agents', 'mcp.json'), text)
+  await approveMcpServers(root, parseMcpConfig(text).servers)
+  const first = await acquire()
+  expect((await call(first, 'mcp__probe__crash')).status).toBe('failure')
+  const dead = await call(first, 'mcp__probe__ping')
+  expect(dead.status).toBe('failure')
+  expect(dead.message).toContain('未运行')
+
+  const next = await acquire()
+  expect(next.mcp.failures).toEqual([])
+  expect(next.mcp.servers.map((server) => server.name)).toEqual(['probe'])
+  const revived = await call(next, 'mcp__probe__ping')
+  expect(revived.status).toBe('success')
+  expect(revived.message).toContain('pong')
+})

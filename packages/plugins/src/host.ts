@@ -135,9 +135,10 @@ export class PluginHost {
       unlisten: () => void
     }
   >()
-  private readonly lines = createLineFramer(MAX_LINE_CHARS)
   private ready = false
   private exited: { code: number | null; signal: string | null } | null = null
+  /** 已由 `stop` 主动停止。进程意外退出（崩溃）时为 false，下一次调用据此重新启动它。 */
+  private stopped = false
 
   constructor(private readonly opts: PluginHostOptions) {}
 
@@ -152,9 +153,15 @@ export class PluginHost {
   /** 解析得到的运行时。启动后才有值，供上层如实报告隔离状态。 */
   runtime: PluginRuntime | null = null
 
-  /** `signal` 在等待 ready 期间中止时终止插件进程并抛出，不等到启动超时。 */
+  /**
+   * `signal` 在等待 ready 期间中止时终止插件进程并抛出，不等到启动超时。
+   * 进程崩溃后再次调用即重新启动：就绪、退出与行缓冲都按进程重新开始，上一个进程未结束的半行不进入新进程的输入。
+   */
   async start(signal?: AbortSignal): Promise<void> {
     if (this.proc) return
+    this.ready = false
+    this.exited = null
+    this.stopped = false
 
     const rt = resolvePluginRuntime({
       workspaceRoot: this.opts.workspaceRoot ?? this.opts.dir,
@@ -192,8 +199,9 @@ export class PluginHost {
       this.opts.onLog?.(`[${this.opts.manifest.id}] 写入失败：${err.message}`)
     })
 
+    const lines = createLineFramer(MAX_LINE_CHARS)
     proc.stdout?.setEncoding('utf8')
-    proc.stdout?.on('data', (chunk: string) => this.onStdout(chunk))
+    proc.stdout?.on('data', (chunk: string) => this.onStdout(lines, chunk))
     proc.stderr?.setEncoding('utf8')
     proc.stderr?.on('data', (chunk: string) => {
       for (const line of String(chunk).split('\n')) {
@@ -202,6 +210,8 @@ export class PluginHost {
     })
 
     proc.on('exit', (code, signal) => {
+      // 已由重新启动的进程取代时不处理：此时的状态与待决调用都属于新进程。
+      if (this.proc !== null && this.proc !== proc) return
       this.exited = { code, signal }
       this.proc = null
       // 进程已退出，进行中的调用都不会再有答复，必须逐个拒绝：
@@ -231,8 +241,8 @@ export class PluginHost {
     }
   }
 
-  private onStdout(chunk: string): void {
-    const framed = this.lines.push(chunk)
+  private onStdout(lines: ReturnType<typeof createLineFramer>, chunk: string): void {
+    const framed = lines.push(chunk)
     for (const raw of framed.lines) {
       const line = raw.trim()
       if (!line) continue
@@ -326,12 +336,17 @@ export class PluginHost {
    * `settle` 同时通知插件本次调用作废，由插件自行停止。
    *
    * 超时与取消都不终止进程：可能只是当次调用较慢，其他调用仍在正常运行。
+   *
+   * 进程崩溃后本次调用先重新启动它。不重新启动时，插件的工具一直留在表中、每次调用都以「未启动」失败，
+   * 直到服务重启。主动停止的宿主不再启动。重新启动不传入本次调用的中止信号：等待就绪期间中止会经 `stop`
+   * 把宿主标记为主动停止，此后的调用都不再重新启动。
    */
   async call(
     method: string,
     params: Record<string, unknown>,
     context: HostCallContext,
   ): Promise<unknown> {
+    if (!this.proc && this.exited !== null && !this.stopped) await this.start()
     if (!this.proc) throw new Error(`插件未启动：${this.opts.manifest.id}`)
     const id = crypto.randomUUID()
 
@@ -383,6 +398,7 @@ export class PluginHost {
   }
 
   stop(): void {
+    this.stopped = true
     const proc = this.proc
     if (!proc) return
     this.proc = null

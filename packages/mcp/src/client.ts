@@ -137,6 +137,8 @@ interface Pending {
   resolve: (v: unknown) => void
   reject: (e: Error) => void
   timer: ReturnType<typeof setTimeout>
+  /** 撤销对调用方中止信号的监听。 */
+  unlisten: () => void
 }
 
 export class McpClient {
@@ -166,6 +168,15 @@ export class McpClient {
 
   get name(): string {
     return this.opts.name
+  }
+
+  /**
+   * 连接已断开（server 进程退出、单行溢出、已停止）时为原因，连接正常时为 null。
+   * 扩展缓存据此在下一次取得扩展时重新连接该 server（`runtime` 的 `refreshEntry`）。
+   */
+  get closed(): string | null {
+    const dead = this.transport?.deadReason() ?? (this.transport ? null : '未启动')
+    return dead === null ? null : (this.closedReason ?? dead)
   }
 
   /** 该 server 使用的传输种类，供日志与界面使用：两种传输的排查方向完全不同。 */
@@ -340,8 +351,18 @@ export class McpClient {
     return Array.isArray(res?.contents) ? res.contents : []
   }
 
-  async callTool(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
-    const res = (await this.request('tools/call', { name, arguments: args })) as {
+  /** `signal` 中止时立即以「已取消」拒绝，并通知 server 取消该请求。 */
+  async callTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<McpCallResult> {
+    const res = (await this.request(
+      'tools/call',
+      { name, arguments: args },
+      REQUEST_TIMEOUT_MS,
+      signal,
+    )) as {
       content?: McpContentBlock[]
       isError?: boolean
       structuredContent?: unknown
@@ -371,21 +392,46 @@ export class McpClient {
     method: string,
     params: Record<string, unknown>,
     timeoutMs = REQUEST_TIMEOUT_MS,
+    signal?: AbortSignal,
   ): Promise<unknown> {
-    const dead = this.transport?.deadReason() ?? (this.transport ? null : '未启动')
-    if (dead !== null) {
+    const why = this.closed
+    if (why !== null) {
       // 附带失败原因。只说明「未运行」时，用户无从排查。
-      const why = this.closedReason ?? dead
       return Promise.reject(new Error(`MCP server 未运行：${this.opts.name}（${why}）`))
     }
+    if (signal?.aborted) return Promise.reject(new Error('已取消'))
 
     const id = this.nextId++
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      /*
+       * 超时或调用方中止时放弃该请求：通知 server 取消（`notifications/cancelled`），并结束传输层
+       * 为它保持的响应流。不通知时 server 继续执行已无人等待的调用；HTTP 下不结束时响应流一直保持到
+       * server 自行关闭。规范不允许取消 `initialize`，握手超时只放弃等待。
+       */
+      const abandon = (err: Error) => {
+        const p = this.pending.get(id)
+        if (!p) return
         this.pending.delete(id)
-        reject(new McpTimeoutError(`MCP 请求超时（${timeoutMs}ms）：${method}`))
-      }, timeoutMs)
-      this.pending.set(id, { resolve, reject, timer })
+        clearTimeout(p.timer)
+        p.unlisten()
+        if (method !== 'initialize') {
+          void this.notify('notifications/cancelled', { requestId: id, reason: err.message })
+          this.transport?.abandon?.(id)
+        }
+        reject(err)
+      }
+      const onAbort = () => abandon(new Error('已取消'))
+      const timer = setTimeout(
+        () => abandon(new McpTimeoutError(`MCP 请求超时（${timeoutMs}ms）：${method}`)),
+        timeoutMs,
+      )
+      signal?.addEventListener('abort', onAbort, { once: true })
+      this.pending.set(id, {
+        resolve,
+        reject,
+        timer,
+        unlisten: () => signal?.removeEventListener('abort', onAbort),
+      })
 
       // 发送失败时必须立即拒绝该请求，不能等待超时。
       // HTTP 下发送失败是常见情况（401、404、对端不可用），而这些错误信息
@@ -396,6 +442,7 @@ export class McpClient {
           if (!p) return
           this.pending.delete(id)
           clearTimeout(p.timer)
+          p.unlisten()
           p.reject(err instanceof Error ? err : new Error(String(err)))
         },
       )
@@ -438,6 +485,7 @@ export class McpClient {
     if (!p) return
     this.pending.delete(id)
     clearTimeout(p.timer)
+    p.unlisten()
 
     if (msg.error) {
       const e = msg.error as { code?: number; message?: string; data?: unknown }
@@ -450,6 +498,7 @@ export class McpClient {
   private failAll(err: Error): void {
     for (const [, p] of this.pending) {
       clearTimeout(p.timer)
+      p.unlisten()
       p.reject(err)
     }
     this.pending.clear()

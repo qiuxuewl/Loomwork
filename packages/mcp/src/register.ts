@@ -85,7 +85,7 @@ export function specFor(client: McpClient, def: McpToolDef): ToolSpec {
 
     async fn(args, ctx) {
       try {
-        const res = await callWithAbort(client, def.name, args, ctx.signal)
+        const res = await client.callTool(def.name, args, ctx.signal)
         const images = imagesOf(res)
         const text = renderContent(res)
 
@@ -125,31 +125,6 @@ export function specFor(client: McpClient, def: McpToolDef): ToolSpec {
       }
     },
   }
-}
-
-/**
- * 中断必须能立即结束等待。
- *
- * `callTool` 只会等待自身的超时；用户点击停止后仍要再等待一分钟，
- * 表现为点击停止后界面无变化。此处使 abort 立即拒绝该 promise。
- * 注意 server 一侧的调用并未被取消：MCP 有 `notifications/cancelled`，
- * 但并非所有 server 都实现，因此此处只保证客户端不再等待，不声称远端已停止。
- */
-function callWithAbort(
-  client: McpClient,
-  tool: string,
-  args: Record<string, unknown>,
-  signal: AbortSignal,
-): Promise<McpCallResult> {
-  const call = client.callTool(tool, args)
-  if (!signal) return call
-  return Promise.race([
-    call,
-    new Promise<never>((_, reject) => {
-      if (signal.aborted) return reject(new Error('已取消'))
-      signal.addEventListener('abort', () => reject(new Error('已取消')), { once: true })
-    }),
-  ])
 }
 
 /**

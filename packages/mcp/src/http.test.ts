@@ -42,6 +42,10 @@ interface ServerState {
   truncateSse: boolean
   /** tools/call 的 SSE 流只输出一行而不换行，长度超过单行上限（64 Mi 字符）。 */
   floodSse: boolean
+  /** tools/call 的 SSE 流保持打开、不返回结果。 */
+  hangSse: boolean
+  /** 客户端结束的 SSE 流数。 */
+  streamsCancelled: number
   notifications: string[]
 }
 
@@ -54,6 +58,8 @@ const state: ServerState = {
   issueSession: true,
   truncateSse: false,
   floodSse: false,
+  hangSse: false,
+  streamsCancelled: 0,
   notifications: [],
 }
 
@@ -67,6 +73,8 @@ function reset(over: Partial<ServerState> = {}): void {
     issueSession: true,
     truncateSse: false,
     floodSse: false,
+    hangSse: false,
+    streamsCancelled: 0,
     notifications: [],
     ...over,
   })
@@ -131,6 +139,18 @@ const server = Bun.serve({
       })
     }
 
+    if (state.hangSse && msg.method === 'tools/call') {
+      const body = new ReadableStream<Uint8Array>({
+        cancel() {
+          state.streamsCancelled++
+        },
+      })
+      return new Response(body, {
+        status: 200,
+        headers: { ...headers, 'content-type': 'text/event-stream' },
+      })
+    }
+
     if (state.floodSse && msg.method === 'tools/call') {
       return new Response(`event: message\ndata: ${'x'.repeat(64 * 1024 * 1024 + 1)}`, {
         status: 200,
@@ -191,6 +211,27 @@ describe('两种响应格式都能正确接收', () => {
     expect(c.serverInfo.name).toBe('fixture-http')
     const r = await c.callTool('echo', { text: '喂' })
     expect(r.content[0]?.text).toBe('回显：喂')
+    await c.stop()
+  })
+})
+
+/** 原始失败形状：用户停止后客户端不再等待，但为该请求打开的 SSE 流一直保持，server 也未收到取消通知。 */
+describe('放弃的请求', () => {
+  test('中断时发送取消通知，并结束该请求的响应流', async () => {
+    reset({ mode: 'sse', hangSse: true })
+    const c = client()
+    await c.start()
+    const ac = new AbortController()
+    const call = c.callTool('echo', { text: 'x' }, ac.signal).then(
+      () => '',
+      (error: Error) => error.message,
+    )
+    await Bun.sleep(100)
+    ac.abort()
+    expect(await call).toBe('已取消')
+    for (let i = 0; i < 50 && state.streamsCancelled === 0; i++) await Bun.sleep(20)
+    expect(state.streamsCancelled).toBe(1)
+    expect(state.notifications).toContain('notifications/cancelled')
     await c.stop()
   })
 })

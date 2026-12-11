@@ -38,6 +38,8 @@ export interface McpTransport {
   deadReason(): string | null
   /** 握手完成后通知传输层。HTTP 传输此后的每个请求都须携带协议版本头。 */
   afterInitialize?(protocolVersion: string): void
+  /** 客户端已放弃该请求（超时或取消）：结束为它保持的响应流。stdio 没有逐请求的流，不实现。 */
+  abandon?(id: number): void
 }
 
 // ───────────────────────── stdio ─────────────────────────
@@ -280,8 +282,11 @@ export class HttpTransport implements McpTransport {
   private handlers: TransportHandlers | null = null
   private stopped = false
   private closing: Promise<void> | null = null
-  /** 进行中的 SSE 读取。stop() 时须一并中止，否则进程无法退出。 */
-  private readonly inflight = new Map<AbortController, { settled: Promise<void>; finish(): void }>()
+  /** 进行中的请求与 SSE 读取，`id` 是 JSON-RPC 请求的 id（通知没有）。stop() 时须一并中止，否则进程无法退出。 */
+  private readonly inflight = new Map<
+    AbortController,
+    { id: unknown; settled: Promise<void>; finish(): void }
+  >()
 
   constructor(
     private readonly name: string,
@@ -308,7 +313,7 @@ export class HttpTransport implements McpTransport {
     const settled = new Promise<void>((done) => {
       finish = done
     })
-    this.inflight.set(abort, { settled, finish })
+    this.inflight.set(abort, { id: payload.id, settled, finish })
     const timer = setTimeout(() => abort.abort(), HTTP_CONNECT_TIMEOUT_MS)
 
     let res: Response
@@ -420,6 +425,11 @@ export class HttpTransport implements McpTransport {
       }
     })()
     return this.closing
+  }
+
+  /** 中止该请求仍在进行的 HTTP 请求或 SSE 读取；读取随之结束，合成的错误响应因待决项已移除而被忽略。 */
+  abandon(id: number): void {
+    for (const [abort, request] of this.inflight) if (request.id === id) abort.abort()
   }
 
   private finishRequest(abort: AbortController): void {

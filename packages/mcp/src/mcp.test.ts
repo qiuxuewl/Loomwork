@@ -33,6 +33,7 @@ function serverSource(
   return `
 let buf = ''
 let initialized = ${opts.skipInitialized ? 'true' : 'false'}
+const cancelled = []
 const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n')
 ${opts.banner ? "process.stdout.write('starting up...\\n')" : ''}
 
@@ -62,6 +63,7 @@ process.stdin.on('data', (c) => {
       continue
     }
     if (m.method === 'notifications/initialized') { initialized = true; continue }
+    if (m.method === 'notifications/cancelled') { cancelled.push(m.params); continue }
 
     if (!initialized) {
       send({ jsonrpc: '2.0', id: m.id, error: { code: -32002, message: '还没 initialized' } })
@@ -89,6 +91,15 @@ process.stdin.on('data', (c) => {
       send({ jsonrpc: '2.0', id: m.id, result: {
         content: [{ type: 'text', text: JSON.stringify(process.argv.slice(2)) }],
       } })
+      continue
+    }
+
+    // 不应答，等待客户端取消。
+    if (m.method === 'tools/call' && m.params?.name === 'hang') continue
+
+    // 返回至今收到的取消通知。
+    if (m.method === 'tools/call' && m.params?.name === 'cancelled') {
+      send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify(cancelled) }] } })
       continue
     }
 
@@ -422,6 +433,28 @@ describe('工具装配', () => {
     expect(out.status).toBe('failure')
     expect(out.message).toBe('这个工具坏了')
     expect(out.errorKind).toBe('mcp_tool_error')
+    await c.stop()
+  })
+
+  /** 原始失败形状：用户停止只结束本地的等待，server 未收到取消通知，继续执行已无人等待的调用。 */
+  test('中断时向 server 发送 notifications/cancelled，指明被取消的请求', async () => {
+    const { dir, entry } = await fixture()
+    const c = client(entry, dir)
+    await c.start()
+    const spec = specFor(c, { name: 'hang', inputSchema: { type: 'object' } })
+    const ac = new AbortController()
+    const pending = spec.fn({}, callCtx(ac.signal))
+    await Bun.sleep(50)
+    ac.abort()
+    const out = await pending
+    expect(out.message).toContain('已取消')
+    const seen = JSON.parse(String((await c.callTool('cancelled', {})).content[0]?.text)) as {
+      requestId: number
+      reason: string
+    }[]
+    expect(seen).toHaveLength(1)
+    expect(typeof seen[0]?.requestId).toBe('number')
+    expect(seen[0]?.reason).toBe('已取消')
     await c.stop()
   })
 
