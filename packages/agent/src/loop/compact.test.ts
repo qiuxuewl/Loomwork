@@ -2163,16 +2163,24 @@ describe('按执行轮数的触发', () => {
     expect(events.find((e) => e.type === 'run.finished')?.type).toBe('run.finished')
   })
 
-  test('轮数未满、占用不超过最低触发线、未开启：都不压缩，也不写压缩记录', async () => {
+  test('轮数未满、未开启：不压缩，也不写压缩记录；轮数满时占用低于最低触发线同样压缩', async () => {
     for (const at of [
       { tokens: 200_000, every: 20, since: 19 },
-      { tokens: 150_000, every: 20, since: 500 },
       { tokens: 200_000, since: 500 },
     ]) {
       const { comp, recorded } = await runAt(okAdapter(), okOutcome, at)
       expect(comp.state.runs).toBe(0)
       expect(recorded).toEqual([])
     }
+
+    // 轮数触发不看占用：接口的轮数上限按对话轮次计。
+    const { comp, recorded } = await runAt(okAdapter(), okOutcome, {
+      tokens: 150_000,
+      every: 20,
+      since: 500,
+    })
+    expect(comp.state.runs).toBe(1)
+    expect(triggers(recorded, 'done')).toEqual(['turns'])
   })
 
   test('轮内累计：本轮完成的请求计入轮数，满数后在下一次请求之前压缩', async () => {

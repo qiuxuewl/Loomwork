@@ -298,7 +298,7 @@ export class AgentLoop {
       tools,
       maxOutputTokens: adapter.spec.maxOutputTokens,
       ...(input.effort && !run.effortRejected ? { effort: input.effort } : {}),
-      ...(input.cacheKey ? { cacheKey: input.cacheKey } : {}),
+      ...(input.cacheKey ? { cacheKey: run.cacheKeyOf(input.cacheKey) } : {}),
       signal: input.signal,
     }
     // 申报值需要计量装配结果后才能算出，因此先装配，再钳位并覆盖同一字段。

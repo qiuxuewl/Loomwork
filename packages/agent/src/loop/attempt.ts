@@ -483,6 +483,15 @@ export async function* sendTurn(
           counted.max,
         )
         resends++
+        /*
+         * 上游暂时不可用时更换缓存路由键：同一键可能被粘性路由到故障节点，
+         * 换键使重发落到其他节点。前缀缓存因此失效，但恢复执行优先于缓存命中。
+         * 更换记在 run 上（`RunState.cacheRoute`），正文已显示后继续发送与之后各步重新装配的请求都使用新键。
+         */
+        if (pe.code === 'provider_unavailable' && input.cacheKey) {
+          run.cacheRoute++
+          turn.req.cacheKey = run.cacheKeyOf(input.cacheKey)
+        }
         const retrying: AgentEvent = {
           type: 'run.retrying',
           runId: input.runId,

@@ -25,7 +25,7 @@ import type {
   StepId,
   StopReason,
 } from '@qywork/core'
-import { COMPACT_TRIGGER_FLOOR, envelopeHeadTokens } from '@qywork/core'
+import { envelopeHeadTokens } from '@qywork/core'
 import { type SummaryTrace, stepStamp } from '../compaction.ts'
 import { EventQueue } from '../event-queue.ts'
 import { MAX_CYCLE_WIDTH, type ProgressEvidence, repeatsNoProgress } from '../progress.ts'
@@ -155,6 +155,17 @@ export class RunState {
   carriedResends = 0
   /** 与 `carriedResends` 同时转入与清零：此前各次可重发失败的分类短语，用尽重发时写入报错。 */
   carriedCauses: string[] = []
+  /**
+   * 本 run 更换缓存路由键的次数（`attempt.ts`，上游暂时不可用时加一）。请求装配据此取键（`cacheKeyOf`），
+   * 因此更换后的键在本 run 其后的每次请求中保持，同一轮内重新装配请求也不会回到原键。不要改为只修改本次请求的键：
+   * 下一步重新装配时会回到故障节点，每一步都先失败一次再重发。
+   */
+  cacheRoute = 0
+
+  /** 本 run 当前使用的缓存路由键：原键加第几次更换的后缀，不累积前一次的后缀。 */
+  cacheKeyOf(base: string): string {
+    return this.cacheRoute === 0 ? base : `${base}-r${this.cacheRoute}`
+  }
   /**
    * 本 run 是否已停止发送推理等级：带该字段的请求被接口以参数错误拒绝之后置为 true（`attempt.ts` 的 `removeEffort`），
    * 之后不复位，请求装配不再携带它，模型使用自身的默认强度。只在本 run 内有效：是否排除该档位由检测写入配置。
@@ -287,17 +298,13 @@ export class RunState {
   }
 
   /**
-   * 按执行轮数是否应当压缩：已开启、自上一次压缩尝试以来完成的请求数已满，且占用超过最低触发线。
+   * 按执行轮数是否应当压缩：已开启、自上一次压缩尝试以来完成的请求数已满。
    *
-   * 占用不超过最低触发线时返回 false，计数不清零：压缩后的目标量低于该线，此时没有可回收的内容；
-   * 占用越过该线后的第一次判定即返回 true。
+   * 不看占用：接口的轮数上限按对话轮次计，与占用无关；压缩后是否值得执行由端口按可折叠内容判断
+   * （`RuntimeCompaction.run` 的摘要阶段）。
    */
-  turnsDue(occupancy: number): boolean {
-    return (
-      this.compactEveryTurns !== null &&
-      this.turnsSinceCompaction >= this.compactEveryTurns &&
-      occupancy > COMPACT_TRIGGER_FLOOR
-    )
+  turnsDue(): boolean {
+    return this.compactEveryTurns !== null && this.turnsSinceCompaction >= this.compactEveryTurns
   }
 
   /**

@@ -1179,9 +1179,9 @@ describe('仅收纳段即足够时不调用模型', () => {
 
   /**
    * 按执行轮数的触发发生在比例触发线之下。原始失败形状：端口对自动触发在占用低于比例线时一律跳过，
-   * 按轮数发起的压缩永远得到「无可压缩内容」。
+   * 按轮数发起的压缩永远得到「无可压缩内容」。轮数触发不看占用：接口的轮数上限按对话轮次计。
    */
-  test('按执行轮数触发：占用超过最低触发线时在比例线之下压缩，不超过时跳过', async () => {
+  test('按执行轮数触发：不看占用，轮数满即折叠对话轮次', async () => {
     const { store, ws, conv, ids } = fresh(4)
     const run = createRun(store, {
       conversationId: conv.id,
@@ -1194,7 +1194,11 @@ describe('仅收纳段即足够时不调用模型', () => {
       contextSnapshot: [],
     })
     addToolWaves(store, run.id, 60, 18_000)
-    const p = port(store, conv.id, async () => '不该被调用')
+    let calls = 0
+    const p = port(store, conv.id, async () => {
+      calls++
+      return '按轮数触发的摘要'
+    })
     const before = await history(store, conv.id)
     const total = estimateMessages(before, DEFAULT_DENSITY)
     // 占用在最低触发线之上；窗口取 1M，比例线（80 万）远高于占用。
@@ -1206,14 +1210,58 @@ describe('仅收纳段即足够时不调用模型', () => {
       status: 'skipped',
       reasonCode: 'nothing_to_fold',
     })
-    expect(await p.run({ ...input, trigger: 'turns', occupancy: COMPACT_TRIGGER_FLOOR })).toEqual({
+
+    // 占用恰为最低触发线：轮数触发不看占用，仍执行摘要折叠对话轮次。
+    const low = await p.run({ ...input, trigger: 'turns', occupancy: COMPACT_TRIGGER_FLOOR })
+    expect(low.status).toBe('compacted')
+    expect(low.status === 'compacted' && low.summarized).toBe(true)
+    expect(calls).toBe(1)
+
+    // 上一次压缩已折叠全部可折叠单元：没有新内容时不重复摘要。
+    expect(await p.run({ ...input, trigger: 'turns' })).toEqual({
       status: 'skipped',
       reasonCode: 'nothing_to_fold',
     })
-
-    const r = await p.run({ ...input, trigger: 'turns' })
-    expect(r.status).toBe('compacted')
     expect(estimateMessages(p.project(before), DEFAULT_DENSITY)).toBeLessThan(total)
+    store.close()
+  })
+
+  /**
+   * 90 轮对话按轮数触发：只折叠最近一至两个单元，投影中的消息数大幅下降。
+   * 接口按请求中的对话轮数计会话上限，只收纳工具结果不改变轮数，因此必须走到摘要。
+   */
+  test('按执行轮数触发折叠 90 轮对话：投影只保留最近一至两个单元', async () => {
+    const store = new Store({ path: ':memory:' })
+    const ws = upsertWorkspace(store, '/tmp/ws', 'ws')
+    const conv = createConversation(store, {
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      title: 't',
+    })
+    const longReply = 'y'.repeat(12_000)
+    for (let i = 0; i < 90; i++) {
+      turn(store, ws.id, conv.id, `第 ${i + 1} 轮指令`, longReply)
+    }
+    const before = await history(store, conv.id)
+    const total = estimateMessages(before, DEFAULT_DENSITY)
+    expect(total).toBeGreaterThan(COMPACT_TRIGGER_FLOOR)
+
+    let calls = 0
+    const p = port(store, conv.id, async () => {
+      calls++
+      return '90 轮对话的摘要'
+    })
+    const input = { ...(await pressure(store, conv.id)), contextWindow: 1_000_000 }
+    const r = await p.run({ ...input, trigger: 'turns' })
+
+    expect(r.status).toBe('compacted')
+    expect(r.status === 'compacted' && r.summarized).toBe(true)
+    expect(calls).toBe(1)
+    // 折叠线之后只保留最近一至两个单元，90 轮对话不再全部出现在请求中。
+    const projected = p.project(before)
+    expect(projected.length).toBeLessThan(20)
+    expect(estimateMessages(projected, DEFAULT_DENSITY)).toBeLessThan(total)
     store.close()
   })
 

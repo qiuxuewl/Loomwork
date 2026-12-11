@@ -49,7 +49,6 @@ import type {
   TodoItem,
 } from '@qywork/core'
 import {
-  COMPACT_TRIGGER_FLOOR,
   categoryOfHead,
   IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
   type ImageSize,
@@ -353,8 +352,7 @@ export class RuntimeCompaction implements CompactionPort {
     const idleMinTokens = input.idleMinTokens ?? IDLE_COMPACTION_MIN_TOKENS_DEFAULT
     if (
       (input.trigger === 'automatic' && input.occupancy < limit) ||
-      // 按执行轮数的触发发生在比例触发线之下：压后的目标量低于最低触发线，占用不超过该线时没有可回收的内容。
-      (input.trigger === 'turns' && input.occupancy <= COMPACT_TRIGGER_FLOOR) ||
+      // 按轮数触发不看占用：接口的轮数上限按对话轮次计，占用低于比例线时同样必须折叠对话轮次。
       (input.trigger === 'idle' && input.occupancy <= idleMinTokens)
     ) {
       return { status: 'skipped', reasonCode: 'nothing_to_fold' }
@@ -380,7 +378,11 @@ export class RuntimeCompaction implements CompactionPort {
               Math.floor(units.reduce((n, u) => n + (u.key > summaryKey ? u.tokens : 0), 0) / 4),
             ),
           )
-        : historyRoom
+        : // 按轮数触发时只保留最后一个单元：接口的轮数上限按对话轮次计，
+          // 保留的尾部越少，压缩后剩余的轮数越低。
+          input.trigger === 'turns'
+          ? 0
+          : historyRoom
     let foldIndex = foldIndexOf(units, retain, input.latestUnitSeen)
     const lastFoldable = units.length - (input.latestUnitSeen ? 1 : 2)
     const firstNew = units.findIndex((u) => u.key > summaryKey)
@@ -555,7 +557,9 @@ export class RuntimeCompaction implements CompactionPort {
     // 先确定只收纳工具是否足够。需要摘要时，两条线分别选取：较新的大工具结果
     // 可以收纳，不因此连带摘要它之前仍有空间发送的问答和参数说明。
     let condenseOnly = false
-    if (input.trigger !== 'manual') {
+    // 按轮数触发必须折叠对话轮次：只收纳工具结果不改变请求中的对话轮数，
+    // 按轮数计的接口会话上限不会因此下降。
+    if (input.trigger !== 'manual' && input.trigger !== 'turns') {
       // 已被拒绝的请求即使符合常规目标也不能原样重发。此时用已读工具正文实际可回收的空间恢复，
       // 不以只缩小一个小回执作为恢复成功的依据；未消费批次仍然完整保留。
       const belowTargetRecovery = input.trigger === 'recovery' && input.occupancy <= targetTotal

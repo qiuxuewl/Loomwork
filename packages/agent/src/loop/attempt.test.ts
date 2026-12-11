@@ -1027,6 +1027,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     rec: Recorded,
     signal: AbortSignal = new AbortController().signal,
     transientResend = false,
+    cacheKey?: string,
   ) {
     return new AgentLoop({
       adapter,
@@ -1045,17 +1046,19 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
       history: [],
       signal,
       ...(transientResend ? { transientResend: true as const } : {}),
+      ...(cacheKey ? { cacheKey } : {}),
     })
   }
 
   async function collect(
     adapter: LlmAdapter,
     transientResend = false,
+    cacheKey?: string,
   ): Promise<{ rec: Recorded; events: AgentEvent[] }> {
     backoffs.length = 0
     const rec: Recorded = { opened: [], settled: [], diagnostics: [], thinking: [], failed: [] }
     const events: AgentEvent[] = []
-    for await (const ev of run(adapter, rec, undefined, transientResend)) events.push(ev)
+    for await (const ev of run(adapter, rec, undefined, transientResend, cacheKey)) events.push(ev)
     return { rec, events }
   }
 
@@ -1630,6 +1633,67 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     const { rec } = await collect(scriptedAdapter(Array(ALL_RESENDS + 2).fill('reject')))
 
     expect(rec.opened).toHaveLength(ALL_RESENDS + 1)
+  })
+
+  /**
+   * 上游暂时不可用时更换缓存路由键：同一键可能被粘性路由到故障节点，重发换键落到其他节点。
+   * `script` 按请求序号给出动作：unavailable 为零输出失败，partial 为输出正文后失败，tool 为调用工具，其余正常结束。
+   */
+  function routedAdapter(
+    keys: (string | undefined)[],
+    script: ('unavailable' | 'partial' | 'tool' | 'ok')[],
+  ): LlmAdapter {
+    let i = 0
+    const unavailable = () =>
+      new ProviderError({
+        code: 'provider_unavailable',
+        message: 'Upstream service temporarily unavailable',
+        provider: 'anthropic_messages',
+      })
+    return {
+      kind: 'anthropic_messages',
+      transmits: { effort: true },
+      spec: lookupModel('claude-opus-5', 'anthropic_messages'),
+      async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
+        keys.push(req.cacheKey)
+        yield { type: 'request_prepared', measuredInputTokens: 10 }
+        const act = script[i++] ?? 'ok'
+        if (act === 'unavailable') throw unavailable()
+        if (act === 'partial') {
+          yield { type: 'text_delta', delta: '部分正文', at: Date.now() }
+          throw unavailable()
+        }
+        if (act === 'tool') {
+          yield { type: 'tool_calls', calls: [call('probe')], at: Date.now() }
+          yield { type: 'done', stopReason: 'tool_use', rawStopReason: '' }
+          return
+        }
+        yield { type: 'text_delta', delta: '完成', at: Date.now() }
+        yield { type: 'done', stopReason: 'end_turn', rawStopReason: '' }
+      },
+    }
+  }
+
+  test('上游暂时不可用时，每次重发更换缓存路由键，后缀不累积', async () => {
+    const keys: (string | undefined)[] = []
+    await collect(
+      routedAdapter(keys, ['unavailable', 'unavailable', 'unavailable', 'ok']),
+      false,
+      'cv_test',
+    )
+    expect(keys).toEqual(['cv_test', 'cv_test-r1', 'cv_test-r2', 'cv_test-r3'])
+  })
+
+  test('更换后的缓存路由键在本 run 的下一步中保持，不回到原键', async () => {
+    const keys: (string | undefined)[] = []
+    await collect(routedAdapter(keys, ['unavailable', 'tool', 'ok']), false, 'cv_test')
+    expect(keys).toEqual(['cv_test', 'cv_test-r1', 'cv_test-r1'])
+  })
+
+  test('正文已显示后上游暂时不可用：带上下文继续发送的请求使用更换后的键', async () => {
+    const keys: (string | undefined)[] = []
+    await collect(routedAdapter(keys, ['partial', 'ok']), false, 'cv_test')
+    expect(keys).toEqual(['cv_test', 'cv_test-r1'])
   })
 
   test('每次重发报告一次进度：界面据此显示「正在重连 N / M」', async () => {

@@ -98,8 +98,8 @@ export async function* compactBeforeTools(
 /**
  * 发送前与执行工具前按同一阈值检查。未到阈值不进入端口，也不写压缩记录。
  *
- * 占用未到比例触发线时，另按执行轮数判定（`RunState.turnsDue`）：自上一次压缩尝试以来完成的请求数已满、
- * 且占用超过最低触发线时同样压缩，触发原因记为 `turns`。两种触发调用同一个端口、写入同一份 manifest。
+ * 占用未到比例触发线时，另按执行轮数判定（`RunState.turnsDue`）：自上一次压缩尝试以来完成的请求数已满时
+ * 同样压缩，触发原因记为 `turns`。两种触发调用同一个端口、写入同一份 manifest。
  */
 async function* compactOverSoftLimit(
   host: LoopHost,
@@ -115,7 +115,7 @@ async function* compactOverSoftLimit(
   const { adapter, input, persist, density } = run
   const { occupancy } = at
   const limit = softLimit(run.threshold)
-  const byTurns = occupancy < limit && run.turnsDue(occupancy)
+  const byTurns = occupancy < limit && run.turnsDue()
   if (occupancy < limit && !byTurns) return 'unchanged'
   const trigger = byTurns ? 'turns' : 'automatic'
 
