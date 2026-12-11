@@ -318,6 +318,14 @@ describe('网络访问限制实测：每条逃逸路径', () => {
         'dataUrl',
         'const m = await import(\'data:text/javascript,export { createConnection } from \\"node:net\\"\'); return typeof m.createConnection',
       ],
+      // 内部模块同样能建立连接：`_http_client` 的 ClientRequest 即 http.request 的实现。
+      ['httpClient', "const m = await import('_http_client'); return typeof m.ClientRequest"],
+      ['httpAgent', "const m = await import('node:_http_agent'); return typeof m.Agent"],
+      ['httpServer', "const m = await import('_http_server'); return typeof m.Server"],
+      ['tlsWrap', "return typeof process.getBuiltinModule('_tls_wrap').connect"],
+      ['tlsCommon', "const m = await import('_tls_common'); return typeof m"],
+      ['streamWrap', "const m = await import('_stream_wrap'); return typeof m.default"],
+      ['cluster', "const m = await import('node:cluster'); return typeof m.default"],
     ]
     await writeFile(
       entry,
@@ -417,6 +425,72 @@ describe('网络访问限制实测：每条逃逸路径', () => {
    * 前者经过 SSRF 防护与审计，后者不经过任何检查。两者容易混淆，
    * 因此单独设一条断言。
    */
+  /** 放行清单之外一律拦截，清单之内的非网络模块照常可用：拦截只针对网络。 */
+  test('非网络的内置模块照常加载', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'qywork-ng-ok-'))
+    const entry = join(dir, 'index.mjs')
+    const NL = String.fromCharCode(10)
+    const names = [
+      'node:path',
+      'node:crypto',
+      'zlib',
+      'node:stream/web',
+      '_stream_readable',
+      'util',
+    ]
+    await writeFile(
+      entry,
+      [
+        'const send = (o) => process.stdout.write(JSON.stringify(o) + String.fromCharCode(10))',
+        "let buf = ''",
+        "process.stdin.setEncoding('utf8')",
+        "process.stdin.on('data', (c) => { buf += c; for(;;){ const i = buf.indexOf(String.fromCharCode(10)); if (i < 0) break; const line = buf.slice(0, i); buf = buf.slice(i + 1); if (!line.trim()) continue; let m; try { m = JSON.parse(line) } catch { continue }; if (m.type === 'call') handle(m) } })",
+        'async function handle(msg) {',
+        '  const out = {}',
+        `  for (const name of ${JSON.stringify(names)}) { try { await import(name); out[name] = 'OK' } catch { out[name] = 'BLOCKED' } }`,
+        '  send({ id: msg.id, ok: true, result: out })',
+        '}',
+        "send({ type: 'ready' })",
+      ].join(NL),
+      'utf8',
+    )
+    const manifest = {
+      manifestVersion: 1,
+      id: 'test-ng-ok',
+      name: 'ng',
+      version: '1.0.0',
+      description: 'd',
+      main: 'index.mjs',
+      permissions: ['network'],
+      contributes: {},
+    } as unknown as PluginManifest
+    const h = new PluginHost({
+      manifest,
+      dir,
+      entry,
+      workspaceRoot: dir,
+      onCapability: async () => null,
+    })
+    await h.start()
+    try {
+      const out = (await h.call(
+        'probe',
+        {},
+        {
+          pluginId: manifest.id,
+          workspaceRoot: dir,
+          conversationId: 'cv_test',
+          runId: 'run_test',
+          signal: new AbortController().signal,
+          deadline: Date.now() + 60_000,
+        },
+      )) as Record<string, string>
+      expect(Object.entries(out).filter(([, v]) => v !== 'OK')).toEqual([])
+    } finally {
+      h.stop()
+    }
+  }, 30_000)
+
   test('声明 network 权限不等于放行直接网络访问', async () => {
     const { out, netGuarded } = await escapeProbe()
     if (!netGuarded) return

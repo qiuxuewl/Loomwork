@@ -31,6 +31,7 @@
  * |---|---|
  * | `require('net')` 等 | 同步 resolve 钩子 |
  * | `import 'node:net'` 等 | 同一个钩子（同时覆盖 ESM 与 CJS） |
+ * | `_http_client`、`_tls_wrap` 等内部模块与此后新增的内置模块 | 同一个钩子：只放行清单中的内置模块 |
  * | `globalThis.fetch` / `WebSocket` / `EventSource` | 移除 |
  * | `process.binding('tcp_wrap')` | 由 `--permission` 拦截 |
  * | `process.getBuiltinModule('node:net')` | 绕过模块加载器，单独覆盖 |
@@ -43,31 +44,74 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 /**
- * 拦截的模块。
+ * 放行的内置模块（不含 `node:` 前缀），清单之外的内置模块一律拦截。
  *
- * 只限制网络，不重复权限模型已覆盖的范围。`child_process` 与 `worker_threads` 有意不列入：
+ * 不要改回列出拦截的模块：网络能力不只在 `net` / `http` 等公开模块中，`_http_client`、`_http_agent`、
+ * `_tls_wrap` 等内部模块同样可以直接 require 并建立连接，此后新版本 Node 新增的网络模块也不会自动进入拦截清单。
+ * 按放行清单判定时遗漏的方向是「某个模块不可用」，不是「某条网络通道未拦截」。
+ *
+ * 只限制网络，不重复权限模型已覆盖的范围。`child_process` 与 `worker_threads` 有意放行：
  * 它们由 `--permission` 管理，未声明 `process:exec` 就无法取得 `--allow-child-process`，
- * `--allow-worker` 一律不授予。若列入，被明确授予 `process:exec` 的插件会取得
+ * `--allow-worker` 一律不授予。若拦截，被明确授予 `process:exec` 的插件会取得
  * `--allow-child-process` 参数，却在模块层被拒绝：两套机制对同一件事给出相反结论，
  * 比缺少一层防护更难排查。
  *
- * `inspector` 列入是因为它会打开端口，构成一条网络通道。
- *
- * `node:module` 列入不是因为它能联网，而是因为不拦截它时，
- * 插件可以注册短路钩子放行以上全部条目（约束 2）。精简黑名单时不要删除这一条。
+ * 不放行的除网络模块（`net`、`tls`、`http`、`https`、`http2`、`dgram`、`dns`、`_http_*`、`_tls_*`、`_stream_wrap`）外还有：
+ * `inspector`（会打开端口，构成一条网络通道）；`cluster`（共享监听端口）；`module`：它不能联网，
+ * 但放行时插件可以注册短路钩子放行全部内置模块（约束 2）。不要把这三项加入清单。
  */
-export const BLOCKED_MODULES = [
-  'net',
-  'tls',
-  'http',
-  'https',
-  'http2',
-  'dgram',
-  'dns',
-  'dns/promises',
-  'inspector',
-  'inspector/promises',
-  'module',
+export const ALLOWED_BUILTINS = [
+  '_stream_duplex',
+  '_stream_passthrough',
+  '_stream_readable',
+  '_stream_transform',
+  '_stream_writable',
+  'assert',
+  'assert/strict',
+  'async_hooks',
+  'buffer',
+  'child_process',
+  'console',
+  'constants',
+  'crypto',
+  'diagnostics_channel',
+  'domain',
+  'events',
+  'fs',
+  'fs/promises',
+  'os',
+  'path',
+  'path/posix',
+  'path/win32',
+  'perf_hooks',
+  'process',
+  'punycode',
+  'querystring',
+  'readline',
+  'readline/promises',
+  'repl',
+  'sea',
+  'sqlite',
+  'stream',
+  'stream/consumers',
+  'stream/promises',
+  'stream/web',
+  'string_decoder',
+  'sys',
+  'test',
+  'test/reporters',
+  'timers',
+  'timers/promises',
+  'trace_events',
+  'tty',
+  'url',
+  'util',
+  'util/types',
+  'v8',
+  'vm',
+  'wasi',
+  'worker_threads',
+  'zlib',
 ] as const
 
 /**
@@ -80,16 +124,10 @@ export const BLOCKED_MODULES = [
  * 每多一个依赖就多一条可能被拒绝的读取路径。
  */
 export function netGuardSource(): string {
-  const blocked = JSON.stringify(BLOCKED_MODULES)
+  const allowed = JSON.stringify(ALLOWED_BUILTINS)
   return `'use strict'
 // Loomwork 网络访问限制。由宿主生成，在插件进程启动时注入。
-const BLOCKED = new Set(${blocked})
-
-function bare(spec) {
-  if (typeof spec !== 'string') return null
-  const s = spec.startsWith('node:') ? spec.slice(5) : spec
-  return BLOCKED.has(s) ? s : null
-}
+const ALLOWED = new Set(${allowed})
 
 function deny(name) {
   const e = new Error(
@@ -104,6 +142,15 @@ function deny(name) {
 const mod = process.getBuiltinModule
   ? process.getBuiltinModule('node:module')
   : require('node:module')
+// 在插件代码运行之前取得：之后 node:module 已不可加载。
+const isBuiltin = mod.isBuiltin
+
+// 不在放行清单中的内置模块返回其名称，其余（含非内置模块）返回 null。
+function bare(spec) {
+  if (typeof spec !== 'string' || !isBuiltin(spec)) return null
+  const s = spec.startsWith('node:') ? spec.slice(5) : spec
+  return ALLOWED.has(s) ? null : s
+}
 
 if (typeof mod.registerHooks === 'function') {
   mod.registerHooks({
