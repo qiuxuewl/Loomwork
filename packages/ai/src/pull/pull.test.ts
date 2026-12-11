@@ -572,6 +572,65 @@ test('条目带类别时按类别归类：向量、3D 与已下线型号不列�
   }
 })
 
+/**
+ * 原始失败形状：用户配置的 `Authorization` 与内置凭证头只差大小写时两者同时发出，接口收到「Bearer sk-test, Bearer custom」；
+ * 计费清单、站点状态与模型广场三个请求不带用户配置的请求头（含 User-Agent）。
+ */
+test('用户配置的请求头按名称覆盖内置请求头，不区分大小写；站点接口同样带上，不带内置凭证', async () => {
+  const serve = (routes: Record<string, unknown>) => {
+    const seen = new Map<string, Headers>()
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req) {
+        const path = new URL(req.url).pathname
+        seen.set(path, req.headers)
+        return path in routes
+          ? Response.json(routes[path])
+          : new Response('not found', { status: 404 })
+      },
+    })
+    servers.push(server)
+    return { seen, origin: `http://127.0.0.1:${server.port}` }
+  }
+  const headers = { Authorization: 'Bearer custom', 'User-Agent': 'agent-x' }
+  const every = (seen: Map<string, Headers>, name: string, value: string) =>
+    [...seen].every(([, h]) => h.get(name) === value)
+
+  // 有计费清单：计费清单与站点状态。
+  const pricing = serve({
+    '/api/pricing': { data: [priced('model-a', ['openai'])], group_ratio: { default: 1 } },
+    '/api/status': { data: {} },
+  })
+  const openai = { kind: 'openai_chat_completions' as const, apiKey: 'sk-test', headers }
+  await pullModels({ ...openai, baseUrl: `${pricing.origin}/v1` }, signal())
+  // 没有计费清单：型号列表与模型广场。
+  const listed = serve({ '/v1/models': { data: [{ id: 'model-a' }] }, '/api/v1/model-plaza': {} })
+  await pullModels({ ...openai, baseUrl: `${listed.origin}/v1` }, signal())
+  expect([...pricing.seen.keys()].sort()).toEqual(['/api/pricing', '/api/status'])
+  expect([...listed.seen.keys()].sort()).toEqual([
+    '/api/pricing',
+    '/api/v1/model-plaza',
+    '/v1/models',
+  ])
+  for (const { seen } of [pricing, listed]) {
+    expect(every(seen, 'authorization', 'Bearer custom')).toBe(true)
+    expect(every(seen, 'user-agent', 'agent-x')).toBe(true)
+  }
+
+  const gemini = serve({ '/v1beta/models': { models: [] } })
+  await pullModels(
+    {
+      kind: 'gemini_generate_content',
+      baseUrl: `${gemini.origin}/`,
+      apiKey: 'goog-test',
+      headers: { 'X-Goog-Api-Key': 'goog-custom' },
+    },
+    signal(),
+  )
+  expect(gemini.seen.get('/v1beta/models')?.get('x-goog-api-key')).toBe('goog-custom')
+})
+
 test('两种来源都无法读取时报告失败的地址', async () => {
   const { target } = site({})
   await expect(pullModels(target, signal())).rejects.toThrow(PullError)

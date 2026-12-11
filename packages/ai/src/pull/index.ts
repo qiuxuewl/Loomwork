@@ -24,7 +24,7 @@ import { bodyMessage, httpStatusName } from '../errors.ts'
 import { mediaCatalog, mediaKindsOf } from '../media/catalog.ts'
 import { geminiBaseUrl } from '../providers/gemini.ts'
 import { normalizeBaseUrl } from '../providers/openai-compat.ts'
-import { PROVIDER_HEADERS, PROVIDER_HTTP } from '../types.ts'
+import { mergeHeaders, PROVIDER_HEADERS, PROVIDER_HTTP } from '../types.ts'
 import { type PulledPrice, plazaPrices } from './plaza.ts'
 import { chatPriceOf, type NewApiPricingEntry, type PriceBasis, priceBasis } from './pricing.ts'
 
@@ -94,7 +94,7 @@ export interface PullContext {
   origin: string
   /** 规范化的接口地址（`normalizeBaseUrl`）。 */
   base: string
-  /** 带凭证的请求头。 */
+  /** 带凭证的请求头，用户配置的请求头在最后一层（`mergeHeaders`）。 */
   auth: Record<string, string>
   signal: AbortSignal
   /** 读取 JSON。连接失败、HTTP 错误与无法解析时抛出 `PullError`，消息含路径与原因。 */
@@ -208,7 +208,7 @@ async function getJson(
   try {
     res = await fetch(url, {
       ...PROVIDER_HTTP.fetchOptions,
-      headers: { ...PROVIDER_HEADERS, accept: 'application/json', ...headers },
+      headers: mergeHeaders(PROVIDER_HEADERS, { accept: 'application/json' }, headers),
       signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
     })
   } catch (err) {
@@ -316,7 +316,7 @@ function contextOf(target: PullTarget, signal: AbortSignal): PullContext {
     target,
     origin: new URL(base).origin,
     base,
-    auth: { ...authOf(target), ...target.headers },
+    auth: mergeHeaders(authOf(target), target.headers),
     signal,
     getJson: (url, headers) => getJson(url, headers, signal),
     chat(id, types, price) {
@@ -346,7 +346,7 @@ async function fromPricing(
   channel: PullChannel | undefined,
 ): Promise<PullResult> {
   const [status, specOf] = await Promise.all([
-    optional(ctx.getJson(`${ctx.origin}/api/status`, {})),
+    optional(ctx.getJson(`${ctx.origin}/api/status`, ctx.target.headers ?? {})),
     channel?.specs?.(ctx),
   ])
   // 站点状态读取失败时无法确定充值价与币种，价格不明。
@@ -519,7 +519,8 @@ export async function pullModels(target: PullTarget, signal: AbortSignal): Promi
   const ctx = contextOf(target, signal)
   const channel = PULL_CHANNELS.find((c) => c.matches(target.baseUrl))
   if (channel?.pull) return channel.pull(ctx)
-  const pricing = await optional(ctx.getJson(`${ctx.origin}/api/pricing`, {}))
+  // 站点接口（计费清单、站点状态、模型广场）与型号列表请求发往同一站点：带用户配置的请求头，不带凭证。
+  const pricing = await optional(ctx.getJson(`${ctx.origin}/api/pricing`, ctx.target.headers ?? {}))
   const entries = listOf(pricing, 'data')?.filter(
     (e): e is Record<string, unknown> & NewApiPricingEntry => typeof e.model_name === 'string',
   )
@@ -527,7 +528,7 @@ export async function pullModels(target: PullTarget, signal: AbortSignal): Promi
 
   const [models, plaza] = await Promise.all([
     target.kind === 'gemini_generate_content' ? geminiModelList(ctx) : openAiModelList(ctx),
-    optional(ctx.getJson(`${ctx.origin}/api/v1/model-plaza`, {})),
+    optional(ctx.getJson(`${ctx.origin}/api/v1/model-plaza`, ctx.target.headers ?? {})),
   ])
   return fromModelList(models, target, plaza ? plazaPrices(plaza, target.kind) : null)
 }

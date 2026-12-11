@@ -252,6 +252,61 @@ describe('连接超时与重试次数由本项目设定，不使用 SDK 的默�
 })
 
 /**
+ * 原始失败形状：用户配置的请求头与内置请求头只差大小写时，Responses 与 Gemini 原生协议把两者同时发出，
+ * 接口收到「Bearer sk-key, Bearer custom」与「sk-key, custom」。四种协议经本机端点发送真实请求，核对收到的请求头。
+ */
+test('用户配置的请求头按名称覆盖内置请求头，不区分大小写，四种协议一致', async () => {
+  const seen: Headers[] = []
+  const server = Bun.serve({
+    port: 0,
+    fetch(req) {
+      seen.push(req.headers)
+      return new Response('{"error":{"message":"stop"}}', { status: 400 })
+    },
+  })
+  try {
+    const cases: [ProviderProfile['kind'], string, Record<string, string>][] = [
+      ['openai_chat_completions', 'authorization', { Authorization: 'Bearer custom' }],
+      ['openai_responses', 'authorization', { Authorization: 'Bearer custom' }],
+      ['anthropic_messages', 'x-api-key', { 'X-Api-Key': 'custom' }],
+      ['gemini_generate_content', 'x-goog-api-key', { 'X-Goog-Api-Key': 'custom' }],
+    ]
+    for (const [kind, name, headers] of cases) {
+      seen.length = 0
+      const adapter = buildAdapter({
+        kind,
+        model: 'model-x',
+        apiKey: 'sk-key',
+        baseUrl: `http://127.0.0.1:${server.port}/v1`,
+        headers: { ...headers, 'Content-Type': 'application/json', 'User-Agent': 'agent-x' },
+      })
+      await expect(
+        (async () => {
+          for await (const _ of adapter.stream({
+            model: 'model-x',
+            system: [],
+            messages: [{ role: 'user', content: 'hi' }],
+            tools: [],
+            maxOutputTokens: 64,
+          })) {
+            // 只核对端点收到的请求头。
+          }
+        })(),
+      ).rejects.toThrow()
+      const got = seen[0]
+      expect([kind, got?.get(name), got?.get('content-type'), got?.get('user-agent')]).toEqual([
+        kind,
+        Object.values(headers)[0],
+        'application/json',
+        'agent-x',
+      ])
+    }
+  } finally {
+    await server.stop(true)
+  }
+})
+
+/**
  * 模型规格由目录 seed 与用户模型库声明；端点检测只覆盖思考参数，不改窗口或价格。
  */
 describe('两层解析：目录 seed → 模型库', () => {

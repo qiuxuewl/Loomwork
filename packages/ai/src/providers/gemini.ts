@@ -39,7 +39,14 @@ import type {
   ToolSchema,
   WireMessage,
 } from '../types.ts'
-import { imageData, outputCap, PROVIDER_HEADERS, PROVIDER_HTTP, settleUsage } from '../types.ts'
+import {
+  imageData,
+  mergeHeaders,
+  outputCap,
+  PROVIDER_HEADERS,
+  PROVIDER_HTTP,
+  settleUsage,
+} from '../types.ts'
 import { mergeContextIntoUsers } from './context.ts'
 import { TOOL_MEDIA_NOTE } from './openai-compat.ts'
 import { asError } from './openai-responses.ts'
@@ -93,12 +100,12 @@ export class GeminiAdapter implements LlmAdapter {
     this.spec = spec
     this.base = geminiBaseUrl(profile.baseUrl)
     this.vendor = channelVendorOf(this.base)
-    this.headers = {
-      ...PROVIDER_HEADERS,
-      'content-type': 'application/json',
-      ...(profile.apiKey ? { 'x-goog-api-key': profile.apiKey } : {}),
-      ...(profile.headers ?? {}),
-    }
+    this.headers = mergeHeaders(
+      PROVIDER_HEADERS,
+      { 'content-type': 'application/json' },
+      profile.apiKey ? { 'x-goog-api-key': profile.apiKey } : undefined,
+      profile.headers,
+    )
   }
 
   async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {

@@ -68,6 +68,20 @@ export const PROVIDER_HTTP = {
 export const PROVIDER_HEADERS = { connection: 'close' } as const
 
 /**
+ * 按层合并请求头：名称不区分大小写，后一层覆盖前一层，输出的名称为小写。用户配置的请求头（`ProviderProfile.headers`）放在最后一层。
+ * 不要改为对象展开：只差大小写的两个名称（`authorization` 与 `Authorization`）同时发出，fetch 把两个值以逗号连接为一个值。
+ */
+export function mergeHeaders(
+  ...layers: (Readonly<Record<string, string>> | undefined)[]
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const layer of layers) {
+    for (const [name, value] of Object.entries(layer ?? {})) out[name.toLowerCase()] = value
+  }
+  return out
+}
+
+/**
  * 当前接口接受的思考参数值与格式。undefined = 未校准，沿用协议与目录的结论。
  * 检测结果只作用于该接口，不修改全局模型的价格、窗口或其他能力。
  */

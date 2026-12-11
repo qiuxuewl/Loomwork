@@ -71,7 +71,14 @@ import type {
   ToolSchema,
   WireMessage,
 } from '../types.ts'
-import { imageData, outputCap, PROVIDER_HEADERS, PROVIDER_HTTP, settleUsage } from '../types.ts'
+import {
+  imageData,
+  mergeHeaders,
+  outputCap,
+  PROVIDER_HEADERS,
+  PROVIDER_HTTP,
+  settleUsage,
+} from '../types.ts'
 import { mergeContextIntoUsers } from './context.ts'
 import { normalizeBaseUrl, restoreStrictCalls } from './openai-compat.ts'
 import { fingerprintWireBody } from './prefix-fingerprint.ts'
@@ -98,12 +105,12 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     // 而该失败是静默的（0 事件、0 token、记为正常完成）。
     this.baseUrl = normalizeBaseUrl(profile.baseUrl)
     this.vendor = channelVendorOf(this.baseUrl)
-    this.headers = {
-      ...PROVIDER_HEADERS,
-      'content-type': 'application/json',
-      ...(profile.apiKey ? { authorization: `Bearer ${profile.apiKey}` } : {}),
-      ...(profile.headers ?? {}),
-    }
+    this.headers = mergeHeaders(
+      PROVIDER_HEADERS,
+      { 'content-type': 'application/json' },
+      profile.apiKey ? { authorization: `Bearer ${profile.apiKey}` } : undefined,
+      profile.headers,
+    )
   }
 
   async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
