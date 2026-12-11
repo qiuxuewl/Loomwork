@@ -253,6 +253,37 @@ fn hold_child(handle: &SidecarHandle, child: Child) -> bool {
     true
 }
 
+/// 监督器观察到的进程退出的原因，见 `ended`。
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    /// 正常退出或取消启动（`stopping`），监督器结束。
+    Shutdown,
+    /// 进程已被安装更新取走并停止（`stop_for_update`）。
+    ForUpdate,
+    /// 异常终止，当前进程仍由监督器持有。
+    Crashed,
+}
+
+/// 判定刚退出的进程为何退出。当前进程只有两处会在监督器之外取走：正常退出（同时置位 `stopping`）与安装更新
+/// （`take_for_update`），因此未置位 `stopping` 而进程已被取走，即为安装更新主动停止。不要改为读取更新的安装态：
+/// 安装失败后安装态随即解除，监督器晚于此时处理退出事件会把主动停止判为异常终止。
+///
+/// 异常终止时先终止句柄：Terminated 后句柄仅代表已结束进程的所有权；通道异常关闭时同样先 kill，
+/// 避免失去联系的进程与新进程争用同一端口。
+fn ended(handle: &SidecarHandle) -> Ended {
+    let mut state = handle.0.lock();
+    if state.stopping {
+        return Ended::Shutdown;
+    }
+    match state.child.take() {
+        Some(child) => {
+            let _ = child.process.kill();
+            Ended::Crashed
+        }
+        None => Ended::ForUpdate,
+    }
+}
+
 /** 只终止当前进程，不把整个监督器置为停止。用于启动失败后的下一次重试。 */
 fn kill_current(handle: &SidecarHandle) {
     let child = handle.0.lock().child.take();
@@ -416,34 +447,40 @@ fn supervise(
             };
 
             let handle = app.state::<SidecarHandle>();
-            {
-                let mut state = handle.0.lock();
-                if state.stopping {
-                    return;
+            // 交给下一个进程的上次退出。安装更新主动停止的进程不是异常终止：不记错误日志，不计入连续重启次数，
+            // 也不作为上次退出交给下一个进程；安装失败后由下方的循环恢复。
+            let reported = match ended(&handle) {
+                Ended::Shutdown => return,
+                Ended::ForUpdate => {
+                    log::info!("qy serve 已为安装更新停止，安装失败时恢复");
+                    None
                 }
-                // Terminated 后句柄仅代表已结束进程的所有权；通道异常关闭时同样先
-                // kill，避免失去联系的进程与新进程争用同一端口。
-                if let Some(child) = state.child.take() {
-                    let _ = child.process.kill();
+                Ended::Crashed => {
+                    // 原样附带尾部输出：这是外壳侧唯一保留的 sidecar 退出原因记录。第二行起缩进四格，
+                    // 与 sidecar 自身的日志行格式一致。
+                    log::error!(
+                        "qy serve 异常终止（kind={} code={:?} signal={:?}），准备恢复\n    {}",
+                        previous_exit.kind,
+                        previous_exit.code,
+                        previous_exit.signal,
+                        previous_exit.stderr_tail.trim_end().replace('\n', "\n    ")
+                    );
+                    Some(&previous_exit)
                 }
-            }
-            // 原样附带尾部输出：这是外壳侧唯一保留的 sidecar 退出原因记录。第二行起缩进四格，
-            // 与 sidecar 自身的日志行格式一致。
-            log::error!(
-                "qy serve 异常终止（kind={} code={:?} signal={:?}），准备恢复\n    {}",
-                previous_exit.kind,
-                previous_exit.code,
-                previous_exit.signal,
-                previous_exit.stderr_tail.trim_end().replace('\n', "\n    ")
-            );
+            };
 
+            let mut backoff = reported.is_some();
             loop {
-                attempt = crate::restart::next_attempt(attempt, started.elapsed());
-                let Some(delay) = crate::restart::restart_delay(attempt) else {
-                    give_up(&app, attempt, &previous_exit, &stderr_tail);
-                    return;
-                };
-                tokio::time::sleep(delay).await;
+                if backoff {
+                    attempt = crate::restart::next_attempt(attempt, started.elapsed());
+                    let Some(delay) = crate::restart::restart_delay(attempt) else {
+                        give_up(&app, attempt, &previous_exit, &stderr_tail);
+                        return;
+                    };
+                    tokio::time::sleep(delay).await;
+                }
+                // 恢复失败后的下一次启动按退避等待。
+                backoff = true;
                 while crate::updater::installing(&app) {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
@@ -460,7 +497,7 @@ fn supervise(
                     info.port,
                     Some(&info.token),
                     "",
-                    Some(&previous_exit),
+                    reported,
                     host_key.as_deref(),
                 ) {
                     Ok((mut next_rx, child)) => {
@@ -580,10 +617,14 @@ pub fn stopping(app: &AppHandle) -> bool {
 
 /// 安装更新之前请求 sidecar 停止并等待其退出。安装期间由更新所有者禁止恢复；安装启动失败后仍复用原监督器。
 pub async fn stop_for_update(app: &AppHandle) {
-    let child = app.state::<SidecarHandle>().0.lock().child.take();
-    if let Some(child) = child {
+    if let Some(child) = take_for_update(&app.state::<SidecarHandle>()) {
         stop_child(child).await;
     }
+}
+
+/// 为安装更新取出当前进程，不置位 `stopping`：监督器据此把随后的退出判为主动停止（`ended`），安装失败后照常恢复。
+fn take_for_update(handle: &SidecarHandle) -> Option<Child> {
+    handle.0.lock().child.take()
 }
 
 /// 置为停止终态并取出当前进程，退出与取消启动共用。
@@ -711,9 +752,9 @@ pub fn write_last_workspace(path: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_stderr_tail, await_handshake, credentials_line, init_script, origin_of,
-        take_dev_launch, serve_args, shutdown_handle, stop_or_kill, watch_exit,
-        PreviousExit, SidecarHandle, SidecarInfo, STDERR_TAIL_BYTES, STOP_GRACE, STOP_LINE,
+        append_stderr_tail, await_handshake, credentials_line, ended, init_script, origin_of,
+        take_dev_launch, take_for_update, serve_args, shutdown_handle, stop_or_kill, watch_exit,
+        Ended, PreviousExit, SidecarHandle, SidecarInfo, STDERR_TAIL_BYTES, STOP_GRACE, STOP_LINE,
     };
     use std::time::Duration;
     use tauri_plugin_shell::process::{CommandEvent, TerminatedPayload};
@@ -918,6 +959,18 @@ mod tests {
         shutdown_handle(&handle);
         assert!(handle.0.lock().stopping);
         assert!(handle.0.lock().child.is_none());
+    }
+
+    /// 原始失败形状：安装更新只取走进程而不留下任何标记，监督器把随后的退出判为异常终止：记错误日志、计入连续重启次数，
+    /// 并把这次退出作为上次退出交给安装失败后恢复的进程。取走之后判为主动停止，监督器不随之结束；正常退出之后判为结束。
+    #[test]
+    fn an_exit_after_the_update_takes_the_process_is_not_a_crash() {
+        let handle = SidecarHandle::default();
+        assert!(take_for_update(&handle).is_none());
+        assert_eq!(ended(&handle), Ended::ForUpdate);
+        assert!(!handle.0.lock().stopping);
+        shutdown_handle(&handle);
+        assert_eq!(ended(&handle), Ended::Shutdown);
     }
 
     /// 端口上没有进程监听时也不能改用其他后端：外壳可能在 dev.ts 重启 sidecar 的间隙中启动。

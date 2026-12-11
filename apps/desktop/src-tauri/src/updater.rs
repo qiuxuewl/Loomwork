@@ -208,6 +208,36 @@ async fn claim(owner: &Owner, action: &str) -> Result<bool, String> {
     Ok(value.get("claimed").and_then(|v| v.as_bool()) == Some(true))
 }
 
+/// 取得 sidecar 的安装占位：sidecar 没有运行中的任务时占位成功，此后拒绝启动新任务，直到释放或进程退出。
+/// 占位成功之前每秒重试；用户取消时返回错误，已取得的占位先释放。
+async fn hold_claim(owner: &Owner) -> Result<(), String> {
+    loop {
+        if owner.cancelled.load(Ordering::SeqCst) {
+            return Err("更新已取消".into());
+        }
+        let claimed = claim(owner, "claim").await?;
+        if owner.cancelled.load(Ordering::SeqCst) {
+            if claimed {
+                release(owner).await;
+            }
+            return Err("更新已取消".into());
+        }
+        if claimed {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// 释放安装占位，请求失败时每秒重试直到成功。不要在失败时直接返回：占位不释放时 sidecar 持续拒绝启动新任务。
+/// sidecar 退出后由监督器重启，新进程没有占位，此后的释放请求随即成功。
+async fn release(owner: &Owner) {
+    while let Err(error) = claim(owner, "cancel").await {
+        log::warn!("释放更新占位失败，1 秒后重试：{error}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
 async fn preferences(owner: &Owner) -> Result<Preferences, String> {
     serde_json::from_value(internal(owner, "preferences").await?).map_err(|e| e.to_string())
 }
@@ -347,22 +377,7 @@ async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(
                 inner.bytes.clone().ok_or("请先下载更新")?,
             )
         };
-        loop {
-            if owner.cancelled.load(Ordering::SeqCst) {
-                return Err("更新已取消".into());
-            }
-            let claimed = claim(owner, "claim").await?;
-            if owner.cancelled.load(Ordering::SeqCst) {
-                if claimed {
-                    claim(owner, "cancel").await?;
-                }
-                return Err("更新已取消".into());
-            }
-            if claimed {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
+        hold_claim(owner).await?;
         let cancelled = {
             let mut inner = owner.inner.lock();
             let cancelled = owner.cancelled.load(Ordering::SeqCst);
@@ -372,7 +387,7 @@ async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(
             cancelled
         };
         if cancelled {
-            claim(owner, "cancel").await?;
+            release(owner).await;
             return Err("更新已取消".into());
         }
         // 安装替换 qy 的可执行文件。sidecar 在此之前自行停止，运行中的命令进程树、MCP 与插件随之结束；
@@ -518,6 +533,41 @@ mod tests {
         owner
     }
 
+    /// 读完一个 HTTP 请求（请求头与 content-length 声明的正文），返回原文。
+    fn read_request(stream: &mut std::net::TcpStream) -> String {
+        let mut request = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            request.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&request).into_owned();
+            let Some(head) = text.find("\r\n\r\n") else {
+                continue;
+            };
+            let length = text[..head]
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if request.len() >= head + 4 + length {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&request).into_owned()
+    }
+
+    fn respond(stream: &mut std::net::TcpStream, status: u16, body: &str) {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
+
     /// 只应答一次的 HTTP 服务：读完请求后返回 `body`，请求原文经通道交给测试。
     fn serve_once(body: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -525,36 +575,38 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut request = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = stream.read(&mut buf).unwrap();
-                if n == 0 {
-                    break;
-                }
-                request.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&request).into_owned();
-                let Some(head) = text.find("\r\n\r\n") else {
-                    continue;
-                };
-                let length = text[..head]
-                    .lines()
-                    .filter_map(|line| line.split_once(':'))
-                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                    .and_then(|(_, value)| value.trim().parse::<usize>().ok())
-                    .unwrap_or(0);
-                if request.len() >= head + 4 + length {
-                    break;
-                }
-            }
-            let _ = tx.send(String::from_utf8_lossy(&request).into_owned());
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
+            let _ = tx.send(read_request(&mut stream));
+            respond(&mut stream, 200, body);
         });
         (base, rx)
+    }
+
+    /// 原始失败形状：占位成功后用户取消，释放占位的请求失败时以 `?` 直接返回，sidecar 保持占位，此后拒绝启动新任务。
+    /// 本地服务依次答复：占位成功（答复之前用户取消）、释放失败（503）、释放成功。
+    #[tokio::test]
+    async fn a_failed_release_is_retried_until_the_claim_is_released() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let owner = owner_at(&format!("http://{}", listener.local_addr().unwrap()));
+        let cancelling = owner.clone();
+        let server = std::thread::spawn(move || {
+            let mut actions = Vec::new();
+            for (status, body) in [
+                (200, r#"{"claimed":true,"busy":0}"#),
+                (503, "{}"),
+                (200, r#"{"claimed":false}"#),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_request(&mut stream);
+                actions.push(if request.ends_with(r#"{"action":"claim"}"#) { "claim" } else { "cancel" });
+                if actions.len() == 1 {
+                    cancelling.cancelled.store(true, Ordering::SeqCst);
+                }
+                respond(&mut stream, status, body);
+            }
+            actions
+        });
+        assert_eq!(hold_claim(&owner).await, Err("更新已取消".to_owned()));
+        assert_eq!(server.join().unwrap(), ["claim", "cancel", "cancel"]);
     }
 
     /// 配置中 `updates` 缺省时，sidecar 返回两项均开启：到期即检查，有可用版本即下载。
