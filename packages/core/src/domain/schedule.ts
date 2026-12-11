@@ -121,30 +121,12 @@ export function diagnoseSchedule(s: Partial<Schedule>): string[] {
 }
 
 /**
- * 判定当前时刻是否应触发。
- *
- * 关闭期间错过的执行不逐次补充：应用停止两天后再打开，当前时刻触发一次，不为错过的两次各执行一轮。
- * 因此 daily 的判据是「今天尚未执行过，且已过设定时刻」，而不是「距上次超过 24 小时」。
+ * 判定当前时刻是否应触发：已到达 `nextRunAt`。两者是同一份判定，分别实现时同一任务会同时被判为
+ * 「已到期」与「下次在明天」。
  */
 export function isDue(s: Schedule, now: number): boolean {
-  if (!s.enabled) return false
-
-  if (s.kind === 'interval') {
-    const every = (s.everyMinutes ?? 0) * 60_000
-    if (every <= 0) return false
-    // 从未执行过的任务以创建时刻为基准：新建的每 30 分钟任务不应在保存时立即执行一轮。
-    const base = s.lastRunAt ?? s.createdAt
-    return now - base >= every
-  }
-
-  const at = new Date(now)
-  at.setHours(s.atHour ?? 0, s.atMinute ?? 0, 0, 0)
-  const dueAt = at.getTime()
-  if (now < dueAt) return false
-  if (!s.lastRunAt) return true
-  // 同一天已执行过则不再触发。按本地日历日比较，不使用 24 小时差：
-  // 跨越夏令时切换时，后者会少触发或多触发一次。
-  return !sameLocalDay(s.lastRunAt, now)
+  const at = nextRunAt(s, now)
+  return at !== null && now >= at
 }
 
 function sameLocalDay(a: number, b: number): boolean {
@@ -157,7 +139,15 @@ function sameLocalDay(a: number, b: number): boolean {
   )
 }
 
-/** 下次预计触发的时刻；无法计算时（已禁用 / 配置不合法）返回 null。 */
+/**
+ * 下次触发的时刻；无法计算时（已禁用 / 配置不合法）返回 null。已到期而尚未触发时返回到期的时刻，早于 `now`。
+ *
+ * 从未执行过的任务以创建时刻为基准，保存时不立即执行一轮：interval 为创建时刻加间隔，
+ * daily 在当天设定时刻不晚于创建时刻时为次日。
+ *
+ * 关闭期间错过的执行不逐次补充：应用停止两天后再打开，当前时刻触发一次，不为错过的两次各执行一轮。
+ * 因此 daily 只看 `now` 所在的一天：当天已执行过时为次日的设定时刻，否则为当天的设定时刻。
+ */
 export function nextRunAt(s: Schedule, now: number): number | null {
   if (!s.enabled) return null
   if (s.kind === 'interval') {
@@ -165,9 +155,22 @@ export function nextRunAt(s: Schedule, now: number): number | null {
     if (every <= 0) return null
     return (s.lastRunAt ?? s.createdAt) + every
   }
-  const at = new Date(now)
-  at.setHours(s.atHour ?? 0, s.atMinute ?? 0, 0, 0)
-  let t = at.getTime()
-  if (t <= now || (s.lastRunAt && sameLocalDay(s.lastRunAt, now))) t += 86_400_000
-  return t
+  const today = dailyAt(s, now, 0)
+  const done = (s.lastRunAt !== undefined && sameLocalDay(s.lastRunAt, now)) || s.createdAt >= today
+  return done ? dailyAt(s, now, 1) : today
+}
+
+/**
+ * `now` 所在本地日期之后第 `days` 天的设定时刻。按本地日历计算，不要改为加 86 400 000 毫秒：
+ * 跨越夏令时切换时后者与设定时刻相差一小时。
+ */
+function dailyAt(s: Schedule, now: number, days: number): number {
+  const d = new Date(now)
+  return new Date(
+    d.getFullYear(),
+    d.getMonth(),
+    d.getDate() + days,
+    s.atHour ?? 0,
+    s.atMinute ?? 0,
+  ).getTime()
 }

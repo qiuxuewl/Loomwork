@@ -65,6 +65,21 @@ describe('isDue：每天', () => {
     expect(isDue(s, localAt(2026, 8, 11, 9, 0))).toBe(true)
   })
 
+  /** 原始失败形状：15:00 新建「每天 9:00」的任务，isDue 立即为真、保存后即执行一轮，而 nextRunAt 给出次日。 */
+  test('在当天设定时刻之后新建：保存时不触发，次日到达设定时刻时触发', () => {
+    const s = { ...daily, createdAt: localAt(2026, 8, 10, 15, 0) }
+    expect(isDue(s, localAt(2026, 8, 10, 15, 1))).toBe(false)
+    expect(nextRunAt(s, localAt(2026, 8, 10, 15, 1))).toBe(localAt(2026, 8, 11, 9, 0))
+    expect(isDue(s, localAt(2026, 8, 11, 8, 59))).toBe(false)
+    expect(isDue(s, localAt(2026, 8, 11, 9, 0))).toBe(true)
+  })
+
+  test('在当天设定时刻之前新建：当天到达设定时刻即触发', () => {
+    const s = { ...daily, createdAt: localAt(2026, 8, 10, 8, 0) }
+    expect(nextRunAt(s, localAt(2026, 8, 10, 8, 1))).toBe(localAt(2026, 8, 10, 9, 0))
+    expect(isDue(s, localAt(2026, 8, 10, 9, 0))).toBe(true)
+  })
+
   test('关闭期间错过的执行不逐次补齐：停用三天后重新开启只触发一次而不是三次', () => {
     // 语义检查：isDue 返回布尔值，一次 tick 最多产生一次触发；
     // 触发后 lastRunAt 更新为当天，同一天内不会再为错过的两天补充执行。
@@ -104,10 +119,37 @@ describe('nextRunAt', () => {
     expect(nextRunAt({ ...base, lastRunAt: 1000 }, 2000)).toBe(1000 + 30 * 60_000)
   })
 
-  test('每天：今天未到时刻则为今天，已过或已执行则为明天', () => {
+  test('每天：当天未执行过时为当天的设定时刻（已过即已到期），当天已执行过时为次日', () => {
     const daily: Schedule = { ...base, kind: 'daily', atHour: 9, atMinute: 0, createdAt: 0 }
     expect(nextRunAt(daily, localAt(2026, 8, 10, 7, 0))).toBe(localAt(2026, 8, 10, 9, 0))
-    expect(nextRunAt(daily, localAt(2026, 8, 10, 10, 0))).toBe(localAt(2026, 8, 11, 9, 0))
+    expect(nextRunAt(daily, localAt(2026, 8, 10, 10, 0))).toBe(localAt(2026, 8, 10, 9, 0))
+    const ran = { ...daily, lastRunAt: localAt(2026, 8, 10, 9, 0) }
+    expect(nextRunAt(ran, localAt(2026, 8, 10, 10, 0))).toBe(localAt(2026, 8, 11, 9, 0))
+  })
+
+  /** 原始失败形状：次日时刻按当天时刻加 24 小时计算，夏令时切换当天与设定时刻相差一小时，系统唤醒随之偏差。 */
+  test('每天：跨越夏令时切换时仍为本地的设定时刻', () => {
+    const before = process.env.TZ
+    process.env.TZ = 'America/New_York'
+    try {
+      const daily: Schedule = { ...base, kind: 'daily', atHour: 9, atMinute: 0, createdAt: 0 }
+      // 2027-03-14 开始夏令时，2026-11-01 结束夏令时。
+      for (const [y, m, d] of [
+        [2027, 3, 13],
+        [2026, 10, 31],
+      ] as const) {
+        const ran = { ...daily, lastRunAt: localAt(y, m, d, 9, 0) }
+        const next = new Date(nextRunAt(ran, localAt(y, m, d, 10, 0))!)
+        expect([next.getDate(), next.getHours(), next.getMinutes()]).toEqual([
+          new Date(y, m - 1, d + 1).getDate(),
+          9,
+          0,
+        ])
+      }
+    } finally {
+      if (before === undefined) delete process.env.TZ
+      else process.env.TZ = before
+    }
   })
 
   test('已禁用的任务返回 null，不生成虚假的下次时间', () => {
