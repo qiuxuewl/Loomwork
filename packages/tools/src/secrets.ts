@@ -10,8 +10,9 @@
  * 1. 值命中某个 secret 明文：唯一不依赖命名习惯的判据。用户把 key 复制到 `MY_STUFF`，
  *    或某个 SDK 在 `AWS_SESSION_TOKEN` 之外另存一份时，只有按值匹配才能检出。
  *    因此它的优先级最高，白名单不豁免它。
- * 2. 变量名形似凭证：后备判据，检出明文未知的 key（用户自己的 `GITHUB_TOKEN`、
- *    CI 注入的变量）。误判率最高，因此提供 `allow` 放行项。
+ * 2. 变量名形似凭证，或值是带密码的 URL（`CREDENTIAL_URL`）：后备判据，检出明文未知的 key
+ *    （用户自己的 `GITHUB_TOKEN`、CI 注入的变量、`DATABASE_URL` 中的数据库密码）。误判率最高，
+ *    因此提供 `allow` 放行项。
  *
  * 易错点是短值。按值匹配使用 `value.includes(secret)`；若某个 secret 明文是 `"1"`
  * 或空串（配置错误、`apiKey: ""`、未删除的占位符），所有变量都会命中，命令得到空环境而全部失败，
@@ -61,8 +62,9 @@ export interface SecretSet {
  * 形似凭证的变量名模式。导出供调用方在文档中说明默认剥离的范围。
  *
  * 关键词必须由 `_` / `-` 或字符串首尾界定，不能做裸子串匹配：`KEY` 会命中 `MONKEY_ISLAND`
- * 和 `KEYBOARD_LAYOUT`，`AUTH` 会命中 `AUTHORS`。误判的后果是用户的命令无法取得所需变量，
- * 且没有任何提示。
+ * 和 `KEYBOARD_LAYOUT`，`AUTH` 会命中 `AUTHORS`，`PAT` 会命中 `PATH`。误判的后果是用户的命令无法取得所需变量，
+ * 且没有任何提示。复合词（`APIKEY`、`SECRETKEY`、`PASSWORD` 等）不与常见名称混淆，按子串匹配：
+ * 只按界定的关键词匹配时，`MODELAPIKEY` 与 `STORE_SECRETKEY` 原样传入子进程。
  *
  * 不带 `g` 标志：带 `g` 的正则调用 `.test()` 会保留 `lastIndex`，连续检测多个变量名时
  * 会随机漏判，此类缺陷在安全模块中难以排查。
@@ -71,14 +73,23 @@ export interface SecretSet {
  * 只剥离它时 git 的每条命令都以 `missing config key` 失败。只排除这一种写法，同形的其他名称照常剥离。
  */
 export const CREDENTIAL_NAME_PATTERN =
-  /^(?!GIT_CONFIG_KEY_\d+$).*?(?:^|[_-])(?:KEY|KEYS|APIKEY|SECRET|SECRETS|TOKEN|PASSWORD|PASSWD|PWD|PASSPHRASE|CREDENTIAL|CREDENTIALS|AUTH|AUTHORIZATION|SESSION|COOKIE|SIGNATURE|PRIVATEKEY|CERT)(?:[_-]|$)/i
+  /^(?!GIT_CONFIG_KEY_\d+$)(?:.*?(?:^|[_-])(?:KEY|KEYS|SECRET|SECRETS|TOKEN|PASS|PWD|PASSPHRASE|CREDENTIAL|CREDENTIALS|AUTH|AUTHORIZATION|SESSION|COOKIE|SIGNATURE|CERT|PAT|DSN|CONNECTION[_-]?STRINGS?)(?:[_-]|$)|.*(?:APIKEY|SECRETKEY|PRIVATEKEY|PASSWORD|PASSWD|ACCESSTOKEN|AUTHTOKEN))/i
+
+/**
+ * 带密码的 URL（`postgres://app:<密码>@db/app`、`amqp://:<密码>@queue:5672`）。连接串类变量的名称
+ * （`DATABASE_URL`、`API_URL`）不能区分是否含有凭证，按值判定：不带密码的 URL 照常传入子进程。
+ *
+ * 只用于环境变量，不加入输出脱敏的形状（`CREDENTIAL_SHAPES`）：配置文件中常见本地开发用的
+ * `postgres:postgres@localhost`，读取时替换为标记后，模型据此修改文件会把标记写回文件。
+ */
+const CREDENTIAL_URL = /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:[^\s/@]+@/i
 
 /**
  * 必须保留给子进程的变量。
  *
  * 缺少 `PATH` 时命令无法定位可执行文件，缺少 `SYSTEMROOT` 时 Windows 上 DNS 解析失败。
  * 设立此名单的直接原因是 `PWD`：它在 shell 中表示当前目录，却命中上方模式中的
- * password 缩写。名单只豁免变量名判据；值命中 secret 时仍需处理，见 `scrubEnv`。
+ * password 缩写。名单只豁免后备判据（变量名与带密码的 URL）；值命中 secret 时仍需处理，见 `scrubEnv`。
  */
 export const ESSENTIAL_ENV_NAMES: ReadonlySet<string> = new Set([
   'PATH',
@@ -146,7 +157,7 @@ function upperNameSet(names: readonly string[] | undefined): Set<string> {
 /**
  * 从环境变量中剥离凭证。返回新对象，不修改入参。
  *
- * 判据优先级：值命中 > 白名单 > 变量名模式。白名单只能豁免最后一条：
+ * 判据优先级：值命中 > 白名单 > 变量名模式与带密码的 URL。白名单只能豁免最后一条：
  * 变量的值为用户的 DeepSeek key 时，变量名无关紧要。
  */
 export function scrubEnv(
@@ -176,7 +187,7 @@ export function scrubEnv(
       out[name] = value
       continue
     }
-    if (CREDENTIAL_NAME_PATTERN.test(name)) continue
+    if (CREDENTIAL_NAME_PATTERN.test(name) || CREDENTIAL_URL.test(value)) continue
 
     out[name] = value
   }

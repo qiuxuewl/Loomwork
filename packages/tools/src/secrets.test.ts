@@ -89,6 +89,44 @@ describe('scrubEnv 的两条判据', () => {
     }
   })
 
+  /**
+   * 原始失败形状：关键词只按 `_` / `-` 界定的整词匹配，且不含 `PASS`、`PAT`、`DSN` 与连接串；
+   * 带密码的数据库 URL、`<名称>APIKEY`、`<名称>_SECRETKEY` 等变量原样传入子进程。
+   */
+  test('常见的凭证变量写法与带密码的 URL 被剥离', () => {
+    const env = {
+      DATABASE_URL: 'postgres://app:hunter2pass@db.example.com/app',
+      QUEUE_URI: 'amqps://u:p4ssw0rd@queue.example.net',
+      CACHE_URL: 'amqp://:s3cr3tpass@cache:5672',
+      STORAGE_CONNECTION_STRING: 'Server=db.example.com;Database=app;User Id=app;Password=abc123',
+      ERROR_REPORT_DSN: 'https://abcdef0123456789@errors.example.com/1',
+      SMTP_PASS: 'mailpass123',
+      DB_PASS: 'dbpass456',
+      GIT_HOST_PAT: 'pat-xxxxxxxxxxxxxxxxxxxx',
+      MODELAPIKEY: 'x',
+      OBJECT_STORE_SECRETKEY: 'y',
+    }
+    expect(scrubEnv(env, { values: [] })).toEqual({})
+  })
+
+  test('不带密码的 URL 与名称中含有这些字母的普通变量照常传入', () => {
+    const env = {
+      API_URL: 'https://api.example.com/v1',
+      GIT_REMOTE: 'ssh://git@git.example.com:22/org/repo.git',
+      DEV_SERVER: 'http://localhost:3000/a@b',
+      NODE_PATH: '/usr/lib/node',
+      BYPASS_CACHE: '1',
+      PATTERN_DIR: 'x',
+      DSNAME: 'x',
+    }
+    expect(scrubEnv(env, { values: [] })).toEqual(env)
+  })
+
+  test('带密码的 URL 可由白名单放行', () => {
+    const env = { DATABASE_URL: 'postgres://app:hunter2pass@db.example.com/app' }
+    expect(scrubEnv(env, { values: [] }, { allow: ['DATABASE_URL'] })).toEqual(env)
+  })
+
   test('CREDENTIAL_NAME_PATTERN 连续 test 多个名字结果稳定', () => {
     // 带 g 标志的正则会保留 lastIndex，第二次 test 同一名称时返回 false。
     // 这类漏判具有随机性，必须由测试锁定。
