@@ -42,10 +42,12 @@ import {
   UTF8,
   undecodableMessage,
   unencodableMessage,
+  utf16Bom,
 } from './files/encoding.ts'
 import { FileReadPort } from './files/port.ts'
 import { matchQuoteStyle, quoteInsensitive, straightQuotes } from './files/quotes.ts'
 import { readTokens } from './files/read-size.ts'
+import { replaceFile } from './files/replace.ts'
 import { fitBudget, SCAN_LIMITS, truncationNote } from './files/scan.ts'
 import {
   downscaleNote,
@@ -170,7 +172,8 @@ interface LineScan {
  * 按行读取正文：只保留从第 `offset` 行起至多 `limit` 行、累计不超过 `keepBytes` 的行（至少一行），
  * 同时统计总行数并计算整份正文的哈希。行按 LF 切分并去除行尾的 CR，结果与先 `toLf` 再按 `\n` 切分相同。
  *
- * 开头 4096 个字符中有 NUL 即判定为二进制，不再继续读取。
+ * 开头 4096 个字符中有 NUL 即判定为二进制，不再继续读取。检测的是全文的开头，不要改为检测待切分的末行：
+ * 文件以换行结尾时末行为空串，小于 4096 个字符的二进制文件因此被当作文本返回。
  * 不要改为把整份文件读入内存再切分：数百 MB 的日志放入一个字符串即占用数百 MB 的 UTF-16 内存，
  * 而一次最多只能投递一个上下文窗口的量。
  */
@@ -187,6 +190,7 @@ async function scanLines(
   let bytes = 0
   let complete = true
   let pending = ''
+  let head = ''
   let sniffed = false
   const take = (line: string) => {
     total++
@@ -201,11 +205,14 @@ async function scanLines(
   for await (const text of chunks) {
     hasher.update(text)
     bytes += Buffer.byteLength(text)
-    const buf = pending + text
-    if (!sniffed && buf.length >= 4096) {
-      if (BINARY_SNIFF.test(buf.slice(0, 4096))) return 'binary'
-      sniffed = true
+    if (!sniffed) {
+      head += text.slice(0, 4096 - head.length)
+      if (head.length >= 4096) {
+        if (BINARY_SNIFF.test(head)) return 'binary'
+        sniffed = true
+      }
     }
+    const buf = pending + text
     let start = 0
     for (let nl = buf.indexOf('\n'); nl >= 0; nl = buf.indexOf('\n', start)) {
       take(
@@ -217,7 +224,7 @@ async function scanLines(
     }
     pending = buf.slice(start)
   }
-  if (!sniffed && BINARY_SNIFF.test(pending.slice(0, 4096))) return 'binary'
+  if (!sniffed && BINARY_SNIFF.test(head)) return 'binary'
   take(pending)
   return { lines, total, bytes, complete, digest: hasher.digest('hex') }
 }
@@ -291,6 +298,18 @@ async function* decodeCodePage(abs: string, charset: string): AsyncGenerator<str
   if (rest) yield rest
 }
 
+/** 文件开头 BOM 指明的 UTF-16 编码（`utf16Bom`），没有时为 null。 */
+async function fileBom(abs: string): Promise<'utf-16le' | 'utf-16be' | null> {
+  const handle = await open(abs, 'r')
+  try {
+    const head = new Uint8Array(2)
+    const { bytesRead } = await handle.read(head, 0, 2, 0)
+    return utf16Bom(head.subarray(0, bytesRead))
+  } finally {
+    await handle.close()
+  }
+}
+
 /** 把已在内存中的正文（PDF 提取结果）作为一个片段交给 `scanLines`。 */
 async function* oneChunk(text: string): AsyncGenerator<string> {
   yield text
@@ -348,6 +367,12 @@ export async function fileVersionHash(abs: string): Promise<string> {
     const hasher = new Bun.CryptoHasher('sha256')
     for await (const text of chunks) hasher.update(text)
     return hasher.digest('hex')
+  }
+  // 判定顺序与 `decodeText` 相同：带 BOM 且合法的 UTF-16 优先。
+  const bom = await fileBom(abs)
+  if (bom) {
+    const utf16 = await hashStream(decodeCodePage(abs, bom)).catch(() => null)
+    if (utf16 !== null) return utf16
   }
   const invalid = { found: false }
   const digest = await hashStream(decodeFile(abs, invalid))
@@ -695,15 +720,22 @@ export const readFileTool: ToolSpec = withSubject(
       const defaultInlineCap = defaultPage ? firstPageCap(ctx) : cap
       const keepBytes = Math.max(MIN_DELIVERY_BYTES, tokensToMaxBytes(defaultInlineCap))
       const invalid = { found: false }
-      let scan = await scanLines(
-        pdf === null ? decodeFile(abs, invalid) : oneChunk(pdf),
-        offset,
-        limit,
-        keepBytes,
-      )
+      // 判定顺序与 `decodeText` 相同：带 BOM 的 UTF-16 按 BOM 解码，不是合法的 UTF-16 时按 UTF-8 与代码页判定。
+      const bom = pdf === null ? await fileBom(abs) : null
+      const utf16 = bom
+        ? await scanLines(decodeCodePage(abs, bom), offset, limit, keepBytes).catch(() => null)
+        : null
+      let scan =
+        utf16 ??
+        (await scanLines(
+          pdf === null ? decodeFile(abs, invalid) : oneChunk(pdf),
+          offset,
+          limit,
+          keepBytes,
+        ))
       if (scan === 'binary') return notText(String(args.path), ctx.port(OfficePort) !== null)
       // 不是 UTF-8 时按本机代码页重新读取，判定顺序与 `decodeText` 相同；代码页同样无法解码时保留 UTF-8 的有损结果。
-      let encodingNote = ''
+      let encodingNote = utf16 ? `，${bom} 编码` : ''
       const charset = localCharset()
       if (invalid.found && charset !== 'utf-8') {
         const again = await scanLines(decodeCodePage(abs, charset), offset, limit, keepBytes).catch(
@@ -1034,6 +1066,9 @@ export async function writeWholeFile(
       }
     }
     bytes = fromLf(content, dominantEol(existing))
+    // 原文以 BOM 开头时保留：模型给出的正文不含 U+FEFF，去除后 UTF-16 文件无法再识别编码，
+    // Windows PowerShell 5.1 也把没有 BOM 的脚本按本机代码页读取。
+    if (existing.startsWith('\uFEFF') && !bytes.startsWith('\uFEFF')) bytes = `\uFEFF${bytes}`
     // 写回沿用原有编码。无法按字符串写回的文件（`codec` 为 null）整份替换为 UTF-8：覆盖不保留任何原有内容，与新建相同。
     const encoded = (decoded.codec ?? UTF8).encode(bytes)
     if (!(encoded instanceof Uint8Array)) {
@@ -1048,14 +1083,7 @@ export async function writeWholeFile(
         errorKind: 'unencodable_text',
       }
     }
-    // r+ 不创建文件：目标被并发删除时不能把覆盖修改变成新建。
-    const file = await open(abs, 'r+')
-    try {
-      await file.writeFile(encoded)
-      await file.truncate(encoded.byteLength)
-    } finally {
-      await file.close()
-    }
+    await replaceFile(abs, encoded)
   }
   // 记录的必须是落盘后的内容：记录 content 时，下一次 edit_file 会立即判定文件在读取后已被修改。
   readHashes(ctx).set(abs, hash(bytes))
@@ -1077,6 +1105,31 @@ export async function writeWholeFile(
     data: { path: change.path },
     fileChanges: [change],
   }
+}
+
+/**
+ * `pattern`（须带 g 标志）在正文中的全部出现处，包括相互重叠的。不要改为 `matchAll`：它从上一处的末尾继续查找，
+ * `0, 0` 在 `[0, 0, 0]` 中实际出现 2 次只计 1 次，被判定为唯一命中而改掉第一处。
+ */
+function occurrences(text: string, pattern: RegExp): { at: number; text: string }[] {
+  const hits: { at: number; text: string }[] = []
+  for (let m = pattern.exec(text); m !== null; m = pattern.exec(text)) {
+    hits.push({ at: m.index, text: m[0] })
+    pattern.lastIndex = m.index + 1
+  }
+  return hits
+}
+
+/** 自左向右取互不重叠的出现处：`replace_all` 替换这些位置，重叠的两处无法同时替换。 */
+function disjoint(hits: { at: number; text: string }[]): { at: number; text: string }[] {
+  const kept: { at: number; text: string }[] = []
+  let end = 0
+  for (const hit of hits) {
+    if (hit.at < end) continue
+    kept.push(hit)
+    end = hit.at + hit.text.length
+  }
+  return kept
 }
 
 /**
@@ -1183,9 +1236,7 @@ export const editFileTool: ToolSpec = {
       const oldStr = String(edit.old_string ?? '')
       const replaceAll = edit.replace_all === true
       const hits = oldStr
-        ? [...next.matchAll(new RegExp(quoteInsensitive(eolInsensitivePattern(oldStr)), 'g'))].map(
-            (m) => ({ at: m.index, text: m[0] }),
-          )
+        ? occurrences(next, new RegExp(quoteInsensitive(eolInsensitivePattern(oldStr)), 'g'))
         : []
       if (hits.length === 0) {
         skipped.push({
@@ -1205,8 +1256,9 @@ export const editFileTool: ToolSpec = {
       }
       // 替换片段按文件的主导行尾编码。从后向前拼接：从前向后拼接时，前一次替换会使后续下标全部偏移。
       const replacement = fromLf(String(edit.new_string ?? ''), eol)
-      for (let i = (replaceAll ? hits.length : 1) - 1; i >= 0; i--) {
-        const hit = hits[i]
+      const targets = replaceAll ? disjoint(hits) : hits
+      for (let i = targets.length - 1; i >= 0; i--) {
+        const hit = targets[i]
         if (!hit) continue
         next =
           next.slice(0, hit.at) +
@@ -1228,7 +1280,7 @@ export const editFileTool: ToolSpec = {
         errorKind: 'unencodable_text',
       }
     }
-    await writeFile(abs, encoded)
+    await replaceFile(abs, encoded)
     readHashes(ctx).set(abs, hash(next))
 
     const change: FileChange = {

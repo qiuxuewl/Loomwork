@@ -1,8 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
+  open,
+  readdir,
   readFile,
   realpath,
   stat,
@@ -972,6 +975,66 @@ describe('文件工具', () => {
   })
 
   /**
+   * 原始失败形状：Windows PowerShell 5.1 的 `>` 输出与注册表导出是带 BOM 的 UTF-16，按 UTF-8 解码后含 NUL，
+   * 被判定为二进制，回执称其不是文本文件。按 BOM 解码，修改与覆盖写回同一编码并保留 BOM。
+   */
+  describe('带 BOM 的 UTF-16 文本文件', () => {
+    const le = (text: string) =>
+      Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')])
+    const be = (text: string) =>
+      Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text, 'utf16le').swap16()])
+
+    test('读取按 BOM 解码，写明编码；修改与整份覆盖按原编码写回并保留 BOM', async () => {
+      const root = await workspace()
+      await writeFile(join(root, 'out.txt'), le('hello 你好\r\nline2\r\n'))
+      await writeFile(join(root, 'be.txt'), be('大端\n'))
+      const r = registry()
+      const c = ctx(root)
+      const read = await r.execute('read_file', { path: 'out.txt' }, c)
+      expect(read.status).toBe('success')
+      expect(String(read.data?.content)).toContain('hello 你好')
+      expect(String(read.data?.content)).toContain('2\tline2')
+      expect(read.message).toContain('utf-16le 编码')
+      const readBe = await r.execute('read_file', { path: 'be.txt' }, c)
+      expect(String(readBe.data?.content)).toContain('大端')
+      expect(readBe.message).toContain('utf-16be 编码')
+
+      const edited = await r.execute(
+        'edit_file',
+        { path: 'out.txt', edits: [{ old_string: '你好', new_string: '世界' }] },
+        c,
+      )
+      expect(edited.status).toBe('success')
+      expect(await readFile(join(root, 'out.txt'))).toEqual(le('hello 世界\r\nline2\r\n'))
+
+      const written = await r.execute(
+        'write_file',
+        { path: 'be.txt', mode: 'overwrite', content: '覆盖\n' },
+        c,
+      )
+      expect(written.status).toBe('success')
+      expect(await readFile(join(root, 'be.txt'))).toEqual(be('覆盖\n'))
+      const reread = await r.execute('read_file', { path: 'be.txt' }, c)
+      expect(String(reread.data?.content)).toContain('覆盖')
+    })
+  })
+
+  /** 原始失败形状：小于 4096 个字符、以换行结尾的二进制文件只检测了末行（空串），含 NUL 的正文被当作文本返回。 */
+  test('小于 4096 个字符、以换行结尾的二进制文件判定为非文本', async () => {
+    const root = await workspace()
+    const small = Buffer.concat([
+      Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 0x34, 0, 0x1d]),
+      Buffer.alloc(200, 0),
+      Buffer.from('\n'),
+    ])
+    await writeFile(join(root, 'small.bin'), small)
+    const out = await registry().execute('read_file', { path: 'small.bin' }, ctx(root))
+    expect(out.status).toBe('failure')
+    expect(out.message).toContain('不是文本文件')
+    expect(out.data?.content).toBeUndefined()
+  })
+
+  /**
    * 原始失败形状：文件正文用直引号，模型复述时写成弯引号（反之亦然），old_string 未在文件中找到。
    * 定位不区分两种双引号，写入按文件原有的写法。
    */
@@ -1628,6 +1691,123 @@ describe('文件工具', () => {
     expect(out.status).toBe('failure')
     expect(out.errorKind).toBe('ambiguous_match')
     expect(await readFile(join(root, 'dup.txt'), 'utf8')).toBe('x\nx\n')
+  })
+
+  /**
+   * 原始失败形状：`matchAll` 只返回互不重叠的匹配，`"  }\n  }"` 在三行 `  }` 中、`0, 0` 在 `[0, 0, 0]` 中
+   * 实际出现 2 次只计 1 次，被当作唯一命中而改掉第一处。
+   */
+  test('相互重叠的出现处同样计数，命中多处时不写入；replace_all 替换互不重叠的各处', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'braces.ts'), 'if (a) {\n  if (b) {\n  }\n  }\n  }\n', 'utf8')
+    await writeFile(join(root, 'zeros.ts'), 'x = [0, 0, 0]\n', 'utf8')
+    await writeFile(join(root, 'runs.txt'), 'aaaa\n', 'utf8')
+    const r = registry()
+    const c = ctx(root)
+    for (const [path, old] of [
+      ['braces.ts', '  }\n  }'],
+      ['zeros.ts', '0, 0'],
+    ] as const) {
+      await r.execute('read_file', { path }, c)
+      const before = await readFile(join(root, path), 'utf8')
+      const out = await r.execute(
+        'edit_file',
+        { path, edits: [{ old_string: old, new_string: 'X' }] },
+        c,
+      )
+      expect(out.errorKind).toBe('ambiguous_match')
+      expect(out.message).toContain('命中 2 处')
+      expect(await readFile(join(root, path), 'utf8')).toBe(before)
+    }
+    await r.execute('read_file', { path: 'runs.txt' }, c)
+    const all = await r.execute(
+      'edit_file',
+      { path: 'runs.txt', edits: [{ old_string: 'aa', new_string: 'b', replace_all: true }] },
+      c,
+    )
+    expect(all.status).toBe('success')
+    expect(await readFile(join(root, 'runs.txt'), 'utf8')).toBe('bb\n')
+  })
+
+  /**
+   * 原始失败形状：覆盖写入是在原文件上写入再截断，写入期间读取方看到新旧内容混合，中途失败时原内容无法恢复。
+   * 改为写入临时文件后改名。POSIX 上写入之前打开的句柄仍读取到完整的旧内容；Windows 上文件被打开时无法以改名替换，
+   * 写入失败，原文件不变。两种情况都不遗留临时文件。
+   */
+  test('write_file 与 edit_file 以改名替换文件：不出现新旧混合的内容，不遗留临时文件', async () => {
+    const root = await workspace()
+    const old = `${'旧'.repeat(50_000)}\n`
+    await writeFile(join(root, 'big.txt'), old, 'utf8')
+    const r = registry()
+    const c = ctx(root)
+    await r.execute('read_file', { path: 'big.txt' }, c)
+    const held = await open(join(root, 'big.txt'), 'r')
+    try {
+      const out = await r.execute(
+        'write_file',
+        { path: 'big.txt', mode: 'overwrite', content: '新\n' },
+        c,
+      )
+      if (process.platform === 'win32') {
+        expect(out.status).toBe('failure')
+        expect(await readFile(join(root, 'big.txt'), 'utf8')).toBe(old)
+      } else {
+        expect(out.status).toBe('success')
+        expect((await held.readFile()).toString('utf8')).toBe(old)
+      }
+    } finally {
+      await held.close()
+    }
+    expect((await readdir(root)).filter((name) => name.endsWith('.tmp'))).toEqual([])
+
+    const written = await r.execute(
+      'write_file',
+      { path: 'big.txt', mode: 'overwrite', content: '新\n' },
+      c,
+    )
+    expect(written.status).toBe('success')
+    expect(await readFile(join(root, 'big.txt'), 'utf8')).toBe('新\n')
+    const edited = await r.execute(
+      'edit_file',
+      { path: 'big.txt', edits: [{ old_string: '新', new_string: '改' }] },
+      c,
+    )
+    expect(edited.status).toBe('success')
+    expect(await readFile(join(root, 'big.txt'), 'utf8')).toBe('改\n')
+    expect((await readdir(root)).filter((name) => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  test('经符号链接写入时替换的是链接的目标，链接本身保留；原文件的权限位保留', async () => {
+    const root = await workspace()
+    await mkdir(join(root, 'real'))
+    await writeFile(join(root, 'real', 'run.sh'), 'echo old\n', 'utf8')
+    await chmod(join(root, 'real', 'run.sh'), 0o755)
+    // 目录联接在 Windows 上无需特权即可创建；文件经联接目录访问即经链接写入。
+    await symlink(join(root, 'real'), join(root, 'linked'), 'junction')
+    const r = registry()
+    const c = ctx(root)
+    await r.execute('read_file', { path: 'linked/run.sh' }, c)
+    const out = await r.execute(
+      'edit_file',
+      { path: 'linked/run.sh', edits: [{ old_string: 'old', new_string: 'new' }] },
+      c,
+    )
+    expect(out.status).toBe('success')
+    expect((await lstat(join(root, 'linked'))).isSymbolicLink()).toBe(true)
+    expect(await readFile(join(root, 'real', 'run.sh'), 'utf8')).toBe('echo new\n')
+    if (process.platform !== 'win32') {
+      expect((await stat(join(root, 'real', 'run.sh'))).mode & 0o777).toBe(0o755)
+      await symlink(join(root, 'real', 'run.sh'), join(root, 'run-link.sh'))
+      await r.execute('read_file', { path: 'run-link.sh' }, c)
+      await r.execute(
+        'write_file',
+        { path: 'run-link.sh', mode: 'overwrite', content: 'echo via link\n' },
+        c,
+      )
+      expect((await lstat(join(root, 'run-link.sh'))).isSymbolicLink()).toBe(true)
+      expect(await readFile(join(root, 'real', 'run.sh'), 'utf8')).toBe('echo via link\n')
+      expect((await stat(join(root, 'real', 'run.sh'))).mode & 0o777).toBe(0o755)
+    }
   })
 
   test('edit 唯一命中时替换成功', async () => {

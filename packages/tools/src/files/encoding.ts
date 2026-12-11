@@ -77,6 +77,27 @@ function codePage(charset: string): TextCodec {
   }
 }
 
+/**
+ * 开头的 BOM 指明的 UTF-16 编码，没有时为 null。只按 BOM 判定：没有 BOM 的 UTF-16 无法与二进制可靠区分。
+ * Windows PowerShell 5.1 的 `>` 重定向与注册表导出写出的就是带 BOM 的 UTF-16LE。
+ */
+export function utf16Bom(head: Uint8Array): 'utf-16le' | 'utf-16be' | null {
+  if (head[0] === 0xff && head[1] === 0xfe) return 'utf-16le'
+  if (head[0] === 0xfe && head[1] === 0xff) return 'utf-16be'
+  return null
+}
+
+/** UTF-16 的写回编码。正文保留开头的 U+FEFF（解码时 `ignoreBOM`），编码后即为原有的 BOM。 */
+function utf16(charset: 'utf-16le' | 'utf-16be'): TextCodec {
+  return {
+    charset,
+    encode(text) {
+      const bytes = Buffer.from(text, 'utf16le')
+      return charset === 'utf-16be' ? bytes.swap16() : bytes
+    },
+  }
+}
+
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
@@ -86,14 +107,23 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 /**
  * 文件字节的正文与写回用的编码。
  *
- * 正文的判定依次为：严格 UTF-8 合法时按 UTF-8；否则本机代码页能无错解码时按代码页；否则按 UTF-8 有损解码。
- * `read_file` 流式读取时按同一顺序判定（`files.ts` 的 `decodeFile` 与 `decodeCodePage`），
+ * 正文的判定依次为：开头有 UTF-16 的 BOM 且按该编码严格解码合法时按 UTF-16；严格 UTF-8 合法时按 UTF-8；
+ * 否则本机代码页能无错解码时按代码页；否则按 UTF-8 有损解码。
+ * `read_file` 流式读取时按同一顺序判定（`files.ts` 的 `fileBom`、`decodeFile` 与 `decodeCodePage`），
  * 两侧的正文必须相同，否则读取记录的哈希与写入前的核对始终不一致。
  *
  * `codec` 为 null 表示不能按字符串写回：有损解码，或按代码页重新编码后与原字节不完全相同。
  * 此时修改会改动未修改的部分，调用方不得以 `codec` 以外的方式写回。
  */
 export function decodeText(bytes: Uint8Array): { text: string; codec: TextCodec | null } {
+  const bom = utf16Bom(bytes)
+  if (bom) {
+    try {
+      return { text: strictDecoder(bom).decode(bytes), codec: utf16(bom) }
+    } catch {
+      // 不是合法的 UTF-16，按其余顺序判定。
+    }
+  }
   try {
     return { text: utf8Strict.decode(bytes), codec: UTF8 }
   } catch {
