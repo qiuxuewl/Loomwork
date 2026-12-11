@@ -464,7 +464,7 @@ test('类型中没有提示词；左栏发布记录显示驳回红标；详情�
   expect(view.host.querySelector('.square-detail-title')?.textContent).toBe('海边')
   expect(view.text().split('海边').length).toBe(2)
   view.button('使用提示词')!.click()
-  await until(() => store.composerSeed() === '写一首关于海的诗')
+  await until(() => store.composerSeed()?.text === '写一首关于海的诗')
   expect(squareStore.squareOpen()).toBe(false)
   view.close()
 })

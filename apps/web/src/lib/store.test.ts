@@ -108,6 +108,9 @@ const {
   panelWidth,
   reloadActiveConversation,
   reloadModelCatalog,
+  rewindTo,
+  composerSeed,
+  setComposerSeed,
   runClosed,
   resizePanel,
   restoreTerminalTabs,
@@ -1420,6 +1423,49 @@ describe('事件按会话归属过滤', () => {
       await loading
       client.api = apiBefore
       setState('followUps', [])
+    }
+  })
+
+  /**
+   * 原始失败形状：撤回的请求返回之前切换到另一条会话，写入已移除的视图抛出 TypeError，捕获后写入错误时再次抛出，
+   * 成为未处理的拒绝；被撤回的正文没有放回任何输入框。
+   */
+  test('撤回期间切换会话：正文放回发起撤回的会话，不读取当前会话', async () => {
+    reset('cv_rewind_a')
+    setState('views', 'cv_rewind_a', 'transcript', [
+      { id: 'ms_1', kind: 'user', text: '要撤回的消息' },
+    ] as never)
+    const apiBefore = client.api
+    const requested: string[] = []
+    let answer!: (value: unknown) => void
+    ;(client as unknown as { api: (path: string) => Promise<unknown> }).api = (path) => {
+      requested.push(path)
+      if (path.endsWith('/rewind')) {
+        return new Promise((resolve) => {
+          answer = resolve
+        })
+      }
+      return Promise.reject(new Error(`未预期请求：${path}`))
+    }
+    try {
+      const rewinding = rewindTo('ms_1')
+      setState('activeConversation', 'cv_rewind_b')
+      syncViews()
+      setState('views', 'cv_rewind_b', 'transcript', [
+        { id: 'ms_b', kind: 'user', text: '另一条会话' },
+      ] as never)
+      answer({ message: { content: '要撤回的消息', attachments: [] } })
+      await rewinding
+      expect(composerSeed()).toEqual({
+        conversationId: 'cv_rewind_a',
+        text: '要撤回的消息',
+        attachments: [],
+      })
+      expect(viewOf('cv_rewind_b').transcript.map((t) => t.id)).toEqual(['ms_b'])
+      expect(requested).toEqual(['/api/conversations/cv_rewind_a/rewind'])
+    } finally {
+      client.api = apiBefore
+      setComposerSeed(null)
     }
   })
 

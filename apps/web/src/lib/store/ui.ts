@@ -18,6 +18,7 @@ import { readSession, sessionSignal, writeSession } from '../session.ts'
 import type { TerminalSession } from '../terminal.ts'
 import { readPanelRecord, writePanelRecord } from './panel-record.ts'
 import { isDesktopShell, tauriInvoke } from './shell.ts'
+import { state } from './state.ts'
 
 /**
  * 右侧面板的固定页。不可关闭，始终位于页签条最前面。
@@ -1058,33 +1059,35 @@ export const [workspace, setWorkspace] = sessionSignal<WorkspaceInfo | null>(
  * 统一在此定义：文件视图的标题栏与右键菜单的「复制路径」必须生成相同的字符串，
  * 分别实现必然产生差异。
  */
-/**
- * 投递给输入框的一条初始指令。
- *
- * 只使用一次，不是第二份正文。`Composer` 读取后写入自身的 `text`、聚焦，随即将此信号
- * 清空。正文的唯一权威始终是 `Composer` 内部的 `text`：不要把此信号当作
- * 输入框的当前内容读取，它绝大多数时候为 `null`。
- *
- * 用途：设置页中的「新增」按钮。新建记忆、技能或定时任务时，面板中的几个字段
- * 无法填写完整（技能需要正文与触发条件，插件需要代码），因此将初始指令交给模型处理。
- */
-export const [composerSeed, setComposerSeed] = createSignal<string | null>(null)
+/** 投递给输入框的一份内容：正文追加在 `conversationId` 的草稿末尾，附件并入该会话待发送的附件。 */
+export interface ComposerSeed {
+  conversationId: string | null
+  text: string
+  attachments: Attachment[]
+}
 
 /**
- * 一次性投递给输入框的附件，`Composer` 读取后并入待发送的附件并清空本信号。撤回一条带附件的消息时使用：
- * 附件按路径引用，放回后不必重新选择文件。与 `composerSeed` 分开投递：消息可以只有附件而没有正文。
+ * 一次性投递给输入框的内容。
+ *
+ * 只使用一次，不是第二份草稿。`Composer` 读取后写入目标会话的草稿，目标是当前会话时聚焦，随即将此信号
+ * 清空。草稿的唯一权威始终是 `Composer` 内部的草稿表：不要把此信号当作输入框的当前内容读取，
+ * 它绝大多数时候为 `null`。
+ *
+ * 用途：设置页中的「新增」按钮（新建记忆、技能或定时任务时，面板中的几个字段无法填写完整，
+ * 因此将初始指令交给模型处理），以及撤回后放回的正文与附件（附件按路径引用，放回后不必重新选择）。
+ * 写明目标会话：撤回的请求返回之前用户可能已切换到另一条会话，放回的内容仍属于发起撤回的会话。
  */
-export const [composerSeedAttachments, setComposerSeedAttachments] = createSignal<Attachment[]>([])
+export const [composerSeed, setComposerSeed] = createSignal<ComposerSeed | null>(null)
 
 /** 窄屏：右侧面板覆盖全屏、侧栏改为抽屉。断点与样式表的 `max-width: 820px` 相同。 */
 export function narrowScreen(): boolean {
   return globalThis.matchMedia?.('(max-width: 820px)').matches === true
 }
 
-/** 关闭设置，将一条初始指令送入输入框。设置弹窗遮挡输入框，不关闭则无法看到。 */
+/** 关闭设置，将一条初始指令送入当前会话的输入框。设置弹窗遮挡输入框，不关闭则无法看到。 */
 export function askInChat(prompt: string): void {
   closeSettings()
-  setComposerSeed(prompt)
+  setComposerSeed({ conversationId: state.activeConversation, text: prompt, attachments: [] })
 }
 export function absPath(rel: string): string {
   const root = workspace()?.root ?? ''

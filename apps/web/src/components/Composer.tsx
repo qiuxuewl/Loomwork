@@ -13,7 +13,6 @@ import {
   awaitingForkMessage,
   checkMessageModel,
   composerSeed,
-  composerSeedAttachments,
   dropFollowUp,
   explainApiError,
   extensionsRevision,
@@ -29,7 +28,6 @@ import {
   registerDropSink,
   sendMessage,
   setComposerSeed,
-  setComposerSeedAttachments,
   setState,
   state,
   workspace,
@@ -285,30 +283,30 @@ export function Composer(props: { empty: boolean }) {
   })
 
   /*
-   * 接收设置页传入的初始指令。
+   * 接收一次性投递的内容（`composerSeed`）：设置页传入的初始指令，撤回后放回的正文与附件。
    *
    * **接收后立即清空信号**：它是一次性投递，若保留，下一次投递相同内容时信号没有变化，
    * effect 不会再次执行，按钮点击后没有响应。
    *
-   * **不覆盖已输入的内容**：追加在末尾，中间空一行。清空输入框会
-   * 丢失用户已输入的草稿。
+   * **不覆盖已输入的内容**：正文追加在末尾，中间空一行；附件并入待发送的附件。清空输入框会
+   * 丢失用户已输入的草稿。写入投递指定的会话，该会话不是当前会话时只写入草稿、不聚焦。
    */
   createEffect(() => {
     const seed = composerSeed()
     if (seed === null) return
     setComposerSeed(null)
-    setText((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${seed}` : seed))
+    updateDraft(seed.conversationId, (draft) => ({
+      text: !seed.text
+        ? draft.text
+        : draft.text.trim()
+          ? `${draft.text.trimEnd()}\n\n${seed.text}`
+          : seed.text,
+      attachments: [...draft.attachments, ...seed.attachments],
+    }))
+    if (seed.conversationId !== state.activeConversation) return
     ta.focus()
     // 光标移到末尾：用户需要在末尾继续输入，而不是从头修改。
     queueMicrotask(() => ta.setSelectionRange(ta.value.length, ta.value.length))
-  })
-
-  /** 接收一次性投递的附件（`composerSeedAttachments`）：并入待发送的附件，不替换已添加的。 */
-  createEffect(() => {
-    const restored = composerSeedAttachments()
-    if (!restored.length) return
-    setComposerSeedAttachments([])
-    setPending((prev) => [...prev, ...restored])
   })
 
   /**

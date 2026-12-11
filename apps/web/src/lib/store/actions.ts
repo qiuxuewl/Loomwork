@@ -23,14 +23,7 @@ import {
 } from './settings.ts'
 import { isDesktopShell, tauriInvoke } from './shell.ts'
 import { beginRoundDraft, hasRun, isRunning, prepayBusy, setState, state } from './state.ts'
-import {
-  setComposerSeed,
-  setComposerSeedAttachments,
-  setOpenFile,
-  setWorkspace,
-  type WorkspaceInfo,
-  workspace,
-} from './ui.ts'
+import { setComposerSeed, setOpenFile, setWorkspace, type WorkspaceInfo, workspace } from './ui.ts'
 import { reloadActiveConversation } from './views/history.ts'
 import { syncViews } from './views/subscription.ts'
 
@@ -603,34 +596,51 @@ export function isTurnMessage(id: string): boolean {
  */
 export const [pendingRewind, setPendingRewind] = createSignal<string | null>(null)
 
-/** 撤回或分叉失败时写入当前会话的错误，与打开会话失败的显示位置相同。 */
+/**
+ * 撤回或分叉失败时写入发起操作的会话的错误，与打开会话失败的显示位置相同。
+ * 请求期间已切换离开时该会话的视图已移除，不写入：切回时重新读取的即为服务端的实际状态。
+ */
 function reportEditFailure(id: string, action: string, error: unknown): void {
-  setState('views', id, 'error', {
-    code: 'internal_error',
-    message: `${action}失败：${error instanceof ApiError ? error.message : error instanceof Error ? error.message : String(error)}`,
-  })
+  setState(
+    produce((s) => {
+      const v = s.views[id]
+      if (!v) return
+      v.error = {
+        code: 'internal_error',
+        message: `${action}失败：${error instanceof ApiError ? error.message : error instanceof Error ? error.message : String(error)}`,
+      }
+    }),
+  )
 }
 
 /**
- * 撤回到一条用户消息之前：服务端删除该消息与其后的全部记录，被撤回的正文与附件放回输入框。
+ * 撤回到一条用户消息之前：服务端删除该消息与其后的全部记录，被撤回的正文与附件放回该会话的输入框。
  *
+ * 请求返回时用户可能已切换到另一条会话：放回的内容写入发起撤回的会话的草稿，不写入当前会话；
+ * 该会话的视图已移除，切回时重新读取，此处不再读取。
  * 重新读取之前先清空视图中的条目：历史加载按 id 合并已有条目，不清空时被撤回的条目仍留在会话流中。
  */
 export async function rewindTo(messageId: string): Promise<void> {
   const id = state.activeConversation
   if (!id) return
+  let res: { message: { content: string; attachments?: Attachment[] } }
   try {
-    const res = await client.api<{ message: { content: string; attachments?: Attachment[] } }>(
-      `/api/conversations/${encodeURIComponent(id)}/rewind`,
-      { method: 'POST', body: JSON.stringify({ messageId }) },
-    )
-    setState('views', id, 'transcript', [])
-    await reloadActiveConversation()
-    if (res.message.content) setComposerSeed(res.message.content)
-    if (res.message.attachments?.length) setComposerSeedAttachments(res.message.attachments)
+    res = await client.api(`/api/conversations/${encodeURIComponent(id)}/rewind`, {
+      method: 'POST',
+      body: JSON.stringify({ messageId }),
+    })
   } catch (e) {
     reportEditFailure(id, '撤回', e)
+    return
   }
+  setComposerSeed({
+    conversationId: id,
+    text: res.message.content,
+    attachments: res.message.attachments ?? [],
+  })
+  if (state.activeConversation !== id) return
+  setState('views', id, 'transcript', [])
+  await reloadActiveConversation()
 }
 
 /** 截至一条用户消息分叉：服务端复制到一条新会话，随后切换到它。原会话不变。 */

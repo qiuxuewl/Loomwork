@@ -832,20 +832,52 @@ describe('系统拖入的文件', () => {
   })
 })
 
-describe('撤回后放回输入框的附件', () => {
+describe('撤回后放回输入框的内容', () => {
   /** 原始失败形状：撤回一条带附件的消息，输入框只恢复正文，附件须重新选择。 */
   test('一次性投递的附件并入待发送的附件，投递的信号随即清空', async () => {
     const store = await import('../lib/store/index.ts')
     store.setState({ activeConversation: 'cv_seed_files' })
     const { dispose, host } = await mountComposer(false)
     try {
-      store.setComposerSeedAttachments([
-        { type: 'file', name: '需求.md', mime: 'text/markdown', size: 0, path: 'D:/docs/需求.md' },
-      ])
+      store.setComposerSeed({
+        conversationId: 'cv_seed_files',
+        text: '',
+        attachments: [
+          {
+            type: 'file',
+            name: '需求.md',
+            mime: 'text/markdown',
+            size: 0,
+            path: 'D:/docs/需求.md',
+          },
+        ],
+      })
       await Promise.resolve()
       const chips = [...host.querySelectorAll('.attach-row.pending .attach-chip.file')]
       expect(chips.map((c) => c.getAttribute('data-tip'))).toEqual(['D:/docs/需求.md'])
-      expect(store.composerSeedAttachments()).toEqual([])
+      expect(store.composerSeed()).toBeNull()
+    } finally {
+      dispose()
+      store.setState({ activeConversation: null })
+    }
+  })
+
+  /** 原始失败形状：撤回的请求返回之前切换到另一条会话，放回的正文写入了另一条会话的输入框。 */
+  test('投递给另一条会话的内容写入该会话的草稿，当前会话的输入框不变', async () => {
+    const store = await import('../lib/store/index.ts')
+    store.setState({ activeConversation: 'cv_seed_now' })
+    const { dispose, textarea } = await mountComposer(false)
+    try {
+      input(textarea, '当前会话的草稿')
+      store.setComposerSeed({
+        conversationId: 'cv_seed_left',
+        text: '被撤回的正文',
+        attachments: [],
+      })
+      await Promise.resolve()
+      expect(textarea.value).toBe('当前会话的草稿')
+      store.setState('activeConversation', 'cv_seed_left')
+      expect(textarea.value).toBe('被撤回的正文')
     } finally {
       dispose()
       store.setState({ activeConversation: null })
