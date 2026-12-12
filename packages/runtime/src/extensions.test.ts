@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openBatchBudget, type SinkPort, type ToolContext, ToolRegistry } from '@qywork/agent'
@@ -14,10 +14,12 @@ import { DEFAULT_DENSITY } from '@qywork/ai'
 import { parseMcpConfig } from '@qywork/core'
 import {
   acquireExtensions,
+  type Extensions,
   globalPluginsDir,
   loadExtensions,
   MCP_CONFIG,
   releaseExtensions,
+  stopPluginsIn,
 } from './extensions.ts'
 import { approveMcpServers } from './mcp-approvals.ts'
 
@@ -104,55 +106,72 @@ async function workspaceWith(extra: string[]) {
   const permissions = ['workspace:read', ...extra.filter((p) => p !== 'workspace:read')]
   const root = await mkdtemp(join(tmpdir(), 'qywork-ext-'))
   return withTempHome(async () => {
-    const dir = join(globalPluginsDir(), 'probe')
-    await mkdir(dir, { recursive: true })
-    await writeFile(join(dir, 'index.mjs'), PLUGIN_SOURCE, 'utf8')
-    await writeFile(
-      join(dir, 'qywork.plugin.json'),
-      JSON.stringify({
-        manifestVersion: 1,
-        id: 'test.probe',
-        name: '探针',
-        version: '1.0.0',
-        description: '端到端测试用',
-        main: 'index.mjs',
-        permissions,
-        contributes: {
-          tools: [
-            {
-              name: 'run',
-              description: '调一次宿主能力',
-              parameters: { type: 'object', properties: {}, additionalProperties: true },
-              permissionEffect: 'read',
-            },
-          ],
-        },
-      }),
-      'utf8',
-    )
+    await installProbe(permissions)
     await writeFile(join(root, 'hello.txt'), '你好', 'utf8')
 
     const ext = await loadExtensions(root)
-    // 注册名经过规范化：插件 id 是 `test.probe`（反向域名风格），
-    // 而 provider 只接受 `^[a-zA-Z0-9_-]+$`，点被替换为下划线。
-    const tool = ext.toolSpecs.find((t) => t.name === 'test_probe__run')
-    // 工具上下文中只包含插件路径使用的字段。身份由宿主按 callId 保管，
-    // 插件侧只能取得一个 parentCallId。
-    // 投递额度由 AgentLoop 按决策建立，此处直接建立不设上限的额度。
-    const ctx = {
-      workspaceRoot: root,
-      conversationId: 'cv_test',
-      runId: 'run_test',
-      signal: new AbortController().signal,
-      density: DEFAULT_DENSITY,
-      contextWindow: 0,
-      sink: null,
-      state: openBatchBudget(new Map(), Number.POSITIVE_INFINITY, 0),
-    } as unknown as ToolContext
+    const ctx = probeContext(root)
     const probe = async (method: string, params: Record<string, unknown> = {}) =>
-      tool!.fn({ method, params }, ctx)
+      probeTool(ext)!.fn({ method, params }, ctx)
     return { root, ext, ctx, probe, stop: () => ext.stop() }
   })
+}
+
+/** 在全局插件目录中安装探针插件，工具名为 `run`。须在 `withTempHome` 中调用。 */
+async function installProbe(
+  permissions: string[],
+  name = 'probe',
+  id = 'test.probe',
+): Promise<void> {
+  const dir = join(globalPluginsDir(), name)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'index.mjs'), PLUGIN_SOURCE, 'utf8')
+  await writeFile(
+    join(dir, 'qywork.plugin.json'),
+    JSON.stringify({
+      manifestVersion: 1,
+      id,
+      name: '探针',
+      version: '1.0.0',
+      description: '端到端测试用',
+      main: 'index.mjs',
+      permissions,
+      contributes: {
+        tools: [
+          {
+            name: 'run',
+            description: '调一次宿主能力',
+            parameters: { type: 'object', properties: {}, additionalProperties: true },
+            permissionEffect: 'read',
+          },
+        ],
+      },
+    }),
+    'utf8',
+  )
+}
+
+/**
+ * 探针插件的工具。注册名经过规范化：插件 id 是 `test.probe`（反向域名风格），
+ * 而 provider 只接受 `^[a-zA-Z0-9_-]+$`，点被替换为下划线。
+ */
+const probeTool = (ext: Extensions) => ext.toolSpecs.find((t) => t.name === 'test_probe__run')
+
+/**
+ * 工具上下文中只包含插件路径使用的字段。身份由宿主按 callId 保管，插件侧只能取得一个 parentCallId。
+ * 投递额度由 AgentLoop 按决策建立，此处直接建立不设上限的额度。
+ */
+function probeContext(root: string): ToolContext {
+  return {
+    workspaceRoot: root,
+    conversationId: 'cv_test',
+    runId: 'run_test',
+    signal: new AbortController().signal,
+    density: DEFAULT_DENSITY,
+    contextWindow: 0,
+    sink: null,
+    state: openBatchBudget(new Map(), Number.POSITIVE_INFINITY, 0),
+  } as unknown as ToolContext
 }
 
 describe('插件端到端', () => {
@@ -446,5 +465,51 @@ describe('扩展按工作区共享', () => {
     const d = await acquireExtensions(root)
     expect(d.mcp).not.toBe(a.mcp)
     await releaseExtensions(d)
+  })
+
+  /** 原始失败形状：常驻持有期间安装或卸载插件，插件页与新会话取得的仍是启动时加载的插件。 */
+  test('插件目录变化后重新加载：安装的插件出现，卸载的插件消失', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qywork-reload-'))
+    await withTempHome(async () => {
+      const live = await acquireExtensions(root, undefined, true)
+      try {
+        expect(live.plugins.plugins).toEqual([])
+        await installProbe(['workspace:read'])
+        const installed = await acquireExtensions(root)
+        expect(installed.plugins.plugins.map((p) => p.manifest.id)).toEqual(['test.probe'])
+        expect(live.plugins.plugins.map((p) => p.manifest.id)).toEqual(['test.probe'])
+        await releaseExtensions(installed)
+
+        const dir = join(globalPluginsDir(), 'probe')
+        await stopPluginsIn(dir)
+        await rm(dir, { recursive: true })
+        const removed = await acquireExtensions(root)
+        expect(removed.plugins.plugins).toEqual([])
+        expect(removed.toolSpecs.map((t) => t.name)).not.toContain('test_probe__run')
+        await releaseExtensions(removed)
+      } finally {
+        await releaseExtensions(live)
+      }
+    })
+  })
+
+  test('重新加载之后，取得于之前的句柄仍可调用插件，进程在该句柄释放之后才停止', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qywork-reload-held-'))
+    await writeFile(join(root, 'hello.txt'), '你好', 'utf8')
+    await withTempHome(async () => {
+      await installProbe(['workspace:read'])
+      const before = await acquireExtensions(root)
+      await installProbe(['workspace:read'], 'probe-2', 'test.probe2')
+      const after = await acquireExtensions(root)
+      expect(after.plugins.plugins.map((p) => p.manifest.id)).toEqual(['test.probe', 'test.probe2'])
+      const ctx = probeContext(root)
+      const call = (ext: Extensions) =>
+        probeTool(ext)!.fn({ method: 'fs.read', params: { path: 'hello.txt' } }, ctx)
+      expect((await call(before)).status).toBe('success')
+      await releaseExtensions(before)
+      expect((await call(before)).status).not.toBe('success')
+      expect((await call(after)).status).toBe('success')
+      await releaseExtensions(after)
+    })
   })
 })

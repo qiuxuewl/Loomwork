@@ -13,7 +13,7 @@ import type { ActionRunner } from './actions.ts'
 
 /** 卸载确认框中的后果说明，按类型。 */
 const UNINSTALL_NOTE: Partial<Record<SquareKind, string>> = {
-  plugin: '将从全局插件目录删除该插件，重启后生效。',
+  plugin: '将从全局插件目录删除该插件。',
   skill: '将从全局技能目录删除该技能。',
   mcp: '将从全局 mcp.json 移除该服务的配置。',
 }

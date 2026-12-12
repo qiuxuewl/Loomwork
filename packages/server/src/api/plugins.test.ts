@@ -2,7 +2,7 @@
  * 插件的两个写接口。
  *
  * 覆盖范围：`api/plugins.ts` 的 `/api/plugins/install`、`/api/plugins/<id>` DELETE，
- * 以及 GET 使用的投影 `pluginRows`。GET 本身只转发共享扩展，此处不启动子进程。
+ * GET 使用的投影 `pluginRows`，以及安装与卸载之后 GET 的列表（声明式插件，不启动子进程）。
  *
  * 锁定两条安全边界，它们只存在于代码中，没有其他检查防止后续重构破坏它们：
  *
@@ -18,6 +18,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { PluginRegistry } from '@qywork/plugins'
+import { acquireExtensions, releaseExtensions } from '@qywork/runtime'
 import { handlePluginsApi, pluginRows } from './plugins.ts'
 import type { ApiRequestDeps } from './types.ts'
 
@@ -164,6 +165,40 @@ describe('删除插件', () => {
     }
     // 插件目录本身同样保留。
     expect(await exists(plugins)).toBe(true)
+  })
+})
+
+describe('插件页的列表', () => {
+  /** 原始失败形状：服务常驻持有扩展期间安装或卸载插件，列表仍是服务启动时加载的插件。 */
+  test('服务常驻持有扩展时，安装与卸载之后重新读取的列表随之变化', async () => {
+    await home()
+    const ws = await mkdtemp(join(tmpdir(), 'qywork-plugws-'))
+    dirs.push(ws)
+    const inWs = (path: string, init?: RequestInit) => {
+      const url = new URL(`http://x${path}`)
+      return handlePluginsApi(url, new Request(url.href, init), {
+        workspaceRoot: ws,
+        pluginUiKey: 'k',
+      } as unknown as ApiRequestDeps)
+    }
+    const list = async () =>
+      ((await (await inWs('/api/plugins'))!.json()) as { plugins: { id: string }[] }).plugins.map(
+        (p) => p.id,
+      )
+    const live = await acquireExtensions(ws, undefined, true)
+    try {
+      expect(await list()).toEqual([])
+      const installed = await inWs('/api/plugins/install', {
+        method: 'POST',
+        body: JSON.stringify({ path: await source(MANIFEST) }),
+      })
+      expect(installed!.status).toBe(200)
+      expect(await list()).toEqual(['demo-plugin'])
+      expect((await inWs('/api/plugins/demo-plugin', { method: 'DELETE' }))!.status).toBe(200)
+      expect(await list()).toEqual([])
+    } finally {
+      await releaseExtensions(live)
+    }
   })
 })
 

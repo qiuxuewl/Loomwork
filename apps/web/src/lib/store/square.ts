@@ -233,7 +233,7 @@ export async function squareFileText(hash: string): Promise<string> {
 // 弹窗打开时，操作结果只显示在发起它的位置（行内状态带、发布窗口、左栏任务卡、发布记录），
 // 不再另弹通知：同一结果在界面上只出现一次。
 
-export type SquareNoticeTone = 'accent' | 'success' | 'warning' | 'danger'
+export type SquareNoticeTone = 'accent' | 'success' | 'danger'
 
 export interface SquareNotice {
   id: number
@@ -261,7 +261,7 @@ export function dismissSquareNotice(id: number): void {
 
 export function pushSquareNotice(
   notice: Omit<SquareNotice, 'id'>,
-  durationMs = notice.tone === 'danger' || notice.tone === 'warning' ? 7000 : 5000,
+  durationMs = notice.tone === 'danger' ? 7000 : 5000,
 ): number {
   const id = nextNoticeId++
   setSquareNotices((list) => [...list.slice(-2), { id, ...notice }])

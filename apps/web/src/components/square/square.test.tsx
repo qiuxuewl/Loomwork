@@ -214,7 +214,7 @@ beforeAll(async () => {
               canvas: '分镜工作流/分镜工作流.canvas.json',
             }
           : id === 'sq_p1'
-            ? { type: 'done', message: '已安装插件 插件一，重启后加载' }
+            ? { type: 'done', message: '已安装插件 插件一' }
             : id === 'sq_mcp'
               ? { type: 'done', message: '已添加全局 MCP memory' }
               : { type: 'done', message: '已安装全局技能 发版流程' }
@@ -646,7 +646,7 @@ test('安装进行中关闭弹窗后在后台完成，全局通知送达且重�
   notices.close()
 })
 
-test('插件安装给出醒目重启提醒；MCP 安装后可直接前往配置；画布导入不自动关窗并提供打开画布入口', async () => {
+test('插件安装后显示安装结果；MCP 安装后可直接前往配置；画布导入不自动关窗并提供打开画布入口', async () => {
   const { default: SquareDialog } = await import('./SquareDialog.tsx')
   store.setWorkspace({ id: 'ws_sq', root: 'C:/ws', name: 'ws' })
   squareStore.setSquareOpen(true)
@@ -654,8 +654,8 @@ test('插件安装给出醒目重启提醒；MCP 安装后可直接前往配置�
 
   const pluginRow = await rowOf(view.host, '插件', '插件一')
   pluginRow.querySelector<HTMLButtonElement>('button.btn-ghost')!.click()
-  await until(() => pluginRow.querySelector('.square-status.warning') !== null)
-  expect(pluginRow.querySelector('.square-status.warning')?.textContent).toContain('重启后加载')
+  await until(() => pluginRow.querySelector('.square-status.accent') !== null)
+  expect(pluginRow.querySelector('.square-status.accent')?.textContent).toBe('已安装插件 插件一')
 
   const mcpRow = await rowOf(view.host, 'MCP', '本机记忆')
   mcpRow.querySelector<HTMLButtonElement>('button.btn-ghost')!.click()

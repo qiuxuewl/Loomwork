@@ -79,7 +79,7 @@ const GROUPS: Item[][] = [
       id: 'plugins',
       label: '插件',
       icon: IconPlug,
-      desc: '为模型提供工具，全局安装对所有工作区生效，重启后加载',
+      desc: '为模型提供工具，全局安装对所有工作区生效',
     },
     { id: 'schedules', label: '定时任务', icon: IconClock },
     { id: 'team', label: 'Agent Team', icon: IconUsers, desc: '多角色编排，作用域为当前工作区' },

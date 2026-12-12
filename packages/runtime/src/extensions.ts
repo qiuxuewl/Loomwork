@@ -6,7 +6,7 @@
  * 客户端会据此正常隐藏入口，缺陷因此无法被发现。
  */
 
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { globalScopeRoot, type ToolSpec } from '@qywork/agent'
 import { EFFORT_ORDER, isEffortLevel, type McpConfig, parseMcpConfig } from '@qywork/core'
@@ -93,16 +93,25 @@ interface Connection {
   registry: McpRegistry
   refs: number
 }
+/** 一次加载的插件：`fingerprint` 是加载时插件目录的指纹（`installedPlugins`），引用计数归零时停止其进程。 */
+interface Plugins {
+  fingerprint: string
+  registry: Promise<PluginRegistry>
+  refs: number
+}
 interface Entry {
   root: string
   key: string
   users: number
-  plugins: Promise<PluginRegistry>
+  /** 当前的插件；首次刷新之前为 null。缓存本身持有一份引用，替换或缓存释放时交还。 */
+  plugins: Plugins | null
   connections: Map<string, Connection>
   snapshot: Omit<Extensions, 'stop'> | null
   configKey: string
 }
 const shared = new Map<string, Entry>()
+/** 引用计数未归零的全部插件加载，含已被替换、仍有句柄持有的旧加载。`stopPluginsIn` 据此找到全部进程。 */
+const loadedPlugins = new Set<Plugins>()
 
 /**
  * 常驻持有方（`live`）传入的中止信号：服务停止时中止所有工作区在途与此后的加载，包括会话、设置页与
@@ -119,6 +128,51 @@ function cacheKey(root: string): string {
 async function releaseConnection(connection: Connection): Promise<void> {
   connection.refs--
   if (connection.refs === 0) await connection.registry.stopAll()
+}
+
+async function releasePlugins(plugins: Plugins): Promise<void> {
+  plugins.refs--
+  if (plugins.refs > 0) return
+  loadedPlugins.delete(plugins)
+  for (const plugin of (await plugins.registry).plugins) plugin.host?.stop()
+}
+
+/**
+ * 停止从插件目录 `dir` 启动的全部插件进程并等待退出。删除或覆盖该目录之前调用：插件进程的工作目录是插件目录，
+ * Windows 上进程退出之前删除该目录以 EBUSY 失败。持有旧加载的句柄随后调用该插件时返回「插件未启动」。
+ */
+export async function stopPluginsIn(dir: string): Promise<void> {
+  const same = (p: string) =>
+    process.platform === 'win32'
+      ? resolve(p).toLowerCase() === resolve(dir).toLowerCase()
+      : resolve(p) === resolve(dir)
+  const registries = await Promise.all([...loadedPlugins].map((p) => p.registry))
+  await Promise.all(
+    registries
+      .flatMap((r) => r.plugins)
+      .filter((plugin) => same(plugin.dir))
+      .map((plugin) => plugin.host?.stopAndWait()),
+  )
+}
+
+/**
+ * 插件目录的指纹：各插件目录名与其清单的修改时刻。安装、卸载与覆盖安装都改变它，刷新时据此重新加载插件。
+ * 不要只比较目录名：覆盖安装同一 id 时目录名不变。
+ */
+async function installedPlugins(): Promise<string> {
+  const dir = globalPluginsDir()
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  const names = entries
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name)
+    .sort()
+  const stamps = await Promise.all(
+    names.map(
+      async (name) =>
+        (await stat(join(dir, name, 'qywork.plugin.json')).catch(() => null))?.mtimeMs ?? null,
+    ),
+  )
+  return JSON.stringify(names.map((name, i) => [name, stamps[i]]))
 }
 
 async function refreshEntry(
@@ -146,8 +200,20 @@ async function refreshEntry(
           )
           .map(([name]) => name),
       )
-      if (entry.snapshot && entry.configKey === configKey && retry.size === 0) return
-      const plugins = await entry.plugins
+      const installed = await installedPlugins()
+      const pluginsChanged = entry.plugins?.fingerprint !== installed
+      if (entry.snapshot && entry.configKey === configKey && retry.size === 0 && !pluginsChanged)
+        return
+      const retiredPlugins = pluginsChanged ? entry.plugins : null
+      if (pluginsChanged) {
+        entry.plugins = {
+          fingerprint: installed,
+          registry: loadInstalledPlugins(entry.root, onLog, signal),
+          refs: 1,
+        }
+        loadedPlugins.add(entry.plugins)
+      }
+      const plugins = await entry.plugins!.registry
       const connections = new Map<string, Connection>()
       const resolved = await Promise.all(
         Object.entries(config.servers)
@@ -201,8 +267,11 @@ async function refreshEntry(
         mcpConfig: config,
         toolSpecs,
       }
-      // 当前连接的持有权已转移；旧会话仍持有的连接只由它们自己的 release 关闭。
-      const closed = await Promise.allSettled(retired.map(releaseConnection))
+      // 当前连接与插件的持有权已转移；旧会话仍持有的连接与插件只由它们自己的 release 关闭。
+      const closed = await Promise.allSettled([
+        ...retired.map(releaseConnection),
+        ...(retiredPlugins ? [releasePlugins(retiredPlugins)] : []),
+      ])
       for (const result of closed)
         if (result.status === 'rejected')
           mcp.failures.push({
@@ -236,7 +305,7 @@ export async function acquireExtensions(
       root: workspaceRoot,
       key,
       users: 0,
-      plugins: loadInstalledPlugins(workspaceRoot, onLog, loading),
+      plugins: null,
       connections: new Map(),
       snapshot: null,
       configKey: '',
@@ -246,19 +315,25 @@ export async function acquireExtensions(
   const owner = entry
   owner.users++
   let held: Connection[] = []
+  let heldPlugins: Plugins | null = null
   let released: Promise<void> | null = null
   const release = (): Promise<void> => {
     if (released) return released
     if (live && lifetime === signal) lifetime = undefined
     released = (async () => {
-      const results = await Promise.allSettled(held.map(releaseConnection))
+      const results = await Promise.allSettled([
+        ...held.map(releaseConnection),
+        ...(heldPlugins ? [releasePlugins(heldPlugins)] : []),
+      ])
       owner.users--
       if (owner.users === 0) {
         if (shared.get(key) === owner) shared.delete(key)
         results.push(
-          ...(await Promise.allSettled([...owner.connections.values()].map(releaseConnection))),
+          ...(await Promise.allSettled([
+            ...[...owner.connections.values()].map(releaseConnection),
+            ...(owner.plugins ? [releasePlugins(owner.plugins)] : []),
+          ])),
         )
-        for (const plugin of (await owner.plugins).plugins) plugin.host?.stop()
       }
       const errors = results.filter((r) => r.status === 'rejected').map((r) => r.reason)
       if (errors.length) throw new AggregateError(errors, '扩展资源关闭失败')
@@ -271,6 +346,8 @@ export async function acquireExtensions(
     if (!live) {
       held = [...owner.connections.values()]
       for (const connection of held) connection.refs++
+      heldPlugins = owner.plugins
+      if (heldPlugins) heldPlugins.refs++
     }
     return {
       get plugins() {

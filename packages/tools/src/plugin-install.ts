@@ -33,7 +33,7 @@ export const installPluginTool: ToolSpec = {
     '回复以 message 事件返回 {type:"qywork",id,ok,result} 或 {type:"qywork",id,ok:false,error}。' +
     'method：tool.call（params {tool,args}，调用本插件 contributes.tools 中的工具，result 为工具返回值）、' +
     'panel.open（params {path}，在面板打开工作区文件）、composer.insert（params {text}，把文字放入输入框）。' +
-    '页面调用的工具最迟在 Loomwork 重启后加载，尚未加载时调用返回该原因。',
+    '插件加载失败时页面调用工具返回失败原因。',
   parameters: {
     type: 'object',
     properties: {

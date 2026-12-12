@@ -107,7 +107,7 @@ export function PluginsPanel() {
       void act(
         id,
         () => uninstallPlugin(id),
-        () => `已卸载 ${id}，重启后生效。`,
+        () => `已卸载 ${id}。`,
       ),
   })
 
@@ -115,10 +115,7 @@ export function PluginsPanel() {
     act(
       'install',
       () => installPlugin(path),
-      (r: { id: string }) =>
-        // 说明「已安装但尚未生效」：插件在服务启动时加载，不支持热插拔。
-        // 不写这句时，安装后发现工具列表未变化，会被当作安装失败。
-        `已安装 ${r.id}。插件在服务启动时加载，重启后生效。`,
+      (r: { id: string }) => `已安装 ${r.id}。`,
     )
 
   /** 选择本机上已存在的插件目录，选择后立即安装。 */

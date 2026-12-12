@@ -408,6 +408,17 @@ export class PluginHost {
     const timer = setTimeout(() => proc.kill('SIGKILL'), 2000)
     timer.unref?.()
   }
+
+  /**
+   * 停止并等待进程退出。删除或覆盖插件目录之前调用：进程的工作目录是插件目录，
+   * Windows 上进程退出之前删除该目录以 EBUSY 失败。
+   */
+  async stopAndWait(): Promise<void> {
+    const proc = this.proc
+    this.stop()
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) return
+    await new Promise<void>((done) => proc.once('exit', () => done()))
+  }
 }
 
 /**

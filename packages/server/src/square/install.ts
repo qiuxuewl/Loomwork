@@ -38,7 +38,12 @@ import {
   savePet,
 } from '@qywork/runtime'
 import { importSkills, skillDirInLayer, skillNamesInLayer } from '@qywork/tools'
-import { copyPluginDir, installedPluginIds, readPluginDir } from '../api/plugins.ts'
+import {
+  copyPluginDir,
+  installedPluginIds,
+  readPluginDir,
+  removePluginDir,
+} from '../api/plugins.ts'
 import type { CanvasService } from '../canvas/service.ts'
 import type { CloudAccount } from '../cloud/account.ts'
 import { stageSnapshot } from './files.ts'
@@ -130,7 +135,7 @@ const INSTALLERS: Record<InstallableKind, Installer> = {
       }
       const done = await copyPluginDir(dir, found.id, { replace: false })
       return done.ok
-        ? { ok: true, message: `已安装插件 ${found.name}，重启后加载` }
+        ? { ok: true, message: `已安装插件 ${found.name}` }
         : { ok: false, status: 422, error: done.error ?? '安装失败' }
     }),
 
@@ -236,8 +241,8 @@ const UNINSTALLERS: Record<
     if (!(await installedPluginIds()).includes(name)) {
       return { ok: false, status: 404, error: `未安装插件 ${name}` }
     }
-    await rm(join(globalPluginsDir(), name), { recursive: true, force: true })
-    return { ok: true, message: `已卸载插件 ${name}，重启后生效` }
+    await removePluginDir(join(globalPluginsDir(), name))
+    return { ok: true, message: `已卸载插件 ${name}` }
   },
   async skill(name, workspaceRoot) {
     const dir = await skillDirInLayer(workspaceRoot, 'global', name)

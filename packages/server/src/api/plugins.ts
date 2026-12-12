@@ -16,10 +16,10 @@
  */
 
 import { cp, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { parseManifest } from '@qywork/core'
 import type { PluginRegistry } from '@qywork/plugins'
-import { globalPluginsDir, pluginToolPrefix } from '@qywork/runtime'
+import { globalPluginsDir, pluginToolPrefix, stopPluginsIn } from '@qywork/runtime'
 import { listWorkbenches } from '../plugin-ui.ts'
 import { type ApiHandler, json } from './types.ts'
 
@@ -105,6 +105,12 @@ export async function installedPluginIds(): Promise<string[]> {
   return readdir(globalPluginsDir()).catch(() => [])
 }
 
+/** 删除一个已安装插件的目录：先停止从该目录启动的插件进程，否则 Windows 上删除以 EBUSY 失败。 */
+export async function removePluginDir(dir: string): Promise<void> {
+  await stopPluginsIn(dir)
+  await rm(dir, { recursive: true, force: true })
+}
+
 /** 把校验过的目录复制到全局插件目录。调用方负责事先征得用户同意。 */
 export async function copyPluginDir(
   src: string,
@@ -117,7 +123,7 @@ export async function copyPluginDir(
   // 源目录即目标目录时直接返回：说明指定的是已安装的插件。
   if (resolve(src) === resolve(dest)) return { ok: true }
   // 覆盖前先完整删除：`cp` 不会移除旧版本中多出的文件，两个版本的文件会混合存在。
-  if (exists) await rm(dest, { recursive: true, force: true })
+  if (exists) await removePluginDir(dest)
   await mkdir(dirname(dest), { recursive: true })
   await cp(src, dest, { recursive: true })
   return { ok: true }
@@ -154,8 +160,8 @@ export const handlePluginsApi: ApiHandler = async (url, req, d) => {
    * 经过同一套权限检查。调用由用户在页面上的操作发起，因此不再经过模型调用时的权限审批。
    * 调用身份中没有会话与轮次：宿主能力的路径裁决只依据插件 id 与项目根目录。
    *
-   * 扩展缓存对启动项目常驻，插件安装后要到下次启动才加载其工具；此时返回 409 并写明原因，
-   * 页面本身不受影响（页面文件不经扩展缓存，见 `plugin-ui.ts`）。
+   * 插件目录变化后，取得扩展时重新加载插件（`runtime/extensions.ts` 的 `installedPlugins`）。
+   * 已安装而加载失败的插件返回 409 与失败原因；页面本身不受影响（页面文件不经扩展缓存，见 `plugin-ui.ts`）。
    */
   const call = /^\/api\/plugins\/([^/]+)\/call$/.exec(p)
   if (call && req.method === 'POST') {
@@ -173,9 +179,9 @@ export const handlePluginsApi: ApiHandler = async (url, req, d) => {
     try {
       const plugin = ext.plugins.plugins.find((pl) => pl.manifest.id === id)
       if (!plugin) {
-        const installed = (await stat(join(globalPluginsDir(), id)).catch(() => null)) !== null
-        return installed
-          ? json({ error: '插件的工具尚未加载，重启 Loomwork 后可用' }, 409)
+        const failure = ext.plugins.failures.find((f) => basename(f.dir) === id)
+        return failure
+          ? json({ error: `插件加载失败：${failure.reason}` }, 409)
           : json({ error: `插件不存在：${id}` }, 404)
       }
       if (!plugin.host || !plugin.manifest.contributes.tools?.some((t) => t.name === tool)) {
@@ -245,7 +251,7 @@ export const handlePluginsApi: ApiHandler = async (url, req, d) => {
     const target = join(globalPluginsDir(), id)
     if (!(await stat(target).catch(() => null)))
       return json({ error: 'not found', message: '插件不存在' }, 404)
-    await rm(target, { recursive: true, force: true })
+    await removePluginDir(target)
     return json({ ok: true })
   }
 

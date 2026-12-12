@@ -99,6 +99,7 @@ export {
   pluginToolPrefix,
   refreshExtensions,
   releaseExtensions,
+  stopPluginsIn,
   toolNamePrefix,
 } from './extensions.ts'
 // 目标评估：服务端每轮收尾与 `qy exec` 的目标循环共用同一个评估

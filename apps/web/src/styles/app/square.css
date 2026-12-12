@@ -298,10 +298,6 @@
   background: var(--accent-soft);
   color: var(--accent);
 }
-.square-status.warning {
-  background: color-mix(in srgb, var(--warning) 12%, transparent);
-  color: var(--warning);
-}
 .square-status.danger {
   background: var(--danger-soft);
   color: var(--danger);
@@ -1517,9 +1513,6 @@
 }
 .square-toast.success .square-toast-dot {
   background: var(--success);
-}
-.square-toast.warning .square-toast-dot {
-  background: var(--warning);
 }
 .square-toast.danger .square-toast-dot {
   background: var(--danger);

@@ -28,7 +28,7 @@ import {
 export interface ActionOutcome {
   ok: boolean
   text: string
-  tone: 'accent' | 'warning' | 'danger'
+  tone: 'accent' | 'danger'
   actionLabel?: string
   onAction?: () => void
   /** 失败时是否提供「重试」。 */
@@ -79,7 +79,6 @@ function makeInstall(
   label: string,
   opts?: {
     uninstall?: true
-    tone?: 'accent' | 'warning'
     nextAction?: (res: {
       message: string
       canvas?: string
@@ -114,7 +113,7 @@ function makeInstall(
       return {
         ok: true,
         text: res.message,
-        tone: opts?.tone ?? 'accent',
+        tone: 'accent',
         ...(next ? { actionLabel: next.label, onAction: next.run } : {}),
       }
     },
@@ -141,7 +140,7 @@ export const ACTIONS: Record<SquareKind, SquareAction> = {
           }
         : undefined,
   }),
-  plugin: makeInstall('安装', { uninstall: true, tone: 'warning' }),
+  plugin: makeInstall('安装', { uninstall: true }),
   skill: makeInstall('安装', { uninstall: true }),
   mcp: makeInstall('添加', {
     uninstall: true,
@@ -342,7 +341,7 @@ export function createActionRunner(
     let missing = false
     try {
       const res = await uninstallSquareItem(id)
-      outcome = { ok: true, text: res.message, tone: kind === 'plugin' ? 'warning' : 'accent' }
+      outcome = { ok: true, text: res.message, tone: 'accent' }
     } catch (e) {
       outcome = failed(e, '卸载失败')
       missing = e instanceof ApiError && e.status === 404
