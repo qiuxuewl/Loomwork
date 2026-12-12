@@ -41,6 +41,10 @@ const SAVED = {
     tabs: [tab('bt_7', 'browser', '甲', { url: 'http://a.test/', live: true })],
     page: { tab: 'bt_7' },
   },
+  ws_restore_retry: {
+    tabs: [tab('bt_8', 'browser', '乙', { url: 'http://b.test/', live: true })],
+    page: { tab: 'bt_8' },
+  },
 }
 
 beforeAll(async () => {
@@ -212,11 +216,55 @@ test('恢复的浏览器页新建失败时显示原因，页签保留', async ()
     () => host.querySelector('.web-error') !== null,
     () => host.innerHTML,
   )
-  expect(host.querySelector('.web-error')?.textContent).toBe(
+  // 原因之后是「重试」按钮，只比较原因一段。
+  expect(host.querySelector('.web-error')?.firstChild?.textContent).toBe(
     '无法打开页面：只能打开 HTTP、HTTPS 或本地文件',
   )
   const store = await import('../../lib/store/index.ts')
   expect(store.panelTabs()).toMatchObject([{ kind: 'browser', title: '甲', live: false }])
+})
+
+/** 原始失败形状：新建失败后只显示原因，只有收起面板再展开才会再次新建。 */
+test('恢复的浏览器页新建失败后点击重试再次新建，成功后换为宿主的页', async () => {
+  await stubApi()
+  const opens: unknown[] = []
+  const opened = {
+    tabId: 'bt_9',
+    url: 'http://b.test/',
+    title: '乙',
+    workspaceId: 'ws_restore_retry',
+    createdSeq: 1,
+    zoom: 1,
+    canGoBack: false,
+    canGoForward: false,
+    openerTabId: null,
+    hidden: false,
+  }
+  await asShell([], (cmd, args) => {
+    if (cmd === 'browser_open') {
+      opens.push(args)
+      return opens.length === 1 ? Promise.reject('宿主未就绪') : Promise.resolve(opened)
+    }
+    if (cmd === 'browser_tabs') return Promise.resolve(opens.length > 1 ? [opened] : [])
+    return undefined
+  })
+  const host = await mount('ws_restore_retry')
+  await waitFor(
+    () => host.querySelector('.web-error')?.textContent?.includes('宿主未就绪') === true,
+    () => host.innerHTML,
+  )
+  const retry = [...host.querySelectorAll<HTMLButtonElement>('.web-error button')].find(
+    (b) => b.textContent === '重试',
+  )
+  expect(retry).toBeDefined()
+  retry!.click()
+  await waitFor(
+    () => host.querySelector('.web-bar') !== null,
+    () => `${host.innerHTML} ${JSON.stringify(opens)}`,
+  )
+  expect(opens).toHaveLength(2)
+  const store = await import('../../lib/store/index.ts')
+  expect(store.panelTabs().map((t) => t.id)).toEqual(['bt_9'])
 })
 
 /**

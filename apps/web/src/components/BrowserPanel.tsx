@@ -224,15 +224,18 @@ export default function BrowserPanel(props: { id: string; visible: boolean }) {
  * 应用启动时恢复、宿主中尚无对应页面的页。该页显示且宿主可用时按记录的地址新建页面（`loadRestoredTab`），
  * 成功后页签换为宿主的页，本组件随之卸载。宿主可用之前保持空白；宿主报告没有可用浏览器或新建失败时显示原因。
  *
- * 只请求一次：失败后不随宿主状态变化自动重试，重新显示该页（收起后再展开面板）时重新挂载并再次请求。
+ * 每次显示只请求一次：失败后不随宿主状态变化自动重试，由「重试」再次请求。
  */
 function RestoredPage(props: { id: string }) {
   const [error, setError] = createSignal('')
-  let requested = false
+  /** 「重试」的次数。每个值只请求一次。 */
+  const [attempt, setAttempt] = createSignal(0)
+  let requested = -1
   createEffect(() => {
+    const n = attempt()
     const wsId = workspace()?.id
-    if (requested || !wsId || activePanelTab() !== props.id || !browserReady()) return
-    requested = true
+    if (requested === n || !wsId || activePanelTab() !== props.id || !browserReady()) return
+    requested = n
     loadRestoredTab(wsId, props.id).catch((e: unknown) =>
       setError(`无法打开页面：${e instanceof Error ? e.message : String(e)}`),
     )
@@ -240,7 +243,24 @@ function RestoredPage(props: { id: string }) {
   return (
     <div class="web-panel">
       <Show when={error() || browserUnavailableText()}>
-        {(e) => <p class="web-error">{e()}</p>}
+        {(e) => (
+          <p class="web-error">
+            {e()}
+            <Show when={error()}>
+              {' '}
+              <button
+                class="btn-ghost sm"
+                type="button"
+                onClick={() => {
+                  setError('')
+                  setAttempt((n) => n + 1)
+                }}
+              >
+                重试
+              </button>
+            </Show>
+          </p>
+        )}
       </Show>
     </div>
   )
