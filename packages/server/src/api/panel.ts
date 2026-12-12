@@ -5,6 +5,8 @@
  * - `POST /api/panel/tabs`：`{ kind: 'canvas' | 'file', path, title }` 或 `{ kind: 'plugin', workbench, title }`，打开一页并返回它；
  *   id 按 `sharedPanelTabId` 生成，同一对象已打开时不变。
  * - `DELETE /api/panel/tabs?id=`：关闭一页。
+ * - `POST /api/panel/move`：`{ from, to, title }`，文件或目录被重命名（`to` 为新路径）或删除（`to` 为 null）之后，
+ *   指向它或其中文件的页整体改为新路径或关闭（`movePanelPaths`），只推送一次清单。
  * - `POST /api/panel/viewing`：`{ path }`，记录最近查看的文件。
  * - `DELETE /api/panel/viewing?path=`：最近查看的是该文件时清空。
  */
@@ -14,6 +16,7 @@ import {
   clearViewing,
   closePanelTab,
   listPanelTabs,
+  movePanelPaths,
   openPanelTab,
   type Store,
   type StoredPanelTab,
@@ -66,6 +69,16 @@ export const handlePanelApi: ApiHandler = async (url, req, d) => {
       return json({ ok: true })
     }
     return null
+  }
+  if (url.pathname === '/api/panel/move' && req.method === 'POST') {
+    const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
+    const from = text(body?.from)
+    const removed = body?.to === null
+    const to = removed ? null : text(body?.to)
+    const title = text(body?.title) ?? ''
+    if (!from || (!removed && (!to || !title))) return invalid()
+    if (movePanelPaths(d.store, d.workspaceId, from, to, title)) publishPanelTabs(d.store, d.bus)
+    return json({ ok: true })
   }
   if (url.pathname === '/api/panel/viewing') {
     if (req.method === 'POST') {

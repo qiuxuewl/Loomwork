@@ -294,6 +294,46 @@ describe('已打开的文件随上级目录同步', () => {
       () => `${store.openFile()}`,
     )
   })
+
+  /** 原始失败形状：重命名或删除上级目录之后，画布与文件预览页签仍指向已不存在的路径。 */
+  test('重命名与删除上级目录：其中文件的预览页签随之改为新路径或关闭', async () => {
+    let current = TREE
+    const { host, store, requests } = await mount({
+      tree: () => current,
+      rename: () => {
+        current = { nodes: [dir('notes', [file('notes/a.md')])] }
+        return { node: dir('notes') }
+      },
+      remove: () => ({ ok: true }),
+    })
+    store.openFileTab('docs/a.md')
+    store.setSidePanel('files')
+    const filePaths = () => store.panelTabs().flatMap((t) => (t.kind === 'file' ? [t.path] : []))
+    expect(filePaths()).toEqual(['docs/a.md'])
+    await waitFor(
+      () => !!host.querySelector('[data-path="docs"]'),
+      () => tree(host),
+    )
+    menu(host, row(host, 'docs'), '重命名')
+    const input = host.querySelector<HTMLInputElement>('.tree-edit-input')!
+    type(input, 'notes')
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await waitFor(
+      () => filePaths()[0] === 'notes/a.md',
+      () => JSON.stringify(filePaths()),
+    )
+    expect(requests).toContainEqual({ path: '/api/panel/move', method: 'POST' })
+    await waitFor(
+      () => !!host.querySelector('[data-path="notes"]'),
+      () => tree(host),
+    )
+    menu(host, row(host, 'notes'), '删除')
+    confirmButton()!.click()
+    await waitFor(
+      () => filePaths().length === 0,
+      () => JSON.stringify(filePaths()),
+    )
+  })
 })
 
 describe('按名称搜索', () => {

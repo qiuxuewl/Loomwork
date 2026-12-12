@@ -135,6 +135,7 @@ export {
   clearViewing,
   closePanelTab,
   listPanelTabs,
+  movePanelPaths,
   openPanelTab,
   type StoredPanelTab,
   setViewing,

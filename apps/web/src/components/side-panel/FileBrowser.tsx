@@ -11,9 +11,13 @@ import {
 import { createRefreshKey, loaded, suspendUntil } from '../../lib/resource.ts'
 import { SET_CODEC, sessionSignal } from '../../lib/session.ts'
 import {
+  CANVAS_SUFFIX,
+  canvasTitle,
   client,
   explainApiError,
   fileRevealRequest,
+  fileTabTitle,
+  followMovedPath,
   forgetViewing,
   openFile,
   openFileInPanel,
@@ -280,6 +284,14 @@ export function FileBrowser() {
             if (open === job.path && node.kind === 'file') openFileInPanel(node.path)
             else if (open?.startsWith(`${job.path}/`))
               setOpenFile(`${node.path}${open.slice(job.path.length)}`)
+            // 画布与文件预览页签同样改为新路径。
+            followMovedPath(
+              job.path,
+              node.path,
+              node.path.toLowerCase().endsWith(CANVAS_SUFFIX)
+                ? canvasTitle(node.path)
+                : fileTabTitle(node.path),
+            )
           } else if (make) {
             const path = make.dir ? `${make.dir}/${name}` : name
             const { node } = await client.api<{ node: FileNode }>('/api/files/create', {
@@ -321,6 +333,8 @@ export function FileBrowser() {
           setOpenFile(null)
           forgetViewing(open)
         }
+        // 指向它或其中文件的画布与文件预览页签一并关闭。
+        followMovedPath(node.path, null, '')
         if (selected()?.path === node.path) setSelected(null)
       })
       .catch((err) => setActionError(`无法删除 ${node.path}：${explainApiError(err, '删除失败')}`))

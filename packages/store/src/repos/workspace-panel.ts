@@ -6,7 +6,7 @@
  * - 关闭画布或文件页签时，该文件若是最近查看的文件则一并清空：页签已关闭，「这个画布」不再指它。
  */
 
-import type { SharedPanelTab } from '@qywork/core'
+import { type SharedPanelTab, sharedPanelTabId } from '@qywork/core'
 import type { Store } from '../db.ts'
 
 /** 落盘的页签：`SharedPanelTab` 去掉工作区，工作区由所在的行确定。 */
@@ -71,6 +71,40 @@ export function closePanelTab(store: Store, workspaceId: string, id: string): bo
   )
   if (gone.kind !== 'plugin') clearViewing(store, workspaceId, gone.path)
   return true
+}
+
+/**
+ * 文件或目录 `from` 重命名为 `to`（`to` 为 null 表示已删除）：路径等于 `from` 或位于其下的画布与文件页签原位改为新路径，
+ * 删除时关闭；路径等于 `from` 的页标题改为 `title`，其余页的文件名不变，标题不变。最近查看的文件随之改为新路径或清空。
+ * 界面的本端投影按同一规则更新（web `ui.ts` 的 `moveSharedTabs`）。返回清单是否变化。
+ */
+export function movePanelPaths(
+  store: Store,
+  workspaceId: string,
+  from: string,
+  to: string | null,
+  title: string,
+): boolean {
+  const under = (path: string) => path === from || path.startsWith(`${from}/`)
+  const moveTo = (path: string) => (to === null ? null : `${to}${path.slice(from.length)}`)
+  const viewing = viewingOf(store, workspaceId)
+  if (viewing !== null && under(viewing)) {
+    const next = moveTo(viewing)
+    if (next === null) clearViewing(store, workspaceId, viewing)
+    else setViewing(store, workspaceId, next)
+  }
+  const tabs = readTabs(store, workspaceId)
+  let changed = false
+  const next = tabs.flatMap((t): StoredPanelTab[] => {
+    if (t.kind === 'plugin' || !under(t.path)) return [t]
+    changed = true
+    const path = moveTo(t.path)
+    if (path === null) return []
+    const id = sharedPanelTabId({ kind: t.kind, path })
+    return [{ ...t, id, path, title: t.path === from ? title : t.title }]
+  })
+  if (changed) writeTabs(store, workspaceId, next)
+  return changed
 }
 
 /** 记录最近查看的文件（工作区相对路径）。 */

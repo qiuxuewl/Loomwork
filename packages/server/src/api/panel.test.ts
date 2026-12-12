@@ -83,6 +83,22 @@ test('最近查看：记录后可读取；关闭该画布的页签时清空；�
   expect(viewingOf(store, workspaceId)).toBeNull()
 })
 
+/** 原始失败形状：重命名或删除上级目录之后，页签仍指向已不存在的路径。 */
+test('文件或目录重命名与删除：其中文件的页签整体改为新路径或关闭，只广播一次', async () => {
+  fresh()
+  await call('/api/panel/tabs', post({ kind: 'file', path: '稿/a.md', title: 'a.md' }))
+  await call('/api/panel/tabs', post({ kind: 'file', path: '稿/b.md', title: 'b.md' }))
+  events = []
+  expect(
+    (await call('/api/panel/move', post({ from: '稿', to: '初稿', title: '初稿' }))).status,
+  ).toBe(200)
+  expect(events.filter((e) => e.type === 'panel.tabs')).toHaveLength(1)
+  expect(published()).toEqual(['file-初稿/a.md', 'file-初稿/b.md'])
+  await call('/api/panel/move', post({ from: '初稿', to: null }))
+  expect(published()).toEqual([])
+  expect((await call('/api/panel/move', post({ from: '初稿' }))).status).toBe(400)
+})
+
 test('参数不合法时返回 400 且不写入', async () => {
   fresh()
   expect((await call('/api/panel/tabs', post({ kind: 'terminal', title: 't' }))).status).toBe(400)

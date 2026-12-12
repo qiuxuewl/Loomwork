@@ -650,6 +650,35 @@ export function syncSharedTabs(tabs: readonly SharedPanelTab[]): void {
   }
 }
 
+/**
+ * 文件或目录 `from` 重命名为 `to`（`to` 为 null 表示已删除）之后，当前工作区中路径等于 `from` 或位于其下的画布与文件页签
+ * 原位改为新路径，删除时关闭；显示中的页随之改为新路径的页，被关闭时改为相邻页。
+ * 路径等于 `from` 的页（被重命名的正是该文件）标题改为 `title`；只改上级目录时文件名不变，标题不变。
+ * 只更新本端的投影，规则与电脑上的清单相同（store 的 `movePanelPaths`），由 `panel-share.ts` 通知服务端。
+ */
+export function moveSharedTabs(from: string, to: string | null, title: string): void {
+  const wsId = workspace()?.id
+  if (!wsId) return
+  const cur = panelOf(wsId)
+  const gone: PanelTab[] = []
+  const moved = new Map<string, string>()
+  const tabs = cur.tabs.flatMap((t): PanelTab[] => {
+    if (t.kind !== 'canvas' && t.kind !== 'file') return [t]
+    if (t.path !== from && !t.path.startsWith(`${from}/`)) return [t]
+    gone.push(t)
+    if (to === null) return []
+    const path = `${to}${t.path.slice(from.length)}`
+    const id = sharedPanelTabId({ kind: t.kind, path })
+    moved.set(t.id, id)
+    return [{ ...t, id, path, title: t.path === from ? title : t.title }]
+  })
+  if (!gone.length) return
+  const active = activeTabOf(cur)
+  const follow = active === null ? undefined : moved.get(active)
+  updatePanel(wsId, () => ({ tabs, page: follow ? { tab: follow } : pageWithout(cur, gone) }))
+  for (const t of gone) disposeTab(t.id)
+}
+
 /** 从页 id 解析会话 id。`openConversationTab` 是唯一的生产者。 */
 export function tabConversationId(tabId: string): string {
   return tabId.slice('conversation-'.length)

@@ -13,6 +13,7 @@ import { createEffect, on } from 'solid-js'
 import { client } from './client.ts'
 import { setState, state } from './state.ts'
 import {
+  moveSharedTabs,
   panelTabs,
   removePanelTab,
   SHARED_KINDS,
@@ -51,9 +52,22 @@ export function openCanvasTab(path: string, title: string): void {
   share({ kind: 'canvas', path, title })
 }
 
+/** 文件预览页的标题：文件名。 */
+export const fileTabTitle = (path: string): string => path.split('/').pop() ?? path
+
 /** 打开文件预览页。页签标题是文件名，创建后不再修改。 */
 export function openFileTab(path: string): void {
-  share({ kind: 'file', path, title: path.split('/').pop() ?? path })
+  share({ kind: 'file', path, title: fileTabTitle(path) })
+}
+
+/**
+ * 文件或目录被重命名（`to` 为新路径）或删除（`to` 为 null）之后，同步指向它或其中文件的画布与文件页签（`moveSharedTabs`），
+ * 电脑上的清单经一次请求整体改变（`/api/panel/move`），其余客户端随之同步。`title` 是被重命名的文件的页签标题。
+ * 不要改为逐页关闭再打开：每次请求之后都推送一次清单，中途的清单使本端显示中的页被移除。
+ */
+export function followMovedPath(from: string, to: string | null, title: string): void {
+  moveSharedTabs(from, to, title)
+  notify('/api/panel/move', { method: 'POST', body: JSON.stringify({ from, to, title }) }, '页签')
 }
 
 /** 打开工作台页。 */

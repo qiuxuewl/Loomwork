@@ -1,6 +1,6 @@
 /**
  * 覆盖 `workspace-panel.ts`：共享页签按工作区记录、同一 id 只有一页、关闭页签时清空指向它的最近查看文件、
- * 已移除的工作区不列出。原始失败形状：页签记在各客户端，电脑上打开的画布不在手机的页签中，手机发出的消息也不带它。
+ * 文件或目录重命名与删除之后页签随之改变、已移除的工作区不列出。原始失败形状：页签记在各客户端，电脑上打开的画布不在手机的页签中，手机发出的消息也不带它。
  */
 
 import { expect, test } from 'bun:test'
@@ -9,6 +9,7 @@ import {
   clearViewing,
   closePanelTab,
   listPanelTabs,
+  movePanelPaths,
   openPanelTab,
   setViewing,
   viewingOf,
@@ -70,6 +71,34 @@ test('关闭页签：清单移除该页；它是最近查看的文件时一并�
   expect(viewingOf(store, a)).toBeNull()
   expect(closePanelTab(store, a, 'canvas-x.canvas.json')).toBe(false)
   expect(listPanelTabs(store)).toEqual([])
+  store.close()
+})
+
+/** 原始失败形状：重命名或删除上级目录之后，页签仍指向已不存在的路径。 */
+test('重命名上级目录：其中的页原位改为新路径、标题不变；重命名文件本身：标题改为新名称；删除：关闭', () => {
+  const { store, a } = fresh()
+  openPanelTab(store, a, { id: 'file-稿/a.md', kind: 'file', path: '稿/a.md', title: 'a.md' })
+  openPanelTab(store, a, { id: 'file-稿件.md', kind: 'file', path: '稿件.md', title: '稿件.md' })
+  openPanelTab(store, a, {
+    id: 'canvas-稿/b.canvas.json',
+    kind: 'canvas',
+    path: '稿/b.canvas.json',
+    title: 'b',
+  })
+  setViewing(store, a, '稿/a.md')
+  expect(movePanelPaths(store, a, '稿', '初稿', '')).toBe(true)
+  expect(listPanelTabs(store).map((t) => [t.id, t.title])).toEqual([
+    ['file-初稿/a.md', 'a.md'],
+    ['file-稿件.md', '稿件.md'],
+    ['canvas-初稿/b.canvas.json', 'b'],
+  ])
+  expect(viewingOf(store, a)).toBe('初稿/a.md')
+  expect(movePanelPaths(store, a, '初稿/a.md', '初稿/c.md', 'c.md')).toBe(true)
+  expect(listPanelTabs(store)[0]).toMatchObject({ id: 'file-初稿/c.md', title: 'c.md' })
+  expect(movePanelPaths(store, a, '初稿', null, '')).toBe(true)
+  expect(listPanelTabs(store).map((t) => t.id)).toEqual(['file-稿件.md'])
+  expect(viewingOf(store, a)).toBeNull()
+  expect(movePanelPaths(store, a, '初稿', null, '')).toBe(false)
   store.close()
 })
 
