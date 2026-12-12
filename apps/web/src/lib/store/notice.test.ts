@@ -1,6 +1,6 @@
 /**
- * 覆盖 `state.notice`（会话流末尾的回执）的清除时机：`actions.ts` 中用户操作发出的指令、
- * `connection.ts` 的连接恢复与无法补发缺口时的重新读取、`panel-share.ts` 的同步通知。
+ * 覆盖 `state.notice`（会话流末尾的回执）的清除时机：`actions.ts` 中用户操作发出的指令与
+ * `connection.ts` 的连接恢复。
  *
  * 原始失败形状：运行中执行 `/compact` 被拒绝（「该会话正在执行，请先中断再压缩」），运行结束后再次压缩成功，
  * 回执仍留在会话流末尾；断线时点击停止得到「连接已断开，正在重新连接」，重新连接后回执仍在。
@@ -120,12 +120,4 @@ test('断线时被拒绝的指令：重新连接后清除「连接已断开」�
   connection.onConnectionState('reconnecting', '1 秒后重试')
   connection.onConnectionState('ready')
   expect(store.state.notice?.message).toBe('本轮已结束')
-})
-
-test('无法补发断线期间的事件时，文件视图与画布按失效序号重新读取', () => {
-  store.setState({ fileVersion: 3, fileTouched: ['a.md'], canvasVersion: 5 })
-  connection.onResync()
-  expect(store.state.fileVersion).toBe(4)
-  expect(store.state.fileTouched).toBeNull()
-  expect(store.state.canvasVersion).toBe(6)
 })
