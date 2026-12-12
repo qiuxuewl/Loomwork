@@ -517,16 +517,28 @@ export async function exportActiveConversation(): Promise<'saved' | 'cancelled'>
 /** 删除运行中的会话时等待其停止的上限。到期仍未停止时照常发出删除，由服务端以 409 拒绝并说明原因。 */
 const STOP_BEFORE_DELETE_MS = 15_000
 
+/** 进行中的删除，按会话 id。 */
+const deleting = new Map<string, Promise<string | null>>()
+
 /**
  * 删除：服务端执行硬删除，消息、run、步骤一并删除。
  *
  * 会话正在执行（含运行中的子 agent）时先停止，等忙态解除后再删除：服务端拒绝删除忙碌的会话，
  * 不先停止时用户须先手动停止、等待其结束再删除。停止经由与输入区「停止」相同的指令。
+ * 等待期间再次删除同一会话时返回同一次删除的结果，不发出第二次请求：第二次请求在第一次之后到达，返回 404。
  *
  * 返回值是回收失败的提示，不是删除失败：此时会话已不在账本中。
  * 两者合并为一个异常时界面显示「删除失败」，再次删除返回 404。
  */
-export async function deleteConversation(id: string): Promise<string | null> {
+export function deleteConversation(id: string): Promise<string | null> {
+  const pending = deleting.get(id)
+  if (pending) return pending
+  const task = removeConversation(id).finally(() => deleting.delete(id))
+  deleting.set(id, task)
+  return task
+}
+
+async function removeConversation(id: string): Promise<string | null> {
   if (state.busyConversations.includes(id)) {
     client.send({ type: 'conversation.interrupt', conversationId: id as never })
     await idleOf(id, STOP_BEFORE_DELETE_MS)

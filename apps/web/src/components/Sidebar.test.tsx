@@ -294,3 +294,77 @@ test('主指针不是鼠标时左栏仍有「无限画布」入口，点击后�
     ;(store.client as unknown as { api: typeof originalApi }).api = originalApi
   }
 })
+
+/**
+ * 原始失败形状：服务重启期间读取另一个展开项目的会话列表失败，侧栏显示「无法读取会话列表」；
+ * 重新连接后列表读取成功，该提示仍在，直到下一次侧栏操作。
+ */
+test('非当前项目的会话列表读取失败后再次读取成功：清除读取失败的提示', async () => {
+  const store = await import('../lib/store/index.ts')
+  const { render } = await import('solid-js/web')
+  const { Sidebar } = await import('./Sidebar.tsx')
+  const originalApi = store.client.api
+  const previousWorkspace = store.workspace()
+  const previous = {
+    connection: store.state.connection,
+    conversations: store.state.conversations,
+    activeConversation: store.state.activeConversation,
+    busyConversations: store.state.busyConversations,
+  }
+  const A = { id: 'ws_list_a', rootPath: 'C:/work/list-a', name: '甲' }
+  const B = { id: 'ws_list_b', rootPath: 'C:/work/list-b', name: '乙' }
+  let listFails = true
+  ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (path) => {
+    if (path === '/api/workspaces') {
+      return {
+        workspaces: [
+          { ...A, lastOpenedAt: 2, conversations: 1 },
+          { ...B, lastOpenedAt: 1, conversations: 1 },
+        ],
+      }
+    }
+    if (path === `/api/conversations?ws=${B.id}`) {
+      if (listFails) throw new Error('未收到服务响应')
+      return { conversations: [{ id: 'cv_lb', title: '乙的会话', updatedAt: Date.now() }] }
+    }
+    throw new Error(`意外请求：${path}`)
+  }
+  store.setWorkspace({ id: A.id, root: A.rootPath, name: A.name })
+  store.setState({
+    connection: 'ready',
+    conversations: [{ id: 'cv_la', title: '甲的会话', updatedAt: Date.now() } as never],
+    activeConversation: 'cv_la',
+    busyConversations: [],
+  })
+
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <Sidebar />, host as unknown as HTMLElement)
+  const wait = async (done: () => boolean) => {
+    for (let i = 0; i < 200 && !done(); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+  }
+  const opens = () => [...host.querySelectorAll<HTMLButtonElement>('.project-open')]
+  const errors = () => [...host.querySelectorAll('.side-error')].map((el) => el.textContent)
+  try {
+    await wait(() => opens().length === 2)
+    opens()[1]!.click()
+    await wait(() => errors().length > 0)
+    expect(errors()).toEqual(['无法读取会话列表：未收到服务响应'])
+
+    // 任一会话的忙闲变化使展开的非当前项目重新读取列表。
+    listFails = false
+    store.setState('busyConversations', ['cv_la'])
+    await wait(() => host.textContent?.includes('乙的会话') === true)
+    expect(host.textContent).toContain('乙的会话')
+    expect(errors()).toEqual([])
+  } finally {
+    dispose()
+    host.remove()
+    ;(store.client as unknown as { api: typeof originalApi }).api = originalApi
+    store.setWorkspace(previousWorkspace)
+    store.setState(previous)
+    sessionStorage.clear()
+  }
+})

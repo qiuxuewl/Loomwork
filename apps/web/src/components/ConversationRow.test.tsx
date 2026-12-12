@@ -329,6 +329,49 @@ describe('删除会话的两种失败语义', () => {
     expect(host.querySelector('.side-error')).toBeNull()
   })
 
+  /**
+   * 原始失败形状：删除正在执行的会话要等待停止，期间确认框保持打开、没有任何变化，用户再次点击「删除」，
+   * 第二次删除请求在第一次之后到达，返回 404，侧栏显示「会话不存在」。
+   */
+  test('删除正在执行的会话：确认后立即关闭确认框，等待停止期间再次删除不发出第二次请求', async () => {
+    const store = await import('../lib/store/index.ts')
+    let deletes = 0
+    const host = await mountSidebar(() => {
+      deletes += 1
+      if (deletes > 1) {
+        throw new Error('会话不存在')
+      }
+      return { ok: true }
+    })
+    store.setState('busyConversations', ['cv_1'])
+    const send = store.client.send
+    let interrupted = false
+    ;(store.client as unknown as { send: (frame: { type: string }) => void }).send = (frame) => {
+      if (frame.type === 'conversation.interrupt' && !interrupted) {
+        interrupted = true
+        setTimeout(() => store.setState('busyConversations', []), 80)
+      }
+    }
+    try {
+      await confirmDelete(host)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+      expect(store.state.busyConversations).toEqual(['cv_1'])
+
+      await confirmDelete(host)
+      await waitFor(
+        () => host.querySelectorAll('.conv-row').length === 0,
+        () => host.textContent ?? '',
+      )
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    } finally {
+      ;(store.client as unknown as { send: typeof send }).send = send
+      store.setState('busyConversations', [])
+    }
+    expect(deletes).toBe(1)
+    expect(host.querySelector('.side-error')).toBeNull()
+  })
+
   test('回收也成功时不显示任何提示', async () => {
     const host = await mountSidebar(() => ({ ok: true }))
     await confirmDelete(host)
@@ -507,6 +550,42 @@ describe('会话行行内的归档与删除', () => {
       () => host.textContent ?? '',
     )
     expect(archived).toEqual(['/api/conversations/cv_1/archive'])
+  })
+
+  /** 原始失败形状：移除工作区的请求期间确认框保持打开，再次确认发出第二次移除，返回的失败显示在侧栏。 */
+  test('项目行的确认框在确认后立即关闭，请求期间不能再次确认', async () => {
+    const removed: string[] = []
+    let finish: (() => void) | undefined
+    const host = await mountSidebar(
+      () => ({ ok: true }),
+      [],
+      (path, init) => {
+        if (path === '/api/workspaces/ws_1' && init?.method === 'DELETE') {
+          removed.push(path)
+          return new Promise((resolve) => {
+            finish = () => resolve({ ok: true })
+          })
+        }
+        return undefined
+      },
+    )
+    host.querySelector<HTMLButtonElement>('.project-more')!.click()
+    await waitFor(
+      () => host.querySelector('.project-menu') !== null,
+      () => '菜单未展开',
+    )
+    ;[...host.querySelectorAll<HTMLButtonElement>('.project-menu [role="menuitem"]')]
+      .find((item) => item.textContent?.trim() === '移除')!
+      .click()
+    await waitFor(
+      () => host.querySelector('[role="alertdialog"]') !== null,
+      () => '确认框未显示',
+    )
+    host.querySelector<HTMLButtonElement>('.confirm-actions .btn-primary')!.click()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(removed).toEqual(['/api/workspaces/ws_1'])
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+    finish?.()
   })
 })
 

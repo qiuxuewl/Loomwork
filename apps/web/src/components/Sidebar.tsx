@@ -81,6 +81,11 @@ export function Sidebar(props: { onClose?: () => void }) {
   const [known, { refetch: refetchWorkspaces }] = createResource(loadKnownWorkspaces)
   const [error, setError] = createSignal<string | null>(null)
   /**
+   * 非当前项目的会话列表读取失败的原因。与操作的失败提示分开记录：列表在忙闲变化与连接恢复时自动重新读取，
+   * 读取成功时清除它，不影响操作的失败提示。
+   */
+  const [listError, setListError] = createSignal<string | null>(null)
+  /**
    * 各项目的展开状态，键为根目录，没有记录的项目为收起。项目成为当前项目时记为展开（见下方的 effect），
    * 此后只由点击项目行改变：不要按「是否为当前项目」推导，否则切换到另一个项目时原项目随之收起。
    */
@@ -156,13 +161,14 @@ export function Sidebar(props: { onClose?: () => void }) {
     if (root && expandedByRoot()[root] === undefined) setExpanded(root, true)
   })
 
-  /** 读取一个非当前项目的会话列表。失败时显示在提示区域，已有的列表保留。 */
+  /** 读取一个非当前项目的会话列表。失败时显示在提示区域，已有的列表保留；之后读取成功时清除该提示。 */
   const refreshList = async (id: string) => {
     try {
       const list = await loadConversationsOf(id)
       setLists((all) => ({ ...all, [id]: list }))
+      setListError(null)
     } catch (e) {
-      setError(`无法读取会话列表：${explainApiError(e, '请求失败')}`)
+      setListError(`无法读取会话列表：${explainApiError(e, '请求失败')}`)
     }
   }
 
@@ -244,6 +250,7 @@ export function Sidebar(props: { onClose?: () => void }) {
 
         {/* 失败要有终态：选择目录被拒绝、切换失败都在此处显示，不静默丢弃。 */}
         <Show when={error()}>{(e) => <div class="side-error">{e()}</div>}</Show>
+        <Show when={listError()}>{(e) => <div class="side-error">{e()}</div>}</Show>
         {/* 项目清单获取失败时必须显示。**获取失败的空列表与没有任何项目时外观相同**，
             而两者的后续操作完全不同：不显示错误时，用户会认为项目已全部丢失。 */}
         <Show when={known.error}>

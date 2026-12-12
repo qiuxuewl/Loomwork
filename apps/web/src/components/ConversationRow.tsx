@@ -85,16 +85,18 @@ export function ConversationRow(props: {
     window.removeEventListener('resize', onReflow)
   })
 
-  /** 所有操作都经由此处：统一收起菜单、统一显示失败，不静默丢弃。 */
+  /**
+   * 所有操作都经由此处：统一收起菜单与确认框、统一显示失败，不静默丢弃。
+   * 收起在操作开始时进行：删除运行中的会话要先等待停止，确认框保持打开时可被再次确认。
+   */
   const run = async (fn: () => Promise<unknown>) => {
     // 失败提示描述的是上一次操作：不清除时，该操作之后成功完成（例如停止后再删除）提示仍然留在侧栏。
     props.onError?.(null)
+    close()
     try {
       await fn()
-      close()
       props.onChanged?.()
     } catch (e) {
-      close()
       props.onError?.(e instanceof Error ? e.message : String(e))
     }
   }
@@ -232,14 +234,16 @@ export function ConversationRow(props: {
         message={armed() === 'delete' ? undefined : '归档后无法在界面中恢复。'}
         confirmLabel={armed() === 'delete' ? '删除' : '归档'}
         danger={armed() === 'delete'}
-        onConfirm={() =>
+        onConfirm={() => {
+          // 在 `run` 收起确认框之前取得要执行的操作。
+          const action = armed()
           void run(async () => {
-            if (armed() !== 'delete') return archiveConversation(props.conversation.id)
+            if (action !== 'delete') return archiveConversation(props.conversation.id)
             // 会话已删除但空间未回收：经由 onError 显示，与删除失败显示在同一处。
             const reclaimError = await deleteConversation(props.conversation.id)
             if (reclaimError) props.onError?.(reclaimError)
           })
-        }
+        }}
         onCancel={() => setArmed(null)}
       />
     </div>

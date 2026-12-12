@@ -115,23 +115,25 @@ export function ProjectRow(props: {
    * 移除的正是当前项目时，服务端会在 `next` 中指定切换目标，**此处立即切换**。
    * 不切换时客户端持有的 `?ws=` 指向一个已不在列表中的项目，随后每个请求都返回 404。
    */
-  const confirmed = async () => {
-    if (armed() === 'archive') return archiveWorkspaceChats(props.workspace.id)
+  const confirmed = async (action: 'remove' | 'archive' | null) => {
+    if (action === 'archive') return archiveWorkspaceChats(props.workspace.id)
     const res = await removeKnownWorkspace(props.workspace.id)
     if (props.current && res.next) await activateWorkspace({ path: res.next.rootPath })
     return res
   }
 
-  /** 所有菜单操作都经由此处：统一收起菜单、统一显示失败，不静默丢弃。 */
+  /**
+   * 所有菜单操作都经由此处：统一收起菜单与确认框、统一显示失败，不静默丢弃。
+   * 收起在操作开始时进行：移除当前项目要等待切换到下一个项目，确认框保持打开时可被再次确认。
+   */
   const run = async (fn: () => Promise<unknown>) => {
     // 失败提示描述的是上一次操作：不清除时，该操作之后成功完成（例如停止后再删除）提示仍然留在侧栏。
     props.onError?.(null)
+    close()
     try {
       await fn()
-      close()
       props.onChanged?.()
     } catch (e) {
-      close()
       props.onError?.(e instanceof Error ? e.message : String(e))
     }
   }
@@ -286,7 +288,11 @@ export function ProjectRow(props: {
         }
         confirmLabel={armed() === 'remove' ? '移除工作区' : '归档'}
         danger={armed() === 'remove'}
-        onConfirm={() => void run(confirmed)}
+        onConfirm={() => {
+          // 在 `run` 收起确认框之前取得要执行的操作。
+          const action = armed()
+          void run(() => confirmed(action))
+        }}
         onCancel={() => setArmed(null)}
       />
     </div>
