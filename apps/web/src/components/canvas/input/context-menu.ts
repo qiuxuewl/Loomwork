@@ -76,7 +76,7 @@ export const openClipMenu = (
 const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+'
 
 /** 右键菜单的一项，`null` 表示分隔线。 */
-type ContextItem = { label: string; keys?: string; run: () => void } | null
+type ContextItem = { label: string; keys?: string; disabled?: boolean; run: () => void } | null
 
 /** 各类对象共用的取值：右键点击处（画布坐标）、打开菜单时的画布、可粘贴时的「粘贴」项。 */
 type ContextScope = {
@@ -134,6 +134,7 @@ const CONTEXT_ITEMS: {
     { label: '时间线', run: () => void addTimeline(canvas, at) },
     {
       label: '从设备上传',
+      disabled: canvas.uploading() > 0,
       run: () => {
         canvas.uploadAt = at
         canvas.contextUpload.click()

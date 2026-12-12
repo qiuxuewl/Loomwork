@@ -180,6 +180,10 @@ export function createCanvasController(props: { path: string; active: boolean })
    */
   let lastPicked: string | null = null
   let picks = Promise.resolve()
+  /** 尚未结束的上传批数（`upload.ts` 的 `queueUpload`）。大于 0 时上传入口禁用，工具条显示进行中。 */
+  const [uploading, setUploading] = createSignal(0)
+  /** 上传依次执行：前一批结束后才开始下一批，同时开始的上传不会争用同一个空位。 */
+  let uploads: Promise<unknown> = Promise.resolve()
 
   dismissOnOutside(menu, () => setMenu(null))
 
@@ -745,6 +749,14 @@ export function createCanvasController(props: { path: string; active: boolean })
     },
     set picks(v) {
       picks = v
+    },
+    uploading,
+    setUploading,
+    get uploads() {
+      return uploads
+    },
+    set uploads(v) {
+      uploads = v
     },
     load,
     apply,

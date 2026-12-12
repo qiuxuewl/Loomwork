@@ -160,6 +160,8 @@ interface Server {
   quote: MediaQuote | null
   /** 上传请求的查询字符串，按请求顺序记录。 */
   uploads: URLSearchParams[]
+  /** 设置时，上传在该 Promise 兑现后才写入并返回：模拟上传进行中。 */
+  uploadHold: Promise<void> | null
   /** 撤销与重做请求，按请求顺序记录。 */
   restores: { from: string; to: string }[]
   /** 时间线导出会话的请求，按请求顺序记录：开始、写入、完成、放弃。 */
@@ -250,6 +252,7 @@ async function mount(
     unreachable: false,
     quote: null,
     uploads: [],
+    uploadHold: null,
     restores: [],
     exports: [],
     exportClaimed: false,
@@ -365,6 +368,7 @@ async function mount(
       // 与服务端行为相同：保存到 uploads/ 并添加节点。
       const q = new URLSearchParams(path.split('?')[1])
       server.uploads.push(q)
+      if (server.uploadHold) await server.uploadHold
       const file = `uploads/${q.get('name')}`
       const beside = q.get('beside')
       const r = core.applyCanvasOps(
@@ -5788,6 +5792,48 @@ describe('画布：左侧工具条', () => {
       .doc()
       .nodes.find((n) => n.type === 'file' && n.path === 'uploads/小满.png')!
     expect(server.uploads[1]!.get('beside')).toBe(first.id)
+  })
+
+  /** 原始失败形状：上传期间没有进行中的状态，上传按钮照常可用，再次选择的文件与前一批同时上传。 */
+  test('上传进行中：上传按钮不可用并显示进行中，期间粘贴的文件排在前一批之后上传', async () => {
+    const { host, server } = await mount(FILES)
+    let release!: () => void
+    server.uploadHold = new Promise((resolve) => {
+      release = resolve
+    })
+    const button = rail(host).find((b) => b.textContent === '从设备上传')!
+    expect(button.disabled).toBe(false)
+    const input = host.querySelector<HTMLInputElement>('.canvas-rail input[type="file"]')!
+    Object.defineProperty(input, 'files', {
+      configurable: true,
+      value: [new File(['a'], '小满.png')],
+    })
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await waitFor(
+      () => server.uploads.length === 1,
+      () => String(server.uploads.length),
+    )
+    expect(button.disabled).toBe(true)
+    expect(button.getAttribute('aria-busy')).toBe('true')
+
+    // happy-dom 的 ClipboardEvent 不含 clipboardData：手动附加一个只含 files 的对象。
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, 'clipboardData', {
+      value: { files: [new File(['b'], '截图.png')] },
+    })
+    pointer(host.querySelector('.canvas-stage')!, 'pointermove', 10, 10)
+    document.body.dispatchEvent(paste)
+    await nextTurn()
+    expect(server.uploads).toHaveLength(1)
+
+    server.uploadHold = null
+    release()
+    await waitFor(
+      () => server.uploads.length === 2 && !button.disabled,
+      () => `${server.uploads.length} ${button.disabled}`,
+    )
+    expect(server.uploads[1]!.get('name')).toBe('截图.png')
+    expect(button.getAttribute('aria-busy')).toBe('false')
   })
 })
 

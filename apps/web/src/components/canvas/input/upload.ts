@@ -60,45 +60,49 @@ export const pickFile = (canvas: CanvasController, path: string, first: boolean)
   })
 }
 
-/** 通过时间线的「+」从本机上传的视频：先添加到画布（时间线右侧），再按路径插入轨道。 */
-export const uploadClips = async (
-  canvas: CanvasController,
-  id: string,
-  files: File[],
-  gap?: number,
-) => {
-  const paths: string[] = []
-  for (const file of files) {
-    try {
-      paths.push((await uploadToCanvas(canvas.props.path, file, { beside: id })).path)
-    } catch (e) {
-      canvas.setFault(explainApiError(e, `上传失败：${file.name}`))
-      break
-    }
-  }
-  await canvas.load()
-  if (paths.length) await addClips(canvas, id, paths, gap)
+/**
+ * 一批上传排在本页之前的上传之后执行，进行中时上传入口禁用（`canvas.uploading`）。
+ * 上传入口之外的来源（拖入、粘贴）在进行中同样排队，不与之前的上传同时执行。
+ */
+const queueUpload = <T>(canvas: CanvasController, job: () => Promise<T>): Promise<T> => {
+  canvas.setUploading((n) => n + 1)
+  const run = canvas.uploads.then(job)
+  canvas.uploads = run.catch(() => undefined)
+  return run.finally(() => canvas.setUploading((n) => n - 1))
 }
 
-/** 逐个上传从本机选择的文件：第一个放在视野中央附近的空位，之后的依次放在上一个右侧。任一文件失败即停止并报告原因。 */
-export const uploadFiles = async (
-  canvas: CanvasController,
-  files: File[],
-  near = canvas.center(),
-) => {
-  let prev: string | null = null
-  for (const file of files) {
-    try {
-      const r = await uploadToCanvas(canvas.props.path, file, prev ? { beside: prev } : { near })
-      prev = r.nodeId
-      canvas.setFault(null)
-    } catch (e) {
-      canvas.setFault(explainApiError(e, `上传失败：${file.name}`))
-      break
+/** 通过时间线的「+」从本机上传的视频：先添加到画布（时间线右侧），再按路径插入轨道。 */
+export const uploadClips = (canvas: CanvasController, id: string, files: File[], gap?: number) =>
+  queueUpload(canvas, async () => {
+    const paths: string[] = []
+    for (const file of files) {
+      try {
+        paths.push((await uploadToCanvas(canvas.props.path, file, { beside: id })).path)
+      } catch (e) {
+        canvas.setFault(explainApiError(e, `上传失败：${file.name}`))
+        break
+      }
     }
-  }
-  void canvas.load()
-}
+    await canvas.load()
+    if (paths.length) await addClips(canvas, id, paths, gap)
+  })
+
+/** 逐个上传从本机选择的文件：第一个放在视野中央附近的空位，之后的依次放在上一个右侧。任一文件失败即停止并报告原因。 */
+export const uploadFiles = (canvas: CanvasController, files: File[], near = canvas.center()) =>
+  queueUpload(canvas, async () => {
+    let prev: string | null = null
+    for (const file of files) {
+      try {
+        const r = await uploadToCanvas(canvas.props.path, file, prev ? { beside: prev } : { near })
+        prev = r.nodeId
+        canvas.setFault(null)
+      } catch (e) {
+        canvas.setFault(explainApiError(e, `上传失败：${file.name}`))
+        break
+      }
+    }
+    void canvas.load()
+  })
 
 /**
  * 从生成面板添加到画布的素材：放在卡片左侧、与卡片中线对齐的空位（连线从左向右进入卡片）。
@@ -115,15 +119,18 @@ export const placeInput = async (
     const r = await canvas.apply([{ op: 'add_file', ref: '$f', path: source.path, near }])
     return r?.refs.$f ?? null
   }
-  try {
-    const r = await uploadToCanvas(canvas.props.path, source.file, { near })
-    canvas.setFault(null)
-    await canvas.load()
-    return r.nodeId
-  } catch (e) {
-    canvas.setFault(explainApiError(e, `上传失败：${source.file.name}`))
-    return null
-  }
+  const file = source.file
+  return queueUpload(canvas, async () => {
+    try {
+      const r = await uploadToCanvas(canvas.props.path, file, { near })
+      canvas.setFault(null)
+      await canvas.load()
+      return r.nodeId
+    } catch (e) {
+      canvas.setFault(explainApiError(e, `上传失败：${file.name}`))
+      return null
+    }
+  })
 }
 
 /** 画布区作为拖放的接收方：系统拖入的文件（外壳提供绝对路径）与从文件树拖入的文件。 */

@@ -9,7 +9,7 @@ import { CANVAS_FILE_KINDS, type GenerateOutput } from '@qywork/core'
 import { createSignal, For, Show } from 'solid-js'
 import { createFileSearch } from '../../lib/file-search.ts'
 import FileTypeIcon from '../FileTypeIcon.tsx'
-import { IconFolder, IconUpload } from '../Icons.tsx'
+import { IconFolder, IconSpinner, IconUpload } from '../Icons.tsx'
 import { dismissOnOutside } from './dismiss.ts'
 import { KindIcon, OUTPUT_LABEL } from './kinds.tsx'
 
@@ -26,6 +26,8 @@ export function Rail(props: {
   onTimeline: () => void
   onPick: OnPick
   onUpload: (files: File[]) => void
+  /** 上传进行中：上传按钮不可用，图标换为进行中。 */
+  uploading: boolean
 }) {
   const [picking, setPicking] = createSignal<{ anchor: HTMLElement } | null>(null)
   let upload!: HTMLInputElement
@@ -60,8 +62,15 @@ export function Rail(props: {
           <IconFolder {...ICON} />
           <span>从工作区选择</span>
         </button>
-        <button type="button" disabled={props.disabled} onClick={() => upload.click()}>
-          <IconUpload {...ICON} />
+        <button
+          type="button"
+          disabled={props.disabled || props.uploading}
+          aria-busy={props.uploading}
+          onClick={() => upload.click()}
+        >
+          <Show when={props.uploading} fallback={<IconUpload {...ICON} />}>
+            <IconSpinner {...ICON} />
+          </Show>
           <span>从设备上传</span>
         </button>
         <input

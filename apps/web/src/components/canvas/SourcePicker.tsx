@@ -3,6 +3,7 @@
  *
  * `@` 只筛选当前卡片已连接的节点，不提供工作区文件与上传（`files` 为假）。添加素材时同时筛选画布节点与工作区文件，
  * 并提供上传入口；文件由调用方添加到画布后建立连接。尺寸固定，结果在框内滚动。
+ * 本页有上传进行中时上传入口不可用（控制器的 `uploading`）。
  */
 
 import { type CanvasFileKind, type CanvasNode, canvasFileKind, displayNameOf } from '@qywork/core'
@@ -10,6 +11,7 @@ import { createSignal, For, type JSX, Show } from 'solid-js'
 import { createFileSearch } from '../../lib/file-search.ts'
 import FileTypeIcon from '../FileTypeIcon.tsx'
 import { IconUpload } from '../Icons.tsx'
+import { useCanvas } from './board/context.ts'
 
 /** 没有画面的文件卡（文本、音频）的路径，其余为 null：图片与视频卡显示缩略图。 */
 function iconPathOf(n: CanvasNode): string | null {
@@ -41,6 +43,7 @@ export function SourcePicker(props: {
   )
   if (props.files) files.search('')
   let upload!: HTMLInputElement
+  const canvas = useCanvas()
 
   const nodes = () => {
     const q = query().trim().toLowerCase()
@@ -93,7 +96,12 @@ export function SourcePicker(props: {
         </For>
       </div>
       <Show when={props.files}>
-        <button class="canvas-pick-upload" type="button" onClick={() => upload.click()}>
+        <button
+          class="canvas-pick-upload"
+          type="button"
+          disabled={canvas.uploading() > 0}
+          onClick={() => upload.click()}
+        >
           <IconUpload size={16} stroke={1.8} />
           从设备上传
         </button>

@@ -40,6 +40,7 @@ export function CanvasMenus() {
                       {(it) => (
                         <button
                           type="button"
+                          disabled={it().disabled}
                           onClick={() => {
                             const act = it().run
                             canvas.setMenu(null)

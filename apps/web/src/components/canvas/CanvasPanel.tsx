@@ -200,6 +200,7 @@ export default function CanvasPanel(props: { path: string; active: boolean }) {
           onTimeline={() => void addTimeline(canvas)}
           onPick={(path, first) => pickFile(canvas, path, first)}
           onUpload={(files) => void uploadFiles(canvas, files)}
+          uploading={canvas.uploading() > 0}
         />
 
         <span class="canvas-drop-anchor" ref={canvas.dropAnchor} />
