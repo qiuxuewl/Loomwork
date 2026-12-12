@@ -212,7 +212,8 @@ describe('画布服务：写入', () => {
     expect((await svc.docs.read(root, path)).doc.nodes).toEqual([])
     await svc.docs.apply(root, path, [{ op: 'add_generate', output: 'image', prompt: '保留我' }])
     const saved = await readFile(join(root, path), 'utf8')
-    await expect(svc.docs.create(root, { path })).rejects.toThrow('已存在')
+    // 新建画布的界面显示该原文：不含给模型用的工具名。
+    await expect(svc.docs.create(root, { path })).rejects.toThrow(new Error(`${path} 已存在`))
     expect(await readFile(join(root, path), 'utf8')).toBe(saved)
   })
 

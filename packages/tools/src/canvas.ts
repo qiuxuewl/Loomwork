@@ -298,7 +298,8 @@ export const createCanvasTool: ToolSpec = {
   name: 'create_canvas',
   deferred: { brief: '在工作区新建空画布（*.canvas.json）' },
   description:
-    '在工作区指定路径创建空画布，path 必须以 .canvas.json 结尾。自动创建父目录，已有文件不覆盖。' +
+    '在工作区指定路径创建空画布，path 必须以 .canvas.json 结尾。自动创建父目录，已有文件不覆盖：' +
+    '路径已存在时返回失败，修改已有画布使用 edit_canvas，否则指定其他路径。' +
     '随后使用 edit_canvas 添加节点与连线，使用 run_canvas 运行生成卡。',
   parameters: {
     type: 'object',

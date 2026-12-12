@@ -184,8 +184,7 @@ export class CanvasDocs {
         await writeFile(abs, serializeCanvas(emptyCanvas()), { flag: 'wx' })
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
-          if (opts.path !== undefined)
-            throw new CanvasFailure(`${name} 已存在，请使用 edit_canvas 修改或指定其他路径`, 409)
+          if (opts.path !== undefined) throw new CanvasFailure(`${name} 已存在`, 409)
           continue
         }
         throw err
