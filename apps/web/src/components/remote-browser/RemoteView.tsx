@@ -16,7 +16,8 @@
  * - 复制与粘贴经系统剪贴板：服务端发来网页中选中的文字（`selection`），复制、剪切时写入剪贴板；粘贴时把剪贴板中的文字
  *   作为输入发给网页，不把 Ctrl+V 交给网页（浏览器自身的剪贴板与系统剪贴板不相通）。
  * - 指针样式按服务端读取的网页样式显示，只接受关键字：网页样式中的 `url()` 会使本页面加载网页指定的地址。
- * - 连接关闭时显示原因：页面已关闭、无法显示该页面或连接已断开（后两者可重新连接）。
+ * - 连接关闭时显示原因：页面已关闭、无法显示该页面或连接已断开（后两者可重新连接）。连接断开后按 `RETRY_MS` 自动重新连接，
+ *   与服务的连接恢复（`state.connection` 回到 `ready`）时立即重新连接；无法显示该页面时重新连接的结果相同，不自动重试。
  */
 
 import type {
@@ -28,9 +29,12 @@ import type {
 } from '@qywork/core'
 import { createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-js'
 import { attachLongPress } from '../../lib/long-press.ts'
-import { client } from '../../lib/store/index.ts'
+import { client, state as app } from '../../lib/store/index.ts'
 import RemotePrompt, { type PromptArea } from './RemotePrompt.tsx'
 import { nearestZoom, ZOOM_MAX, ZOOM_MIN } from './zoom.ts'
+
+/** 连接断开后自动重新连接前的等待时长（毫秒），依次取用，之后一直取最后一项；连接成功后从头开始。 */
+const RETRY_MS = [500, 1000, 2000, 5000, 10_000]
 
 /** 触屏拖动超过该距离（CSS 像素）即为滚动，不再计为轻点。 */
 const TAP_SLOP = 8
@@ -206,7 +210,12 @@ export default function RemoteView(props: {
   }
   createEffect(on(() => props.zoom, reportSize, { defer: true }))
 
+  /** 连续自动重新连接的次数，决定下一次的等待时长。 */
+  let retries = 0
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
   const connect = () => {
+    clearTimeout(retryTimer)
+    retryTimer = undefined
     setState('connecting')
     setPrompt(null)
     clearPreview()
@@ -214,6 +223,7 @@ export default function RemoteView(props: {
     socket.binaryType = 'arraybuffer'
     ws = socket
     socket.onopen = () => {
+      retries = 0
       setState('open')
       reportSize()
     }
@@ -239,8 +249,21 @@ export default function RemoteView(props: {
       ws = null
       setPrompt(null)
       setState((s) => (s === 'closed' || s === 'failed' ? s : 'lost'))
+      if (state() !== 'lost') return
+      retryTimer = setTimeout(connect, RETRY_MS[Math.min(retries, RETRY_MS.length - 1)])
+      retries += 1
     }
   }
+  // 与服务的连接恢复时不等待：断开期间的重新连接都会失败，恢复后立即连接。
+  createEffect(
+    on(
+      () => app.connection === 'ready',
+      (ready) => {
+        if (ready && state() === 'lost') connect()
+      },
+      { defer: true },
+    ),
+  )
 
   // ── 鼠标 ──
   let moveQueued: { x: number; y: number } | null = null
@@ -508,6 +531,7 @@ export default function RemoteView(props: {
       canvas.removeEventListener('wheel', onWheel)
       cancelAnimationFrame(moveFrame)
       cancelAnimationFrame(sizeFrame)
+      clearTimeout(retryTimer)
       const socket = ws
       ws = null
       socket?.close()

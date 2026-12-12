@@ -1,10 +1,11 @@
 /**
- * 覆盖 `remote-browser/RemoteView.tsx` 的缩放（`size.zoom` 的报告与双指捏合）与 `remote-browser/zoom.ts` 的档位换算。
+ * 覆盖 `remote-browser/RemoteView.tsx` 的缩放（`size.zoom` 的报告与双指捏合）、连接断开后的自动重新连接，
+ * 与 `remote-browser/zoom.ts` 的档位换算。
  *
  * 查看连接是假 WebSocket，画面解码（`createImageBitmap`）以桩代替。
  */
 
-import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, expect, jest, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 
 class FakeSocket {
@@ -27,6 +28,12 @@ class FakeSocket {
 
   close(): void {
     this.readyState = 3
+  }
+
+  /** 连接被对端或网络关闭。 */
+  drop(): void {
+    this.readyState = 3
+    this.onclose?.()
   }
 
   open(): void {
@@ -200,5 +207,36 @@ test('长按后拖动按住左键：按下、移动、抬起依次转发，不�
     ).toEqual(['wheel'])
   } finally {
     canvas.getBoundingClientRect = box
+  }
+})
+
+/** 原始失败形状：查看连接断开后画面停在「连接已断开」，只能手动点击「重新连接」。 */
+test('连接断开后按等待时长自动重新连接；与服务的连接恢复时立即重新连接', async () => {
+  const store = await import('../../lib/store/index.ts')
+  const { socket, canvas } = await mount()
+  const note = () => canvas.parentElement!.querySelector('.remote-view-note')?.textContent ?? null
+  // 等待时长由模拟计时器推进，断言与机器负载无关。
+  jest.useFakeTimers()
+  try {
+    socket.drop()
+    expect(note()).toContain('连接已断开')
+    jest.advanceTimersByTime(499)
+    expect(FakeSocket.last).toBe(socket)
+    jest.advanceTimersByTime(1)
+    const second = FakeSocket.last!
+    expect(second).not.toBe(socket)
+    expect(note()).toBeNull()
+    second.drop()
+    jest.advanceTimersByTime(999)
+    expect(FakeSocket.last).toBe(second)
+
+    store.setState('connection', 'connecting')
+    store.setState('connection', 'ready')
+    const third = FakeSocket.last!
+    expect(third).not.toBe(second)
+    third.open()
+    expect(note()).toBeNull()
+  } finally {
+    jest.useRealTimers()
   }
 })
