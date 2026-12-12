@@ -28,7 +28,8 @@ export function ConversationRow(props: {
   onOpen: () => void
   /** 改名、归档或删除成功之后调用。列表不取自 `state.conversations` 的调用方（左栏中的非当前项目）据此重新读取。 */
   onChanged?: () => void
-  onError?: (message: string) => void
+  /** 操作失败时给出原因；每次操作开始时以 null 调用，清除上一次操作的失败提示。 */
+  onError?: (message: string | null) => void
 }) {
   const [menuOpen, setMenuOpen] = createSignal(false)
   const [renaming, setRenaming] = createSignal(false)
@@ -86,6 +87,8 @@ export function ConversationRow(props: {
 
   /** 所有操作都经由此处：统一收起菜单、统一显示失败，不静默丢弃。 */
   const run = async (fn: () => Promise<unknown>) => {
+    // 失败提示描述的是上一次操作：不清除时，该操作之后成功完成（例如停止后再删除）提示仍然留在侧栏。
+    props.onError?.(null)
     try {
       await fn()
       close()

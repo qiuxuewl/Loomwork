@@ -51,7 +51,8 @@ export function ProjectRow(props: {
   onNewChat?: () => void
   /** 列表或会话有变动时重新获取：顺序、计数、会话列表都可能已经变化。 */
   onChanged?: () => void
-  onError?: (message: string) => void
+  /** 操作失败时给出原因；每次操作开始时以 null 调用，清除上一次操作的失败提示。 */
+  onError?: (message: string | null) => void
 }) {
   const [menuOpen, setMenuOpen] = createSignal(false)
   const [renaming, setRenaming] = createSignal(false)
@@ -123,6 +124,8 @@ export function ProjectRow(props: {
 
   /** 所有菜单操作都经由此处：统一收起菜单、统一显示失败，不静默丢弃。 */
   const run = async (fn: () => Promise<unknown>) => {
+    // 失败提示描述的是上一次操作：不清除时，该操作之后成功完成（例如停止后再删除）提示仍然留在侧栏。
+    props.onError?.(null)
     try {
       await fn()
       close()

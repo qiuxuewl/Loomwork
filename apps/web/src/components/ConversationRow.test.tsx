@@ -269,6 +269,66 @@ describe('删除会话的两种失败语义', () => {
     expect(host.querySelectorAll('.conv-row').length).toBe(1)
   })
 
+  /** 原始失败形状：删除被拒绝（会话正在执行）之后再次删除成功，侧栏仍显示上一次的拒绝原因。 */
+  test('删除失败的提示在下一次操作开始时清除，之后删除成功不再显示', async () => {
+    const { ApiError } = await import('../lib/client.ts')
+    let calls = 0
+    const host = await mountSidebar(() => {
+      calls += 1
+      if (calls === 1) {
+        throw new ApiError(
+          409,
+          '/api/conversations/cv_1',
+          '{"error":"该会话正在执行，请先中断再删除"}',
+        )
+      }
+      return { ok: true }
+    })
+    await confirmDelete(host)
+    await waitFor(
+      () => host.querySelector('.side-error') !== null,
+      () => host.textContent ?? '',
+    )
+    expect(host.querySelector('.side-error')?.textContent).toBe('该会话正在执行，请先中断再删除')
+
+    await confirmDelete(host)
+    await waitFor(
+      () => host.querySelectorAll('.conv-row').length === 0,
+      () => host.textContent ?? '',
+    )
+    expect(host.querySelector('.side-error')).toBeNull()
+  })
+
+  test('删除正在执行的会话：先发出停止，忙态解除后再删除', async () => {
+    const store = await import('../lib/store/index.ts')
+    const order: string[] = []
+    const host = await mountSidebar(() => {
+      order.push('delete')
+      return { ok: true }
+    })
+    store.setState('busyConversations', ['cv_1'])
+    const send = store.client.send
+    ;(store.client as unknown as { send: (frame: { type: string }) => void }).send = (frame) => {
+      order.push(frame.type)
+      // 服务端停止后广播忙态解除。
+      if (frame.type === 'conversation.interrupt') {
+        setTimeout(() => store.setState('busyConversations', []), 20)
+      }
+    }
+    try {
+      await confirmDelete(host)
+      await waitFor(
+        () => host.querySelectorAll('.conv-row').length === 0,
+        () => host.textContent ?? '',
+      )
+    } finally {
+      ;(store.client as unknown as { send: typeof send }).send = send
+      store.setState('busyConversations', [])
+    }
+    expect(order).toEqual(['conversation.interrupt', 'delete'])
+    expect(host.querySelector('.side-error')).toBeNull()
+  })
+
   test('回收也成功时不显示任何提示', async () => {
     const host = await mountSidebar(() => ({ ok: true }))
     await confirmDelete(host)

@@ -6,7 +6,7 @@
  */
 
 import type { Attachment, ConversationSummary, EffortLevel, PermissionMode } from '@qywork/core'
-import { batch, createSignal } from 'solid-js'
+import { batch, createEffect, createRoot, createSignal } from 'solid-js'
 import { produce } from 'solid-js/store'
 import { ApiError } from '../client.ts'
 import { readSession, writeSession } from '../session.ts'
@@ -474,19 +474,50 @@ export async function exportActiveConversation(): Promise<'saved' | 'cancelled'>
   return 'saved'
 }
 
+/** 删除运行中的会话时等待其停止的上限。到期仍未停止时照常发出删除，由服务端以 409 拒绝并说明原因。 */
+const STOP_BEFORE_DELETE_MS = 15_000
+
 /**
  * 删除：服务端执行硬删除，消息、run、步骤一并删除。
+ *
+ * 会话正在执行（含运行中的子 agent）时先停止，等忙态解除后再删除：服务端拒绝删除忙碌的会话，
+ * 不先停止时用户须先手动停止、等待其结束再删除。停止经由与输入区「停止」相同的指令。
  *
  * 返回值是回收失败的提示，不是删除失败：此时会话已不在账本中。
  * 两者合并为一个异常时界面显示「删除失败」，再次删除返回 404。
  */
 export async function deleteConversation(id: string): Promise<string | null> {
+  if (state.busyConversations.includes(id)) {
+    client.send({ type: 'conversation.interrupt', conversationId: id as never })
+    await idleOf(id, STOP_BEFORE_DELETE_MS)
+  }
   const res = await client.api<{ reclaimError?: string }>(
     `/api/conversations/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
   )
   await dropConversation(id)
   return res.reclaimError ?? null
+}
+
+/** 等待该会话的忙态解除，最长 `ms` 毫秒。忙态的唯一来源是 `state.busyConversations`。 */
+function idleOf(id: string, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    createRoot((dispose) => {
+      let finished = false
+      const finish = () => {
+        if (finished) return
+        finished = true
+        clearTimeout(timer)
+        // 在 effect 执行完毕之后释放：在自身的 effect 中同步释放根节点会中断本次更新。
+        queueMicrotask(dispose)
+        resolve()
+      }
+      const timer = setTimeout(finish, ms)
+      createEffect(() => {
+        if (!state.busyConversations.includes(id)) finish()
+      })
+    })
+  })
 }
 
 /**
