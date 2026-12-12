@@ -91,6 +91,8 @@ export default function AgentsSettings() {
   })
 
   const writeConfig = async (mutate: (cfg: TeamJson) => string | null) => {
+    // 原文未取得时不写回：此时 `text()` 为空串，按空对象整体写回会清空编排图、规则与其余角色。
+    if (!loaded(file)) return
     const cfg = config()
     if (cfg === null) {
       setError('team.json 解析失败，请修复后重试')
@@ -156,7 +158,7 @@ export default function AgentsSettings() {
                           type="button"
                           aria-label={`删除角色 ${r.name}`}
                           data-tip="删除"
-                          disabled={busy()}
+                          disabled={busy() || !loaded(file)}
                           onClick={() => removal.ask({ id: r.id, name: r.name })}
                         >
                           <IconTrash size={13} />
