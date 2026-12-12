@@ -36,8 +36,16 @@ g.sessionStorage = memory()
 g.localStorage = memory()
 g.matchMedia = () => ({ matches: false })
 
-const { applyEvent, client, openView, reloadActiveConversation, setState, setWorkspace, viewOf } =
-  await import('../index.ts')
+const {
+  applyEvent,
+  client,
+  conversationRunClosed,
+  openView,
+  reloadActiveConversation,
+  setState,
+  setWorkspace,
+  viewOf,
+} = await import('../index.ts')
 // 页签与面板按项目记录，写入会话视图之前须有一个当前项目。
 setWorkspace({ id: 'ws_goal', root: 'C:/goal', name: 'G' })
 const { buildRenderItems } = await import('../../render-items.ts')
@@ -94,6 +102,21 @@ test('评估行排在被评估轮次的收尾读数之后，评估期间新一�
   expect(items[1]?.goalCheck?.reason).toBe('原因 gc_1')
   // 评估行独立成条，不并入任何工具组。
   expect(buildRenderItems(items).map((r) => r.kind)).toEqual(['run', 'goal_check', 'user'])
+})
+
+/** 评估期间会话仍忙：末尾的评估行属于已结束的一轮，不使界面认为有一轮在运行。 */
+test('末尾是评估行时该轮仍判定为已结束', () => {
+  setState({ activeConversation: 'cv_goal_closed' })
+  openView('cv_goal_closed')
+  setState('views', 'cv_goal_closed', 'transcript', [runItem('rn_1')])
+  applyEvent({
+    seq: 3,
+    at: 0,
+    conversationId: 'cv_goal_closed' as never,
+    event: { type: 'goal.check', check: check('gc_closed', 'rn_1') },
+  })
+  expect(viewOf('cv_goal_closed').transcript.at(-1)?.kind).toBe('goal_check')
+  expect(conversationRunClosed('cv_goal_closed')).toBe(true)
 })
 
 test('刷新后由历史页重建评估行，与实时写入的行同一 id', async () => {

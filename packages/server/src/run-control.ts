@@ -410,6 +410,9 @@ export async function startRun(
       const conversation = getConversation(deps.store, conversationId)
       const runModel = model || conversation?.model || deps.config.active?.model
       if (!runModel) {
+        // 目标的收尾判定按错误码区分：未配置模型需要用户处理，不自动重新发起。
+        failure = NO_MODEL_MESSAGE
+        failureCode = 'no_model'
         deps.bus.publish(
           { type: 'run.error', runId: '' as RunId, code: 'no_model', message: NO_MODEL_MESSAGE },
           conversationId,

@@ -582,10 +582,11 @@ export function hasRunStatus(): boolean {
  *
  * 实时收尾与历史重建均由本会话的开始时间和末条终态判断。
  * 新一轮开始时会设置开始时间，用户发送消息会追加用户条目，两者均不应沿用上一轮的终态。
+ * 收尾读数之后的目标评估行属于已结束的一轮，不作为末条：评估期间会话仍忙，按末条判断时会显示一条运行条。
  */
 export function conversationRunClosed(id: string | null): boolean {
-  const items = viewOf(id).transcript
-  return viewOf(id).runStartedAt === null && items[items.length - 1]?.kind === 'run'
+  const last = viewOf(id).transcript.findLast((item) => item.kind !== 'goal_check')
+  return viewOf(id).runStartedAt === null && last?.kind === 'run'
 }
 
 /** 主会话与子会话共用收尾判据；lastRunId 在仅有后台子任务时重建为 null。 */
