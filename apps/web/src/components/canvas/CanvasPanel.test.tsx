@@ -5732,6 +5732,37 @@ describe('画布：时间线', () => {
     }
   })
 
+  test('时间线片段无法播放后在刻度尺上定位：失败说明清除，恢复时间读数', async () => {
+    const restoreVideo = fakeDurations(5)
+    try {
+      const { host, refs } = await mount(TIMELINE)
+      const tl = node(host, refs.$t!)
+      await waitFor(
+        () => !!tl.querySelector('.canvas-tl-screen video'),
+        () => tl.innerHTML.slice(0, 300),
+      )
+      const readout = () => tl.querySelector('.canvas-tl-play > span')!.textContent
+      for (const v of tl.querySelectorAll<HTMLVideoElement>('.canvas-tl-screen video')) {
+        v.play = () =>
+          Promise.reject(
+            Object.assign(new Error('NotSupportedError'), { name: 'NotSupportedError' }),
+          )
+      }
+      tl.querySelector<HTMLButtonElement>('.canvas-tl-play button')!.click()
+      await waitFor(
+        () => readout() === '无法播放，请重试',
+        () => readout() ?? '',
+      )
+      const ruler = tl.querySelector('.canvas-tl-ruler')!
+      pointer(ruler, 'pointerdown', 10, 10)
+      pointer(tl.querySelector('.canvas-tl-inner')!, 'pointerup', 10, 10)
+      await nextTurn()
+      expect(readout()).toMatch(/^\d\d:\d\d \/ \d\d:\d\d$/)
+    } finally {
+      restoreVideo()
+    }
+  })
+
   test('从系统把视频拖到时间线上：先上传到 uploads/（放在时间线右侧），再完整插入轨道', async () => {
     const restoreVideo = fakeDurations(3)
     const original = document.elementsFromPoint

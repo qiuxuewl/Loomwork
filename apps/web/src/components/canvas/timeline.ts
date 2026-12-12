@@ -270,6 +270,7 @@ function createSession(id: string): { session: TimelineSession; dispose(): void 
   }
   const seek = (t: number) => {
     const next = Math.min(Math.max(0, t), totalOf(clips))
+    setFailed(false)
     setPlayhead(next)
     const at = locate(clips, next)
     if (!at) return
