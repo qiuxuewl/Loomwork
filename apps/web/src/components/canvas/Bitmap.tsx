@@ -20,6 +20,15 @@ const MAX_TIER = 4096
 const PARALLEL = 4
 /** 缩放停止该时长后才按新档位解码，连续滚动滚轮时不逐档解码。 */
 const SETTLE_MS = 150
+let settleMs = SETTLE_MS
+
+/** 改变解码前的等待时长，返回恢复原值的函数。只在测试中调用：用例按注入的间隔推进，不按真实时间等待。 */
+export function setBitmapSettle(ms: number): () => void {
+  settleMs = ms
+  return () => {
+    settleMs = SETTLE_MS
+  }
+}
 /** 视频封面所取的时刻（秒）：第 0 秒常为黑帧。 */
 const POSTER_AT = 0.1
 
@@ -182,7 +191,7 @@ export function Bitmap(props: {
           if (!abort.signal.aborted) setFailed(true)
         },
       )
-    }, SETTLE_MS)
+    }, settleMs)
     onCleanup(() => {
       clearTimeout(timer)
       abort.abort()

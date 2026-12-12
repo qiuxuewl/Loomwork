@@ -15,6 +15,8 @@ import type { CanvasDoc, CanvasOp, CanvasView, MediaQuote } from '@qywork/core'
 
 beforeAll(async () => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
+  // 画布页的模块在此载入：首个用例不承担冷启动的编译耗时，并行负载下该耗时可超过用例时限。
+  await import('./CanvasPanel.tsx')
   // 组件可能已由导航用例导入；委托事件属于 document，不随模块缓存恢复。
   const { delegateEvents, DelegatedEvents } = await import('solid-js/web')
   delegateEvents([...DelegatedEvents])
@@ -509,11 +511,18 @@ const FILES: CanvasOp[] = [
 
 describe('画布：节点操作', () => {
   test('无法获取图片时节点中显示图片图标', async () => {
-    const { host } = await mount(FILES)
-    await waitFor(
-      () => host.querySelectorAll('.canvas-bitmap-failed').length === 2,
-      () => host.innerHTML.slice(0, 400),
-    )
+    // 解码前的等待改为 0：用例不按真实时间等待。
+    const { setBitmapSettle } = await import('./Bitmap.tsx')
+    const reset = setBitmapSettle(0)
+    try {
+      const { host } = await mount(FILES)
+      await waitFor(
+        () => host.querySelectorAll('.canvas-bitmap-failed').length === 2,
+        () => host.innerHTML.slice(0, 400),
+      )
+    } finally {
+      reset()
+    }
   })
 
   test('首次适配等待画布区测得尺寸，测得后全部节点位于画布区内', async () => {

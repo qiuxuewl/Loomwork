@@ -70,6 +70,15 @@ beforeAll(async () => {
     transformCallback: () => 0,
   }
   await import('../../lib/store/index.ts')
+  // 面板与各类页按需载入的模块在此载入：反复切换的用例不承担冷启动的编译耗时，并行负载下该耗时可超过用例时限。
+  await Promise.all([
+    import('../SidePanel.tsx'),
+    import('../BrowserPanel.tsx'),
+    import('../PreviewPanel.tsx'),
+    import('../ConversationPanel.tsx'),
+    import('../canvas/CanvasPanel.tsx'),
+    import('../FileView.tsx'),
+  ])
 })
 afterAll(async () => {
   delete g.__TAURI_INTERNALS__

@@ -11,6 +11,9 @@ beforeAll(async () => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
   const { delegateEvents, DelegatedEvents } = await import('solid-js/web')
   delegateEvents([...DelegatedEvents])
+  // 用例渲染的模块（含文件页按需载入的 `FileView`）在此载入：首个用例不承担冷启动的编译耗时，
+  // 并行负载下该耗时可超过用例按次数等待的上限与用例时限。
+  await Promise.all([import('../App.tsx'), import('./SidePanel.tsx'), import('./FileView.tsx')])
 })
 afterAll(async () => GlobalRegistrator.unregister())
 
