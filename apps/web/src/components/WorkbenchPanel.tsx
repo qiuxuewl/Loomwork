@@ -16,10 +16,12 @@
  * 协议：页面 `parent.postMessage({ type: 'qywork', id, method, params }, '*')`，
  * 界面以 `{ type: 'qywork', id, ok, result }` 或 `{ type: 'qywork', id, ok: false, error }` 回复。
  * 只接受来自本页 iframe 的消息（按 `event.source` 判定）。
+ *
+ * 工作台清单读取失败时显示原因与「重试」；读取成功而清单中没有该工作台（插件已卸载）时写明。
  */
 
 import { PLUGIN_UI_SANDBOX } from '@qywork/core'
-import { createMemo, onCleanup, onMount, Show } from 'solid-js'
+import { createMemo, createSignal, onCleanup, onMount, Show } from 'solid-js'
 import {
   askInChat,
   callWorkbenchTool,
@@ -30,6 +32,7 @@ import {
   workbenchKey,
   workbenchUrl,
 } from '../lib/store/index.ts'
+import PreviewFailure from './preview/PreviewFailure.tsx'
 
 interface BridgeRequest {
   type: 'qywork'
@@ -48,9 +51,18 @@ export default function WorkbenchPanel(props: { workbench: string }) {
     () => workbenches().find((w) => workbenchKey(w) === props.workbench) ?? null,
   )
 
+  /** 本页发起的清单读取的结果：`null` 为未读取或读取中，`''` 为成功，其余为失败的原因。 */
+  const [listed, setListed] = createSignal<string | null>(null)
+  const load = () => {
+    setListed(null)
+    refreshWorkbenches().then(
+      () => setListed(''),
+      (e: unknown) => setListed(explainApiError(e, '无法读取工作台')),
+    )
+  }
   // 刷新后列表为空：页签已恢复，但页面地址中的随机段需重新取得。
   onMount(() => {
-    if (!entry()) void refreshWorkbenches().catch(() => undefined)
+    if (!entry()) load()
   })
 
   const handle = async (req: BridgeRequest): Promise<unknown> => {
@@ -92,6 +104,12 @@ export default function WorkbenchPanel(props: { workbench: string }) {
 
   return (
     <div class="workbench-pane">
+      <Show when={!entry() && listed()}>
+        {(failure) => <PreviewFailure message={failure()} onRetry={load} />}
+      </Show>
+      <Show when={!entry() && listed() === ''}>
+        <PreviewFailure message="工作台不存在" />
+      </Show>
       <Show when={entry()} keyed>
         {(w) => (
           <iframe
