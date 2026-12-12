@@ -24,6 +24,7 @@ import {
   setSidePanel,
   setState,
   sidePanel,
+  state,
   togglePanelMax,
   workbenches,
   workbenchKey,
@@ -172,11 +173,16 @@ const PREVIEW_SOURCES: {
     icon: IconGlobe,
     show: browserReady,
     open: () =>
-      void openBrowserTab().catch((e: unknown) =>
-        setState('notice', {
-          reason: 'browser_open_failed',
-          message: `无法打开浏览器页面：${explainApiError(e, '请求失败')}`,
-        }),
+      void openBrowserTab().then(
+        // 上一次新建失败的提示在本次新建成功后不再成立；其他回执保留。
+        () => {
+          if (state.notice?.reason === 'browser_open_failed') setState('notice', null)
+        },
+        (e: unknown) =>
+          setState('notice', {
+            reason: 'browser_open_failed',
+            message: `无法打开浏览器页面：${explainApiError(e, '请求失败')}`,
+          }),
       ),
   },
   {

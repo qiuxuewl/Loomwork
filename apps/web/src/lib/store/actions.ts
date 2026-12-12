@@ -5,7 +5,13 @@
  * 用户操作。两者都只经由 `setState` 修改同一份 store，不存在第二本账。
  */
 
-import type { Attachment, ConversationSummary, EffortLevel, PermissionMode } from '@qywork/core'
+import type {
+  Attachment,
+  ClientCommand,
+  ConversationSummary,
+  EffortLevel,
+  PermissionMode,
+} from '@qywork/core'
 import { goalEnded } from '@qywork/core'
 import { batch, createEffect, createRoot, createSignal } from 'solid-js'
 import { produce } from 'solid-js/store'
@@ -225,6 +231,17 @@ export async function selectConversation(id: string): Promise<void> {
 }
 
 /**
+ * 发出一条由用户操作触发的指令。
+ *
+ * `notice` 是上一次操作的回执，新的操作开始时清除：不清除时，被拒绝的操作之后执行成功（例如运行结束后再次压缩），
+ * 拒绝原因仍留在会话流末尾。本次指令被拒绝时由 `applyRejected` 写入新的回执。
+ */
+function command(cmd: ClientCommand): boolean {
+  setState('notice', null)
+  return client.send(cmd)
+}
+
+/**
  * 停止当前会话正在执行的全部任务。
  *
  * 按会话寻址：会话中运行的不只有 run，而界面上的停止按钮只有一个。
@@ -232,7 +249,7 @@ export async function selectConversation(id: string): Promise<void> {
 export function interrupt(): void {
   const id = state.activeConversation
   if (!id) return
-  client.send({ type: 'conversation.interrupt', conversationId: id as never })
+  command({ type: 'conversation.interrupt', conversationId: id as never })
 }
 
 /**
@@ -296,14 +313,14 @@ export function resumeGoal(): void {
 export function setModel(provider: string, model: string): void {
   const id = state.activeConversation
   if (!id) return
-  client.send({ type: 'conversation.setModel', conversationId: id as never, provider, model })
+  command({ type: 'conversation.setModel', conversationId: id as never, provider, model })
 }
 
 /** 切换当前会话的权限模式。与 `setModel` 相同，等服务端广播 `conversation.updated` 后再更新显示。 */
 export function setMode(mode: PermissionMode): void {
   const id = state.activeConversation
   if (!id) return
-  client.send({ type: 'conversation.setMode', conversationId: id as never, mode })
+  command({ type: 'conversation.setMode', conversationId: id as never, mode })
 }
 
 /**
@@ -369,7 +386,7 @@ export async function setEffort(
 export function compactContext(): boolean {
   const id = state.activeConversation
   if (!id) return false
-  return client.send({ type: 'conversation.compact', conversationId: id as never })
+  return command({ type: 'conversation.compact', conversationId: id as never })
 }
 
 export interface TeamRoleRow {
@@ -738,7 +755,7 @@ export function sendMessage(content: string, attachments?: Attachment[], steer =
   if (!id || (!content.trim() && !attachments?.length)) return false
   const requestId = newRequestId()
   if (
-    !client.send({
+    !command({
       type: 'message.send',
       clientRequestId: requestId,
       conversationId: id as never,
@@ -791,14 +808,14 @@ export function sendMessage(content: string, attachments?: Attachment[], steer =
 export function steerFollowUp(id: string, steer: boolean): void {
   const conversationId = state.activeConversation
   if (!conversationId) return
-  client.send({ type: 'followup.steer', conversationId: conversationId as never, id, steer })
+  command({ type: 'followup.steer', conversationId: conversationId as never, id, steer })
 }
 
 /** 删除一条排队中的跟进消息。删除后既不注入也不发送。 */
 export function dropFollowUp(id: string): void {
   const conversationId = state.activeConversation
   if (!conversationId) return
-  client.send({ type: 'followup.drop', conversationId: conversationId as never, id })
+  command({ type: 'followup.drop', conversationId: conversationId as never, id })
 }
 
 /**
@@ -808,12 +825,12 @@ export function dropFollowUp(id: string): void {
 export function stopBackgroundCommand(id: string): void {
   const conversationId = state.activeConversation
   if (!conversationId) return
-  client.send({ type: 'command.stop', conversationId: conversationId as never, id })
+  command({ type: 'command.stop', conversationId: conversationId as never, id })
 }
 
 /** 停止当前会话的一个子 agent。运行状态以服务端的忙态为准，此处不预先改动。 */
 export function stopSubagent(subagentId: string): void {
   const conversationId = state.activeConversation
   if (!conversationId) return
-  client.send({ type: 'subagent.stop', conversationId: conversationId as never, subagentId })
+  command({ type: 'subagent.stop', conversationId: conversationId as never, subagentId })
 }

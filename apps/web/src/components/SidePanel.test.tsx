@@ -1530,6 +1530,61 @@ describe('看板按当前端实际具备的能力列出各行', () => {
     // 终端：PTY 在外壳的 Rust 侧，网页端没有。
     expect(labels).not.toContain('终端')
   })
+
+  /** 原始失败形状：新建浏览器页面失败后再次新建成功，「无法打开浏览器页面」的提示仍在。 */
+  test('浏览器页面新建失败后再次新建成功：清除上一次的失败提示', async () => {
+    const store = await import('../lib/store/index.ts')
+    const { ApiError } = await import('../lib/client.ts')
+    const originalApi = store.client.api
+    let creates = 0
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path,
+    ) => {
+      if (path !== '/api/browser/pages') return { nodes: [] }
+      creates += 1
+      if (creates === 1) throw new ApiError(409, path, '{"message":"内置浏览器未连接"}')
+      return { tabId: 'bt_new', workspaceId: 'ws_board', url: '', title: '' }
+    }
+    restoreApi = () => {
+      ;(store.client as unknown as { api: typeof originalApi }).api = originalApi
+      store.setState('notice', null)
+    }
+    store.setState('capabilities', {
+      sandbox: { backend: 'none', active: false, reason: '' },
+      browser: { connected: true, runtimeSupported: true },
+    })
+    store.setWorkspace({ id: 'ws_board', root: 'C:work', name: 'work' })
+    store.setSidePanel('files')
+
+    const { render } = await import('solid-js/web')
+    const { default: SidePanel } = await import('./SidePanel.tsx')
+    const host = document.createElement('div')
+    document.body.append(host)
+    dispose = render(() => <SidePanel />, host as unknown as HTMLElement)
+
+    const openBrowser = async () => {
+      host.querySelector<HTMLButtonElement>('[aria-label="新开预览"]')?.click()
+      await waitFor(
+        () => host.querySelectorAll('.board-item').length > 0,
+        () => host.innerHTML,
+      )
+      ;[...host.querySelectorAll<HTMLButtonElement>('.board-item')]
+        .find((b) => b.textContent?.includes('浏览器'))
+        ?.click()
+    }
+    await openBrowser()
+    await waitFor(
+      () => store.state.notice?.reason === 'browser_open_failed',
+      () => JSON.stringify(store.state.notice),
+    )
+    await openBrowser()
+    await waitFor(
+      () => creates === 2,
+      () => `新建 ${creates} 次`,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(store.state.notice).toBeNull()
+  })
 })
 
 /**

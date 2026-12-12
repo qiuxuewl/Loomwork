@@ -135,6 +135,8 @@ export async function restoreWorkspaceSession(): Promise<void> {
   })
   setWorkspace(ws)
   await loadConversations()
+  // 上一次恢复失败的回执在本次恢复成功后不再成立；其他回执保留。已有当前会话时恢复不经过切换会话，不会由切换清除。
+  if (state.notice?.reason === 'restore_failed') setState('notice', null)
 }
 
 /**

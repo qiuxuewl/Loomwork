@@ -255,6 +255,8 @@ export function openLinkInPanel(url: string): void {
   const ws = workspace()
   const local = localHtmlUrl(url, ws?.root ?? '/')
   const failed = (message: string) => setState('notice', { reason: 'preview_failed', message })
+  // 上一次打开失败的提示描述的是那一次：本次打开成功时它不再成立，失败时由本次的原因替换。
+  if (state.notice?.reason === 'preview_failed') setState('notice', null)
   const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
   if (isDesktopShell()) {
     if (!ws) {

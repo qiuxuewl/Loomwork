@@ -89,3 +89,20 @@ test('通知服务端失败时显示回执', async () => {
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(state.notice?.message).toContain('页签未能同步到电脑')
 })
+
+/** 原始失败形状：断线时打开页签得到「未能同步到电脑」，重新连接后同步成功，回执仍留在会话流末尾。 */
+test('之后的通知成功时清除同步失败的回执，其他回执保留', async () => {
+  fail = true
+  openCanvasTab('c.canvas.json', 'c')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(state.notice?.reason).toBe('panel_sync_failed')
+  fail = false
+  closePanelTab('canvas-c.canvas.json')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(state.notice).toBeNull()
+
+  setState('notice', { message: '本轮已结束', reason: 'conflict' })
+  openCanvasTab('d.canvas.json', 'd')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(state.notice?.message).toBe('本轮已结束')
+})

@@ -11,7 +11,7 @@
 
 import { createEffect, on } from 'solid-js'
 import { client } from './client.ts'
-import { setState } from './state.ts'
+import { setState, state } from './state.ts'
 import {
   panelTabs,
   removePanelTab,
@@ -29,11 +29,21 @@ const failed = (what: string) => (e: unknown) => {
   })
 }
 
+/**
+ * 通知服务端成功：此前同步失败的回执不再成立（失败的页签变化已由电脑推送的清单恢复），清除它；其他回执保留。
+ */
+const synced = () => {
+  if (state.notice?.reason === 'panel_sync_failed') setState('notice', null)
+}
+
+/** 通知服务端，结果写入回执。 */
+function notify(path: string, init: RequestInit, what: string): void {
+  client.api(path, init).then(synced, failed(what))
+}
+
 function share(target: SharedTabTarget): void {
   if (showSharedTab(target) === null) return
-  client
-    .api('/api/panel/tabs', { method: 'POST', body: JSON.stringify(target) })
-    .catch(failed('页签'))
+  notify('/api/panel/tabs', { method: 'POST', body: JSON.stringify(target) }, '页签')
 }
 
 /** 打开画布。页签标题是去掉 `.canvas.json` 的文件名，创建后不再修改。 */
@@ -56,9 +66,7 @@ export function closePanelTab(id: string): void {
   const tab = panelTabs().find((t) => t.id === id)
   removePanelTab(id)
   if (!tab || !SHARED_KINDS.has(tab.kind)) return
-  client
-    .api(`/api/panel/tabs?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
-    .catch(failed('关闭页签'))
+  notify(`/api/panel/tabs?id=${encodeURIComponent(id)}`, { method: 'DELETE' }, '关闭页签')
 }
 
 /**
@@ -69,16 +77,16 @@ export function watchViewing(): void {
   createEffect(
     on(viewingFile, (path) => {
       if (!path) return
-      client
-        .api('/api/panel/viewing', { method: 'POST', body: JSON.stringify({ path }) })
-        .catch(failed('正在查看的文件'))
+      notify(
+        '/api/panel/viewing',
+        { method: 'POST', body: JSON.stringify({ path }) },
+        '正在查看的文件',
+      )
     }),
   )
 }
 
 /** 文件页中的文件被关闭：它是最近查看的文件时清空。 */
 export function forgetViewing(path: string): void {
-  client
-    .api(`/api/panel/viewing?path=${encodeURIComponent(path)}`, { method: 'DELETE' })
-    .catch(failed('关闭文件'))
+  notify(`/api/panel/viewing?path=${encodeURIComponent(path)}`, { method: 'DELETE' }, '关闭文件')
 }

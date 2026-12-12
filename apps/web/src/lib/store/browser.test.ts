@@ -514,6 +514,34 @@ describe('正文链接交给内置浏览器', () => {
     expect(state.notice?.message).toBe('另一个 Loomwork 正在使用内置浏览器。')
     expect(invokes.some((i) => i.cmd === 'browser_open')).toBe(false)
   })
+
+  /** 原始失败形状：宿主连接之前点击链接得到「尚未连接」，连接后再次点击，页面正常打开而该提示仍在。 */
+  test('再次打开链接时清除上一次打开失败的提示，其他回执保留', async () => {
+    reset()
+    const tab = hostTab('bt_retry', WS_A.id)
+    restore = asShell([], (cmd) => {
+      if (cmd === 'browser_open') return Promise.resolve(tab)
+      if (cmd === 'browser_tabs') return Promise.resolve([tab])
+      return undefined
+    })
+    setState('capabilities', caps({ connected: false, runtimeSupported: true }))
+    setWorkspace(WS_A)
+    openLinkInPanel('page.html')
+    expect(state.notice?.reason).toBe('preview_failed')
+
+    setState(
+      'capabilities',
+      caps({ connected: true, runtimeSupported: true, presentation: 'embedded' }),
+    )
+    openLinkInPanel('page.html')
+    await flush()
+    expect(sidePanel()).toEqual({ tab: 'bt_retry' })
+    expect(state.notice).toBeNull()
+
+    setState('notice', { message: '本轮已结束', reason: 'conflict' })
+    openLinkInPanel('page.html')
+    expect(state.notice?.message).toBe('本轮已结束')
+  })
 })
 
 /**

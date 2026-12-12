@@ -273,6 +273,41 @@ describe('连接恢复', () => {
       store.setState({ activeConversation: null, conversations: [], views: {} })
     }
   })
+
+  /** 原始失败形状：一次连接恢复时读取失败，下一次恢复成功后「恢复工作区与会话失败」仍留在会话流末尾。 */
+  test('恢复成功时清除上一次恢复失败的回执，其他回执保留', async () => {
+    const store = await import('./lib/store/index.ts')
+    const { restoreWorkspaceSession } = await import('./App.tsx')
+    const originalApi = store.client.api
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path,
+    ) => {
+      if (path.startsWith('/api/workspace')) {
+        return { id: 'ws_restore', rootPath: 'C:\\work', name: 'work' }
+      }
+      if (path.startsWith('/api/conversations')) {
+        return { conversations: [{ id: 'cv_restore', title: '', createdAt: 1, updatedAt: 1 }] }
+      }
+      throw new Error(`未设置桩的请求：${path}`)
+    }
+    // 已有当前会话：恢复只重新读取列表，不经过切换会话。
+    store.setState({
+      activeConversation: 'cv_restore',
+      notice: { reason: 'restore_failed', message: '恢复工作区与会话失败：请求失败' },
+    })
+    try {
+      await restoreWorkspaceSession()
+      expect(store.state.notice).toBeNull()
+
+      store.setState('notice', { reason: 'conflict', message: '本轮已结束' })
+      await restoreWorkspaceSession()
+      expect(store.state.notice?.message).toBe('本轮已结束')
+    } finally {
+      ;(store.client as unknown as { api: typeof originalApi }).api = originalApi
+      store.setWorkspace(null)
+      store.setState({ activeConversation: null, conversations: [], views: {}, notice: null })
+    }
+  })
 })
 
 test('快速切换会话时保持已确认的布局，重复选择不重新获取，延迟返回的请求与失败不显示为空会话', async () => {
