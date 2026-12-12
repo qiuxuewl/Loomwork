@@ -6,6 +6,7 @@
  */
 
 import type { Attachment, ConversationSummary, EffortLevel, PermissionMode } from '@qywork/core'
+import { goalEnded } from '@qywork/core'
 import { batch, createEffect, createRoot, createSignal } from 'solid-js'
 import { produce } from 'solid-js/store'
 import { ApiError } from '../client.ts'
@@ -23,7 +24,14 @@ import {
 } from './settings.ts'
 import { isDesktopShell, tauriInvoke } from './shell.ts'
 import { beginRoundDraft, hasRun, isRunning, prepayBusy, setState, state } from './state.ts'
-import { setComposerSeed, setOpenFile, setWorkspace, type WorkspaceInfo, workspace } from './ui.ts'
+import {
+  setComposerSeed,
+  setGoalStatusOpen,
+  setOpenFile,
+  setWorkspace,
+  type WorkspaceInfo,
+  workspace,
+} from './ui.ts'
 import { reloadActiveConversation } from './views/history.ts'
 import { syncViews } from './views/subscription.ts'
 
@@ -228,13 +236,10 @@ export function interrupt(): void {
 }
 
 /**
- * 设定目标（`/goal`），或改写当前目标。这是设定目标的唯一入口。返回指令是否已发出：
+ * 设定目标（`/goal <条件>`），或改写当前目标。这是设定目标的唯一入口。返回指令是否已发出：
  * 连接断开时为 false，输入区据此保留草稿。
  *
- * 空正文在此处直接拦截：空的 `/goal` 发送到服务端只会得到一条拒绝，
- * 已输入的内容被清除，界面上增加一条错误提示。
- *
- * 不在此处判定「已有目标」：这是账本的规则（改写运行中的目标是合法的），
+ * 不在此处判定「已有目标」与条件长度：这是账本的规则，被拒绝时服务端回复原因；
  * 前端复制一份判定会形成两处可能不一致的规则。
  */
 export function setGoal(objective: string): boolean {
@@ -249,13 +254,31 @@ export function setGoal(objective: string): boolean {
  *
  * 它不只是把状态改回 `active`，而是重新启用逐轮自动继续本身。
  * 服务端的自动继续标记保存在进程内存中，不写入磁盘（`server/runs.ts` 的 `GoalArm`），
- * 因此进程重启、会话恢复之后目标仍在账本中，却不会自动开始下一轮；此时该按钮
- * 是恢复循环的唯一操作。
+ * 因此进程重启、会话恢复之后目标仍在账本中，却不会自动开始下一轮；此时该按钮与在该会话中
+ * 发送消息是恢复循环的两种操作。
  *
  * 停止不在此处：开始执行后停止目标即中断当前轮次（`interrupt`），run 结束时服务端
  * 会把目标置回 `paused` 并解除标记。另设一条「暂停目标」指令等于为同一操作
  * 提供第二个入口。
  */
+/** 清除当前目标（`/goal clear` 及其别名）。返回指令是否已发出，含义同 `setGoal`。 */
+export function clearGoal(): boolean {
+  const id = state.activeConversation
+  if (!id) return false
+  return client.send({ type: 'goal.clear', conversationId: id as never })
+}
+
+/** 查看当前目标（不带参数的 `/goal`）：有目标时展开目标栏上的状态卡片，没有时提示。 */
+export function showGoalStatus(): boolean {
+  const goal = state.goal
+  if (!goal || goalEnded(goal.status)) {
+    setState('notice', { reason: 'no_goal', message: '该会话没有目标' })
+    return true
+  }
+  setGoalStatusOpen(true)
+  return true
+}
+
 export function resumeGoal(): void {
   const id = state.activeConversation
   // 运行中服务端会返回 conflict，前端此处的判断只用于避免无效点击。

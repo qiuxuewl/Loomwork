@@ -144,7 +144,67 @@
 }
 .goal-label {
   flex: none;
+  height: 24px;
+  padding: 0 var(--s-1);
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
   color: var(--text-tertiary);
+  font-size: var(--fs-sm);
+}
+.goal-label:hover,
+.goal-label[aria-expanded="true"] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+/* 目标的状态卡片：由「目标」按钮或不带参数的 `/goal` 展开，向上弹出。自带完整的外框规则（B8），
+   尺寸固定（B9）：条件与原因长短不一，各自在框内滚动，卡片高度不随内容变化。 */
+.goal-status {
+  position: fixed;
+  z-index: 60;
+  width: 360px;
+  height: 240px;
+  padding: var(--s-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-md);
+  font-size: var(--fs-sm);
+}
+.goal-status-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  height: 100%;
+}
+.goal-status-objective {
+  flex: none;
+  height: 72px;
+  overflow-y: auto;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.goal-status-rows {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  grid-template-rows: auto auto auto 1fr;
+  gap: 4px var(--s-3);
+  min-height: 0;
+  margin: 0;
+}
+.goal-status-rows dt {
+  color: var(--text-tertiary);
+}
+.goal-status-rows dd {
+  margin: 0;
+  color: var(--text-secondary);
+}
+.goal-status-reason {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 /* 正文占满剩余宽度并在此截断：`min-width: 0` 由 `.truncate` 提供。 */
 .goal-text {

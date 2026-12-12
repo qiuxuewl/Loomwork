@@ -88,6 +88,23 @@ export const sessionEvents = handlers({
     },
   },
 
+  'goal.check': {
+    conversation(ev, cid) {
+      setState(
+        produce((s) => {
+          const items = s.views[cid]?.transcript
+          const id = `gck_${ev.check.id}`
+          if (!items || items.some((t) => t.id === id)) return
+          // 排在被评估轮次的收尾读数之后：评估期间另一轮可能已经开始，直接追加会排到新一轮的正文之后。
+          const at = items.findIndex((t) => t.id === `run_${ev.check.runId}`)
+          const item = { id, kind: 'goal_check' as const, text: '', goalCheck: ev.check }
+          if (at < 0) items.push(item)
+          else items.splice(at + 1, 0, item)
+        }),
+      )
+    },
+  },
+
   context: {
     active(ev) {
       setState(

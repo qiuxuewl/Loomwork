@@ -12,6 +12,7 @@ import type {
   FileChange,
   FollowUp,
   Goal,
+  GoalCheck,
   Message,
   Run,
   Step,
@@ -41,11 +42,12 @@ interface StoredContextPanel {
   omitted: ContextOmitted
 }
 
-/** 一条会话的三类落库事实：消息、run、每个 run 的 steps。 */
+/** 一条会话的落库事实：消息、run、每个 run 的 steps，以及各轮之后的目标评估。 */
 interface Folded {
   messages: Message[]
   runs: Run[]
   stepsByRun: Map<string, Step[]>
+  goalChecks: GoalCheck[]
 }
 
 interface HistoryPage extends Folded {
@@ -239,6 +241,7 @@ async function fetchConversationPage(
     messages: page.messages,
     runs: page.runs,
     stepsByRun,
+    goalChecks: page.goalChecks,
     todos: page.todos,
     workflowStarts: page.workflowStarts,
     earlierTurns: page.earlierTurns,
@@ -251,7 +254,11 @@ async function fetchConversationPage(
  * 折叠为会话流。当前会话与右侧面板中的只读子会话共用此函数：
  * 两处分别实现时，工具卡的折叠规则会逐渐不一致。
  */
-function foldTranscript({ messages, runs, stepsByRun }: Folded): TranscriptItem[] {
+function foldTranscript({ messages, runs, stepsByRun, goalChecks }: Folded): TranscriptItem[] {
+  const checksByRun = new Map<string, GoalCheck[]>()
+  for (const check of goalChecks) {
+    checksByRun.set(check.runId, [...(checksByRun.get(check.runId) ?? []), check])
+  }
   const runsByUserMessage = new Map<string, Run[]>()
   for (const r of runs) {
     if (!r.userMessageId) continue
@@ -312,6 +319,10 @@ function foldTranscript({ messages, runs, stepsByRun }: Folded): TranscriptItem[
             errorMessage: r.errorMessage,
           },
         })
+      }
+      // 该轮之后的目标评估，与实时的 `goal.check` 条目同一 id。
+      for (const check of checksByRun.get(r.id) ?? []) {
+        items.push({ id: `gck_${check.id}`, kind: 'goal_check', text: '', goalCheck: check })
       }
     }
   }

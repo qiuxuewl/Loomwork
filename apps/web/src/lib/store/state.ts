@@ -25,6 +25,7 @@ import type {
   FollowUp,
   GitStateEvent,
   Goal,
+  GoalCheck,
   MessageOrigin,
   NodeState,
   ProviderRequestContentKind,
@@ -85,7 +86,7 @@ export interface TranscriptItem {
    * `receipt` 是子 agent / workflow 投递回来的消息。它在 wire 上与用户消息同为 user
    * 角色，只能通过 `origin` 字段区分：该字段缺失时才是用户本人输入的消息。
    */
-  kind: 'user' | 'receipt' | 'text' | 'tool' | 'thinking' | 'compaction' | 'run'
+  kind: 'user' | 'receipt' | 'text' | 'tool' | 'thinking' | 'compaction' | 'run' | 'goal_check'
   text: string
   /**
    * kind='run' 专有：本轮的收尾读数（停止原因、实际用量与耗时）。
@@ -110,6 +111,11 @@ export interface TranscriptItem {
      */
     errorMessage: string | null
   }
+  /**
+   * kind='goal_check' 专有：一轮结束之后的一次目标评估，排在被评估轮次的收尾读数之后。
+   * 实时由 `goal.check` 事件写入，刷新后由历史页的 `goalChecks` 重建，二者条目 id 相同。
+   */
+  goalCheck?: GoalCheck
   /** kind='compaction' 专有 */
   compaction?: {
     runId: string
@@ -385,9 +391,9 @@ export interface AppState {
   /** 当前待办清单。整表快照语义：每次 todos 事件整体替换。 */
   todos: TodoItem[]
   /**
-   * 当前目标。同一时刻只有一个，null 表示该会话未设定过目标。
+   * 当前目标。同一时刻只有一个，null 表示该会话未设定过目标；已结束的目标（`goalEnded`）不显示。
    *
-   * 它的生命周期长于 run：一轮执行完毕后自动开始下一轮，依据的就是它。因此既由 `goal` 事件
+   * 它的生命周期长于 run：一轮执行完毕并经评估后自动开始下一轮，依据的就是它。因此既由 `goal` 事件
    * 实时更新，也在重新获取会话时从账本读取；只依赖事件时，刷新后目标不再显示，
    * 而对于不可见的自动循环，用户无从判断它是否仍在运行。
    */

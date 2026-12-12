@@ -40,6 +40,7 @@ async function settingsFixture(
     providers: { first: structuredClone(provider), second: structuredClone(provider) },
     active: { provider: 'second', model: 'chat' },
     mediaDefaults: { video: { provider: 'second', model: 'video' } },
+    goalEvaluator: { provider: 'second', model: 'chat' },
   }
   let beforeRead: (() => void) | undefined
   store.client.api = async <T,>(path: string, init?: RequestInit) => {
@@ -153,7 +154,7 @@ test('新建接口、添加模型再删除该接口，默认对话与生成模�
   })
 })
 
-test('删除默认模型所在的接口或默认模型本身，默认值删除，不改用其他模型', async () => {
+test('删除默认模型所在的接口或默认模型本身，默认值与目标评估模型删除，不改用其他模型', async () => {
   await settingsFixture(async ({ host, stored, idle }) => {
     const tab = (name: string) =>
       [...host.querySelectorAll<HTMLButtonElement>('.tab-chip')].find(
@@ -169,6 +170,8 @@ test('删除默认模型所在的接口或默认模型本身，默认值删除�
     document.querySelector<HTMLButtonElement>('.confirm-dialog .btn-primary')!.click()
     await idle()
     expect(stored().active).toBeUndefined()
+    // 评估模型指向被删除的模型时一并删除：保留时保存被拒绝（指向不存在的模型）。
+    expect(stored().goalEvaluator).toBeUndefined()
 
     host.querySelector<HTMLButtonElement>('[aria-label="删除接口 second"]')!.click()
     document.querySelector<HTMLButtonElement>('.confirm-dialog .btn-primary')!.click()
@@ -363,7 +366,7 @@ test('改名保存前其他窗口占用目标名称，两个接口均保持原�
   })
 })
 
-test('名称输入框提交改名关系，默认对话与生成模型同步指向新名称', async () => {
+test('名称输入框提交改名关系，默认对话、生成模型与目标评估模型同步指向新名称', async () => {
   const { render } = await import('solid-js/web')
   const store = await import('../../lib/store/index.ts')
   const { writeSession } = await import('../../lib/session.ts')
@@ -381,6 +384,7 @@ test('名称输入框提交改名关系，默认对话与生成模型同步指�
     },
     active: { provider: 'main', model: 'chat' },
     mediaDefaults: { video: { provider: 'main', model: 'video' } },
+    goalEvaluator: { provider: 'main', model: 'chat' },
   }
   let relation: ProviderRename | undefined
   store.client.api = async <T,>(path: string, init?: RequestInit) => {
@@ -422,6 +426,7 @@ test('名称输入框提交改名关系，默认对话与生成模型同步指�
     expect(stored.providers.即梦?.hasApiKey).toBe(true)
     expect(stored.active?.provider).toBe('即梦')
     expect(stored.mediaDefaults?.video?.provider).toBe('即梦')
+    expect(stored.goalEvaluator).toEqual({ provider: '即梦', model: 'chat' })
     expect(host.querySelector<HTMLInputElement>('input[type="password"]')?.placeholder).toContain(
       '已设置',
     )

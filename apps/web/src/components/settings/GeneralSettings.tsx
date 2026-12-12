@@ -18,9 +18,11 @@ import {
   client,
   currentPersonalization,
   editPreferences,
+  ensureModelCatalog,
   followUpMode,
   fontScale,
   isDesktopShell,
+  modelName,
   petPrefs,
   preferencesError,
   refreshPetLibrary,
@@ -156,6 +158,46 @@ function IdleCompactionTokensRow() {
  * 安装窗口打开期间该行显示「安装中」、不显示按钮，每 3 秒重新读取一次，窗口关闭后显示安装结果。间隔不取 1 秒：
  * 每次读取对缺失的依赖各执行一次 winget 探测（约 80 ms，阻塞服务进程）。
  */
+/**
+ * 目标评估使用的模型：配置中的全部对话模型，另加「与会话相同」（不写该字段）。
+ *
+ * 选项值是 `[接口, 模型]` 的 JSON：模型 id 可能含斜杠（`anthropic/claude-3`），拼接串无法无歧义地拆分。
+ * 取消选择时删除该字段而不是写入空值：服务端以提交的值为准（`mergeConfig`），未携带即与会话相同。
+ */
+function GoalEvaluatorRow() {
+  void ensureModelCatalog()
+  const options = () =>
+    Object.entries(config()?.providers ?? {}).flatMap(([provider, p]) =>
+      Object.keys(p.models).map((model) => ({ provider, model })),
+    )
+  const value = (ref: { provider: string; model: string }) =>
+    JSON.stringify([ref.provider, ref.model])
+  const current = () => {
+    const ref = config()?.goalEvaluator
+    return ref ? value(ref) : ''
+  }
+  const pick = (picked: string) => {
+    void replaceConfig((cur) => {
+      const { goalEvaluator: _drop, ...rest } = cur
+      if (!picked) return rest
+      const [provider, model] = JSON.parse(picked) as [string, string]
+      return { ...rest, goalEvaluator: { provider, model } }
+    })
+  }
+  return (
+    <Row label="评估模型">
+      <select value={current()} onChange={(e) => pick(e.currentTarget.value)}>
+        <option value="">与会话相同</option>
+        <For each={options()}>
+          {(o) => (
+            <option value={value(o)}>{`${o.provider} / ${modelName(o.provider, o.model)}`}</option>
+          )}
+        </For>
+      </select>
+    </Row>
+  )
+}
+
 function EnvironmentRows() {
   void reloadEnvironment()
   const deps = () => environment() ?? []
@@ -396,6 +438,13 @@ export function GeneralSettings() {
               />
             </Row>
             <IdleCompactionTokensRow />
+          </div>
+        </section>
+        {/* 每轮之后判定完成条件是否满足的模型（`/goal`）。 */}
+        <section class="settings-block">
+          <h3 class="settings-block-head">目标</h3>
+          <div class="setting-rows">
+            <GoalEvaluatorRow />
           </div>
         </section>
       </Show>

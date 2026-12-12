@@ -5,7 +5,7 @@
  * 设置与面板各有可见入口，不为它们另建搜索导航。
  */
 
-import { ROLE_COMMAND } from '@qywork/core'
+import { parseGoalArgument, ROLE_COMMAND } from '@qywork/core'
 import type { JSX } from 'solid-js'
 import {
   IconBranch,
@@ -16,6 +16,7 @@ import {
 } from '../components/Icons.tsx'
 import { slashQuery } from './slash.ts'
 import {
+  clearGoal,
   compactContext,
   explainApiError,
   forkConversation,
@@ -23,6 +24,7 @@ import {
   sendMessage,
   setGoal,
   setState,
+  showGoalStatus,
   state,
 } from './store/index.ts'
 
@@ -89,13 +91,19 @@ export function buildCommands(): Command[] {
     },
     {
       id: 'goal',
-      label: '设定目标',
+      label: '目标',
       slash: 'goal',
-      // 边界：该命令会自动逐轮执行。
-      hint: '逐轮自动执行，直到完成或点击停止',
-      arg: { placeholder: '描述要达成的目标' },
+      // 边界：该命令会自动逐轮执行，直到评估为已达成。不带参数与 clear 两种写法在此写明，没有第二处说明。
+      hint: '逐轮执行直到评估为已达成；不带条件查看状态，clear 清除',
+      // 参数可省略：不带参数回车即查看状态（`parseGoalArgument`，与 `qy exec` 共用）。
+      arg: { placeholder: '完成条件', optional: true },
       icon: IconTarget,
-      run: (objective) => setGoal(objective ?? ''),
+      run: (arg) => {
+        const parsed = parseGoalArgument(arg ?? '')
+        if (parsed.kind === 'status') return showGoalStatus()
+        if (parsed.kind === 'clear') return clearGoal()
+        return setGoal(parsed.objective)
+      },
     },
     {
       id: 'role',

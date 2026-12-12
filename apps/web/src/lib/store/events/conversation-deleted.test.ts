@@ -67,6 +67,7 @@ test('另一端删除会话：从列表中移除；被删除的是当前会话�
       steps: [],
       todos: [],
       workflowStarts: [],
+      goalChecks: [],
       earlierTurns: [],
       nextCursor: null,
     }

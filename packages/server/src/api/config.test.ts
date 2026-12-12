@@ -255,6 +255,15 @@ describe('回填', () => {
     expect(out.providers.local?.media).toEqual({})
   })
 
+  /** 目标评估模型与 active 规则相同：未携带即与会话相同。按展开合并保留旧值时，界面无法取消已选的评估模型。 */
+  test('目标评估模型以客户端为准，未携带时删除', () => {
+    const current: QyConfig = { ...cfg(), goalEvaluator: { provider: 'local', model: 'qwen' } }
+    const wire = redactConfig(current)
+    expect(mergeConfig(current, wire).goalEvaluator).toEqual({ provider: 'local', model: 'qwen' })
+    delete wire.goalEvaluator
+    expect(mergeConfig(current, JSON.parse(JSON.stringify(wire))).goalEvaluator).toBeUndefined()
+  })
+
   /**
    * 界面已知的字段少于配置中实际存在的字段。
    *

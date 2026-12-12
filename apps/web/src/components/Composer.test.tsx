@@ -1302,3 +1302,107 @@ describe('分支菜单', () => {
     }
   })
 })
+
+/**
+ * `/goal` 的三种写法：带条件设定，`clear` 及其别名清除（不区分大小写），不带参数查看状态。
+ * 原始失败形状：`/goal` 只接受条件，不带参数的回车停在「等待参数」，没有查看状态与清除的入口。
+ */
+test('/goal 带条件设定、clear 与别名清除、不带参数展开状态卡片', async () => {
+  const store = await import('../lib/store/index.ts')
+  const goal = {
+    id: 'gl_composer',
+    conversationId: 'cv_goal_cmd',
+    objective: '把测试跑绿',
+    status: 'active',
+    revision: 3,
+    blockedCode: null,
+    blockedReason: null,
+    createdAt: 0,
+    updatedAt: 0,
+  } as never
+  store.setState({
+    activeConversation: 'cv_goal_cmd',
+    busyConversations: [],
+    goal: null,
+    notice: null,
+  })
+  const { dispose, host, textarea } = await mountComposer(false)
+  const api = store.client.api
+  const send = store.client.send
+  const commands: { type: string; objective?: string }[] = []
+  store.client.send = (command) => {
+    commands.push(command as (typeof commands)[number])
+    return true
+  }
+  // 命令异步执行，同一会话在上一条命令结束之前不执行下一条：每次提交后等待一个周期。
+  const submit = async (text: string) => {
+    input(textarea, text)
+    click(host.querySelector('.send-btn') as HTMLButtonElement)
+    await new Promise((done) => setTimeout(done, 0))
+  }
+  try {
+    await submit('/goal 把测试跑绿')
+    await submit('/goal STOP')
+    await submit('/goal reset')
+    expect(commands).toEqual([
+      expect.objectContaining({ type: 'goal.set', objective: '把测试跑绿' }),
+      expect.objectContaining({ type: 'goal.clear' }),
+      expect.objectContaining({ type: 'goal.clear' }),
+    ])
+
+    // 没有目标时查看状态：提示，不发送指令。
+    await submit('/goal')
+    expect(store.state.notice?.message).toBe('该会话没有目标')
+    expect(commands).toHaveLength(3)
+
+    store.client.api = async <T,>(path: string, init?: RequestInit) => {
+      if (path === '/api/conversations/cv_goal_cmd/goal') {
+        const check = (n: number, createdAt: number, reason: string) => ({
+          id: `gc_${n}`,
+          goalId: 'gl_composer',
+          conversationId: 'cv_goal_cmd',
+          runId: `rn_${n}`,
+          verdict: 'not_met',
+          reason,
+          provider: 'p',
+          model: 'judge',
+          inputTokens: 1000,
+          outputTokens: 20,
+          cachedTokens: null,
+          cost: 0,
+          currency: 'USD',
+          createdAt,
+        })
+        // 运行开始于 100：之前的一次评估属于上一次运行，不计入。
+        return {
+          goal,
+          checks: [
+            check(1, 50, '旧的原因'),
+            check(2, 150, '还差两个用例'),
+            check(3, 160, '还差一个用例'),
+          ],
+          runningSince: 100,
+        } as T
+      }
+      return api.call(store.client, path, init) as Promise<T>
+    }
+    store.setState('goal', goal)
+    await submit('/goal')
+    await until(() => host.querySelector('.goal-status') !== null, '状态卡片已展开')
+    await until(
+      () => host.querySelector('.goal-status')?.textContent?.includes('2 次') === true,
+      '评估次数只统计本次运行',
+    )
+    const card = host.querySelector('.goal-status')!.textContent!
+    expect(card).toContain('把测试跑绿')
+    expect(card).toContain('输入 2,000 · 输出 40')
+    expect(card).toContain('还差一个用例')
+    expect(textarea.value).toBe('')
+  } finally {
+    store.client.send = send
+    store.client.api = api
+    store.setGoalStatusOpen(false)
+    dispose()
+    store.setState({ activeConversation: null, goal: null, notice: null })
+  }
+})

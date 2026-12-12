@@ -186,6 +186,7 @@ test('主会话派发任务结束后刷新或切回，显示子任务进度且�
       live: { runId: null, seq: 0, request: null },
       todos: [],
       workflowStarts: [],
+      goalChecks: [],
       earlierTurns: [],
       nextCursor: null,
     }
@@ -3265,6 +3266,7 @@ describe('定稿的正文不随会话流的增长重建', () => {
         steps: [],
         todos: [],
         workflowStarts: [],
+        goalChecks: [],
         earlierTurns: [],
         nextCursor: null,
         live: { runId: null, seq: 0, request: null },

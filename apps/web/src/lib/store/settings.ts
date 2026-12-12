@@ -129,6 +129,11 @@ export interface RedactedConfig {
    * 因此删除某一类别的全部模型时须删除该类别的键，所有类别均被删除时省略整个字段。
    */
   mediaDefaults?: Partial<Record<MediaOutput, ModelRef>>
+  /**
+   * 目标评估使用的「接口 × 模型」；缺省时与会话相同。规则与 `active` 相同：保存时以该字段为准，
+   * 删除它指向的接口或模型时一并删除该字段。
+   */
+  goalEvaluator?: ModelRef
   providers: Record<string, RedactedProvider>
   /**
    * 模型参数的覆盖项，键为「模型 id | 协议」。

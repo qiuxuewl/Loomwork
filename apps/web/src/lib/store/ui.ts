@@ -764,6 +764,12 @@ export function removePanelTab(id: string): void {
  * 由浮层自行计数，而不是在此检测 DOM：检测需要选定某个 class 作为判据，
  * 而该 class 改名时不会产生任何报错。
  */
+/**
+ * 目标状态卡片是否展开。不带参数的 `/goal` 与目标栏上的「目标」按钮共用这一项：
+ * 两处各持有一份时，命令展开的卡片无法由目标栏收起。
+ */
+export const [goalStatusOpen, setGoalStatusOpen] = createSignal(false)
+
 const [overlays, setOverlays] = createSignal(0)
 
 export function overlayOpen(): boolean {

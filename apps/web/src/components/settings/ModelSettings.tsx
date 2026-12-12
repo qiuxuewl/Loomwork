@@ -180,6 +180,7 @@ export function ModelSettings() {
       // 删除的是当前默认接口时同时删除 active，否则服务端以「active 指向不存在的接口」拒绝保存。
       // 不要改用其他模型：默认模型由用户选定，替换为接口表中的第一个模型会静默改变新会话使用的模型与计费。
       if (cur.active?.provider === name) delete next.active
+      if (cur.goalEvaluator?.provider === name) delete next.goalEvaluator
       return withMediaDefaults(
         withoutUnusedOverrides(next, Object.keys(cur.providers[name]?.models ?? {}), builtinIds()),
         (ref) => ref.provider === name,
@@ -207,6 +208,9 @@ export function ModelSettings() {
           ...cur,
           providers: { ...rest, [to]: moved },
           ...(cur.active?.provider === from ? { active: { ...cur.active, provider: to } } : {}),
+          ...(cur.goalEvaluator?.provider === from
+            ? { goalEvaluator: { ...cur.goalEvaluator, provider: to } }
+            : {}),
         }
         if (cur.mediaDefaults) {
           next.mediaDefaults = Object.fromEntries(
@@ -316,6 +320,9 @@ export function ModelSettings() {
       }
       // 删除的是默认模型时同时删除 active，不改用其他模型，理由同删除接口。
       if (cur.active?.provider === provider && cur.active.model === id) delete next.active
+      // 目标评估模型同理：删除后评估改用会话的模型，不改用其他模型。
+      if (cur.goalEvaluator?.provider === provider && cur.goalEvaluator.model === id)
+        delete next.goalEvaluator
       return withoutUnusedOverrides(next, [id], builtinIds())
     })
   }

@@ -6,6 +6,7 @@ import { isRunning, type TranscriptItem } from '../../lib/store/index.ts'
 import { Prose } from './Prose.tsx'
 import { RowStream } from './row-stream.ts'
 import { CompactionCard } from './status/CompactionCard.tsx'
+import { GoalCheckLine } from './status/GoalCheckLine.tsx'
 import { RunCard } from './status/RunCard.tsx'
 import { ThinkingFold } from './ThinkingFold.tsx'
 import { ToolCard } from './tools/ToolCard.tsx'
@@ -23,6 +24,7 @@ const ROW_VIEWS: { [K in RenderItem['kind']]: Component<Extract<RenderItem, { ki
   tool: ToolCard,
   compaction: CompactionCard,
   run: RunCard,
+  goal_check: GoalCheckLine,
   group: ToolGroup,
 }
 

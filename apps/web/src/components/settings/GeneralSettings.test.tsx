@@ -1,6 +1,6 @@
 /**
  * 通用设置：新对话默认权限（配置读取、即时保存、连续切换、失败回滚，不修改当前会话）；
- * 上下文压缩（三档自动压缩比例滑块与闲时自动压缩开关）；
+ * 上下文压缩（三档自动压缩比例滑块与闲时自动压缩开关）；目标评估模型的选择与取消；
  * 主题三项始终可选，选择后提交到电脑上的界面偏好；「个性化」一行打开个性化弹窗（颜色选择可选空值，修改后保存，恢复默认需确认）；
  * 个性化弹窗中选择图片后界面与服务端一致（`PersonalizationDialog.tsx`）；运行环境一行在安装窗口打开期间与关闭后的显示。
  */
@@ -164,6 +164,43 @@ test('连续切换时保留最后选择，保存失败时回滚并显示错误',
     await until(() => !configStore.configBusy())
     expect(stored.mode).toBe('full')
     expect(ui.host.querySelector('.settings-error')).toBeNull()
+  } finally {
+    ui.close()
+  }
+})
+
+/** 选择目标评估模型写入 `goalEvaluator`；改回「与会话相同」时删除该字段，不写入空值。 */
+test('目标评估模型：列出全部对话模型，选择后写入，改回与会话相同时删除该字段', async () => {
+  stored = {
+    ...stored,
+    providers: {
+      main: {
+        kind: 'openai_chat_completions',
+        hasApiKey: true,
+        models: { 'big/one': {}, small: {} },
+      },
+    },
+  }
+  await configStore.reloadConfig()
+  const ui = await mount()
+  try {
+    const select = [...ui.host.querySelectorAll('select')].find((el) =>
+      el.closest('.setting-row')?.textContent?.includes('评估模型'),
+    )!
+    expect([...select.options].map((o) => o.textContent)).toEqual([
+      '与会话相同',
+      'main / big/one',
+      'main / small',
+    ])
+    select.value = select.options[1]!.value
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await until(() => !configStore.configBusy())
+    expect(stored.goalEvaluator).toEqual({ provider: 'main', model: 'big/one' })
+
+    select.value = ''
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await until(() => !configStore.configBusy())
+    expect('goalEvaluator' in stored).toBe(false)
   } finally {
     ui.close()
   }

@@ -10,6 +10,7 @@
 
 import {
   CHECKPOINT_LABEL,
+  type ProviderRequestPurpose,
   type ProviderRequestStatus,
   type ProviderRetryDecision,
   type StopReason,
@@ -446,7 +447,7 @@ const RETRY_LABELS: Record<ProviderRetryDecision, string> = {
 interface RequestOutcomeLike {
   status: ProviderRequestStatus
   /** 未提供时按主请求处理。摘要请求的产出是压缩摘要，结果列显示该项。 */
-  purpose?: 'turn' | 'summary'
+  purpose?: ProviderRequestPurpose
   finishReason: string
   errorMessage: string | null
   diagnostic: { retry?: { decision: ProviderRetryDecision } } | null

@@ -24,6 +24,7 @@ export type RenderItem =
   | { kind: 'tool'; id: string; item: TranscriptItem }
   | { kind: 'compaction'; id: string; item: TranscriptItem }
   | { kind: 'run'; id: string; item: TranscriptItem }
+  | { kind: 'goal_check'; id: string; item: TranscriptItem }
   | { kind: 'group'; id: string; members: TranscriptItem[] }
 
 /**
@@ -110,6 +111,12 @@ export function buildRenderItems(transcript: TranscriptItem[]): RenderItem[] {
       // 折叠后不可见，而它需要直接可见。
       flush()
       out.push({ kind: 'run', id: item.id, item })
+      continue
+    }
+    if (item.kind === 'goal_check') {
+      // 目标评估位于轮次之后，不属于任何工具组，独立成条。
+      flush()
+      out.push({ kind: 'goal_check', id: item.id, item })
       continue
     }
     if (

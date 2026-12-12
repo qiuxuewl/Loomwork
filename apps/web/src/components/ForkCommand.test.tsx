@@ -20,6 +20,7 @@ const page = {
   runs: [],
   steps: [],
   workflowStarts: [],
+  goalChecks: [],
   todos: [],
   earlierTurns: [],
   nextCursor: null,

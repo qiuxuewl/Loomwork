@@ -104,14 +104,16 @@ export function mergeConfig(
   }
   const merged: QyConfig = { ...current, ...incoming, providers }
   /*
-   * active 与 mediaDefaults 不脱敏，以前端提交的值为准：未携带即表示没有默认模型（最后一个模型已删除）。
-   * 不要用 `{ ...current, ...incoming }` 保留旧的默认值：删除全部模型后，保存会被 422 拒绝
-   * （默认值指向已删除的接口或模型）。
+   * active、mediaDefaults 与 goalEvaluator 不脱敏，以前端提交的值为准：未携带即表示没有该项
+   * （最后一个模型已删除，或评估模型改回与会话相同）。不要用 `{ ...current, ...incoming }` 保留旧值：
+   * 删除全部模型后，保存会被 422 拒绝（指向已删除的接口或模型），也无法取消已选的评估模型。
    */
   if (incoming.active) merged.active = incoming.active
   else delete merged.active
   if (incoming.mediaDefaults) merged.mediaDefaults = incoming.mediaDefaults
   else delete merged.mediaDefaults
+  if (incoming.goalEvaluator) merged.goalEvaluator = incoming.goalEvaluator
+  else delete merged.goalEvaluator
   return merged
 }
 

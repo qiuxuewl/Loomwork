@@ -113,7 +113,7 @@ function RunRow(props: {
 }
 
 /**
- * 不属于任何轮次的条目（手动压缩的摘要）。
+ * 不属于任何轮次的条目（手动压缩的摘要、每轮之后的目标评估）。
  *
  * **列出该条目是为了使合计与清单一致**：这项费用已实际产生，但不在任何轮次的 usage 中。
  * 它没有 run，因此没有展开区与折叠符号；占位元素使时间列保持对齐。
@@ -158,7 +158,11 @@ function RequestLedger(props: { run: Run; revision: string }) {
     () => `${props.run.id}:${props.run.finishedAt === null ? props.revision : ''}`,
     () => client.api<{ requests: ProviderRequest[] }>(`/api/runs/${props.run.id}/requests`),
   )
-  const requests = () => loaded(data)?.requests ?? []
+  /*
+   * 目标评估的请求挂在被评估的一轮之下，但花费不计入该轮（`GoalCheck`），在清单中单独成行。
+   * 列入本表时其金额无法从该轮的 `usage.turns` 取得，同一项花费也会在两处出现。
+   */
+  const requests = () => (loaded(data)?.requests ?? []).filter((q) => q.purpose !== 'goal_check')
   const costOf = (turnIndex: number) =>
     (props.run.usage?.turns ?? []).find((t) => t.turnIndex === turnIndex)?.costUsd ?? 0
   /** 该轮中的生成（图像、视频、语音）。每次生成一行，排在模型请求之后。 */
@@ -315,4 +319,5 @@ const MEDIA_REQUEST: Record<SpendOutput, string> = {
 /** 账本中非轮次条目的中文名称。键取自 `UsageKind`。 */
 const KIND_LABEL: Record<string, string> = {
   summary: '压缩摘要',
+  goal_check: '目标评估',
 }

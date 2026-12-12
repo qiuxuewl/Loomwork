@@ -1328,3 +1328,27 @@
   color: var(--danger);
   font-size: var(--fs-sm);
 }
+
+/* 目标评估：轮次之后的一行，字号与压缩行相同。结论与原因同一行起排，原因过长时换行。 */
+.goal-check {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 4px 0 2px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-sm);
+}
+.goal-check-verdict {
+  flex: none;
+  color: var(--text-secondary);
+}
+.goal-check.met .goal-check-verdict {
+  color: var(--text-primary);
+}
+.goal-check.stopped .goal-check-verdict {
+  color: var(--danger);
+}
+.goal-check-reason {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
