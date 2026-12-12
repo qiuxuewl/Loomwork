@@ -154,12 +154,23 @@ export const sessionEvents = handlers({
    *
    * 不 flush 缓冲：服务端在握手时、切换项目时以及 `.git/HEAD` 变化时广播，新连接的客户端只能从该广播
    * 取得分支名。若它触发 flush，正文缓冲中的数十个字会在切换分支时一次性输出，打断匀速呈现。
+   *
+   * 同一项目的分支变化即工作区文件变化，文件视图的失效序号随之推进（路径未知）：切换分支不产生
+   * `file.changed`，不推进时文件树与已打开的文件仍显示原分支的内容。
    */
   'git.state': {
     flush: false,
     active(ev) {
       if (ev.workspaceId !== workspace()?.id) return
-      setState('git', { workspaceId: ev.workspaceId, branch: ev.branch })
+      setState(
+        produce((s) => {
+          if (s.git?.workspaceId === ev.workspaceId && s.git.branch !== ev.branch) {
+            s.fileVersion += 1
+            s.fileTouched = null
+          }
+          s.git = { workspaceId: ev.workspaceId, branch: ev.branch }
+        }),
+      )
     },
   },
 })
