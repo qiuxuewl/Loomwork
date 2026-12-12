@@ -49,6 +49,7 @@ export function ParamPicker(props: { param: MediaParamOption; choices: ParamChoi
     audio.load()
     setPreview(null)
     setLoading(false)
+    setError('')
   }
   const close = (focus = false) => {
     setOpen(false)
@@ -85,7 +86,6 @@ export function ParamPicker(props: { param: MediaParamOption; choices: ParamChoi
     if (!sample) return
     const wasPlaying = preview() === key
     stop()
-    setError('')
     if (wasPlaying) return
     const request = sequence
     setPreview(key)

@@ -153,3 +153,25 @@ test('样音失败可重试；卸载中止试听，不留下后台播放', async
   expect(audio.getAttribute('src')).toBeNull()
   expect(pause.mock.calls.length).toBeGreaterThanOrEqual(4)
 })
+
+test('试听失败的提示在关闭选项菜单或改选音色时清除', async () => {
+  const { trigger, audio } = mount()
+  spyOn(audio, 'play').mockRejectedValue(new Error('不可访问'))
+  spyOn(audio, 'pause').mockImplementation(() => {})
+  const fail = async () => {
+    trigger.click()
+    document
+      .querySelector<HTMLButtonElement>('.canvas-param-picker button[aria-label="试听 音色甲"]')!
+      .click()
+    await Promise.resolve()
+    expect(document.querySelector('.canvas-param-error')?.textContent).toBe('试听暂不可用，请重试')
+  }
+  await fail()
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  expect(document.querySelector('.canvas-param-picker')).toBeNull()
+  expect(document.querySelector('.canvas-param-error')).toBeNull()
+  await fail()
+  document.querySelector<HTMLButtonElement>('[data-param-option][aria-checked="false"]')!.click()
+  expect(trigger.textContent).toBe('音色乙')
+  expect(document.querySelector('.canvas-param-error')).toBeNull()
+})
