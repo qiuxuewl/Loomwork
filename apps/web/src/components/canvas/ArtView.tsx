@@ -2,7 +2,7 @@
  * Art 节点的显示：未单独选中时显示封面（`Bitmap`），单独选中时运行实时页面，指针、滚轮与键盘交给页面。
  *
  * 实时页面按 viewport 声明的尺寸布局，再整体缩放到节点框：设计稿按桌面尺寸排版，而不是按缩小后的节点尺寸。
- * 页面脚本的第一条错误显示在节点上。截图与录制经 `register` 提供的句柄执行。
+ * 页面文件无法读取时显示封面与读取失败的原因；页面脚本的第一条错误显示在节点上。截图与录制经 `register` 提供的句柄执行。
  */
 
 import { artPageSize, type CanvasPixels } from '@qywork/core'
@@ -28,8 +28,9 @@ export function ArtView(props: {
   const [html] = createResource(
     () => (props.live ? props.url : null),
     async (url) => {
-      const res = await fetch(url, { cache: 'no-store' })
-      if (!res.ok) throw new Error(`页面读取失败：${res.status}`)
+      const res = await fetch(url, { cache: 'no-store' }).catch(() => null)
+      if (!res) throw new Error('无法连接服务')
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
       return loadArtPage(await res.text(), url)
     },
   )
@@ -37,12 +38,20 @@ export function ArtView(props: {
     <Show
       when={props.live && html.state === 'ready' ? html() : null}
       fallback={
-        <Bitmap
-          kind="art"
-          src={props.url}
-          width={props.w * props.z * window.devicePixelRatio}
-          height={props.h * props.z * window.devicePixelRatio}
-        />
+        <>
+          <Bitmap
+            kind="art"
+            src={props.url}
+            width={props.w * props.z * window.devicePixelRatio}
+            height={props.h * props.z * window.devicePixelRatio}
+          />
+          <Show when={props.live && html.state === 'errored'}>
+            <div class="canvas-media-notice failed" role="alert">
+              <strong>页面读取失败</strong>
+              <span>{html.error instanceof Error ? html.error.message : String(html.error)}</span>
+            </div>
+          </Show>
+        </>
       }
       keyed
     >

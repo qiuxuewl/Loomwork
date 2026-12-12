@@ -6706,6 +6706,31 @@ describe('画布：Art', () => {
     }
   })
 
+  /** 原始失败形状：单独选中后页面文件读取失败，节点上只有封面，没有任何提示。 */
+  test('单独选中时页面文件读取失败：封面上显示读取失败的原因', async () => {
+    const original = globalThis.fetch
+    globalThis.fetch = ((url: string) =>
+      String(url).includes('.html')
+        ? Promise.resolve(new Response('', { status: 404 }))
+        : original(url)) as unknown as typeof fetch
+    try {
+      const { host, refs } = await mount([
+        { op: 'add_file', ref: '$p', path: 'generated/白模.html', x: 0, y: 0, w: 169, h: 300 },
+      ])
+      const art = node(host, refs.$p!)
+      expect(art.querySelector('.canvas-media-notice')).toBeNull()
+      choose(host, refs.$p!)
+      await waitFor(
+        () => !!art.querySelector('.canvas-media-notice.failed'),
+        () => art.innerHTML,
+      )
+      expect(art.querySelector('.canvas-media-notice')!.textContent).toBe('页面读取失败HTTP 404')
+      expect(art.querySelector('iframe.canvas-art-frame')).toBeNull()
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+
   test('Art 卡的模型菜单列出对话模型，缺省为当前默认模型；尺寸按宽高比选择，空卡的框随之改变形状', async () => {
     const { host, server, refs } = await mount(
       [{ op: 'add_generate', ref: '$g', output: 'art', x: 0, y: 0 }],
