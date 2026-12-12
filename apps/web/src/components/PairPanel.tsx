@@ -49,7 +49,7 @@ export default function PairPanel(props: { pollMs?: number }) {
   suspendUntil(() => !info.loading)
   const [busy, setBusy] = createSignal(false)
   /**
-   * 开关或重新连接失败的原因，连同失败后读到的隧道状态。读到不同的隧道状态后不再显示：
+   * 开关或重新连接失败的原因，连同失败后读取到的隧道状态。读取到不同的隧道状态后不再显示：
    * 失败提示排在实时状态之前，一直显示会遮住之后的「已连接」。
    */
   const [failure, setFailure] = createSignal<{

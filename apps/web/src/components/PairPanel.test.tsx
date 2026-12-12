@@ -197,7 +197,7 @@ async function mountPolling(reply: (path: string) => RemoteInfo) {
 }
 
 /** 原始失败形状：开关请求失败后，隧道随后连上，本节仍显示失败原因而不显示「已连接」，直到再次拨动开关。 */
-test('开关失败的原因在读到新的隧道状态后不再显示', async () => {
+test('开关失败的原因在读取到新的隧道状态后不再显示', async () => {
   let reads = 0
   const host = await mountPolling((path) => {
     if (path === '/api/pairing/remote') throw new Error('请求超时')
