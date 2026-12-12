@@ -20,7 +20,7 @@
 
 import { realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname } from 'node:path'
+import { parse } from 'node:path'
 import { globalScopeRoot, pathForms } from './global-root.ts'
 import { driveForm, foldCase } from './place.ts'
 
@@ -152,36 +152,52 @@ function globMatches(pattern: string, name: string): boolean {
 /**
  * 通配符之前已存在的部分展开为真实路径（`realpathSync.native`：8.3 短名、目录联接与符号链接），其后原样拼接。
  * 文件工具判定的是真实路径，不展开时 `~/QYWORK~1/config.json` 中没有 `.qywork` 这一名称。根目录本身不展开。
+ *
+ * 从根目录向下逐级展开，第一个无法展开的一级即停止，调用次数是已存在的层数加一。不要改为从末级向上查找已存在的上级：
+ * 命令中不是路径的参数（`python -c` 的代码）可含数千个 `/`，每一级调用一次时开销与长度的平方成正比，
+ * 而裁决在事件循环中同步执行。
  */
 function realPrefix(path: string): string {
   const glob = path.search(GLOB)
-  let dir =
+  const dir =
     glob < 0
       ? path
       : path.slice(0, Math.max(path.lastIndexOf('/', glob), path.lastIndexOf('\\', glob)))
-  for (let parent = dirname(dir); parent !== dir; dir = parent, parent = dirname(dir)) {
+  const segmentEnd = /[^\\/](?=[\\/]|$)/g
+  segmentEnd.lastIndex = parse(dir).root.length
+  if (segmentEnd.lastIndex === 0) return path
+  let real = ''
+  let end = 0
+  for (let m = segmentEnd.exec(dir); m !== null; m = segmentEnd.exec(dir)) {
     try {
-      return realpathSync.native(dir) + path.slice(dir.length)
+      real = realpathSync.native(dir.slice(0, m.index + 1))
     } catch {
-      // 不存在的一级向上查找已存在的上级。
+      break
     }
+    end = m.index + 1
   }
-  return path
+  return end === 0 ? path : real + path.slice(end)
 }
 
 /**
- * 路径 `have`（可含通配符段）是否指向凭证文件位置 `want` 或其中的文件；`contents` 时 `want` 的上级同样计入。
- * 两者都由 `segments` 分段，`want` 末尾的空段表示目录中的文件。
+ * 路径 `have` 自第 `from` 段起（可含通配符段）是否指向凭证文件位置 `want` 或其中的文件；`contents` 时 `want` 的上级
+ * 同样计入。两者都由 `segments` 分段，`want` 末尾的空段表示目录中的文件。
  */
-function denotes(have: readonly string[], want: readonly string[], contents: boolean): boolean {
-  for (let i = 0; i < Math.min(have.length, want.length); i++) {
-    const part = have[i] as string
+function denotes(
+  have: readonly string[],
+  want: readonly string[],
+  contents: boolean,
+  from = 0,
+): boolean {
+  const rest = have.length - from
+  for (let i = 0; i < Math.min(rest, want.length); i++) {
+    const part = have[from + i] as string
     const name = want[i] as string
     if (name === '' || !(GLOB.test(part) ? globMatches(part, name) : part === name)) {
       return name === '' && i === want.length - 1
     }
   }
-  return have.length >= want.length || contents
+  return rest >= want.length || contents
 }
 
 /**
@@ -205,8 +221,10 @@ export function reachesCredentialFile(path: string, contents: boolean): boolean 
   const nested = CREDENTIAL_NAMES.filter((name) => name.includes('/')).map((name) =>
     segments(name, true),
   )
-  const named = have.flatMap((part, j) =>
-    nested.filter((want) => want[0] === part).map((want) => [...have.slice(0, j), ...want]),
+  return (
+    credentialLocations().some((want) => denotes(have, want, contents)) ||
+    have.some((part, j) =>
+      nested.some((want) => want[0] === part && denotes(have, want, contents, j)),
+    )
   )
-  return [...credentialLocations(), ...named].some((want) => denotes(have, want, contents))
 }

@@ -1024,6 +1024,24 @@ describe('写法变体', () => {
   })
 })
 
+/**
+ * 裁决在事件循环中同步执行（runtime 的 `decide`），开销须与命令长度成线性。
+ *
+ * 原始失败形状：路径词的真实路径从末级向上逐级查找已存在的上级，每一级调用一次 realpath；复制来源与凭证目录名
+ * 逐段比较时，每个匹配的段复制一次之前的全部段。`python -c` 的代码这类含数千个 `/` 的参数，开销与长度的平方成正比
+ * （8000 段约 1.3 秒）。
+ */
+describe('裁决的开销', () => {
+  test('含数千个分隔符的参数在线性时间内裁决', () => {
+    const code = Array.from({ length: 8000 }, (_, i) => `x${i} = a/b`).join('; ')
+    const started = performance.now()
+    expect(kind(`python -c "${code}"`)).toBe('allow')
+    expect(kind(`node decode.js ${'ab/'.repeat(16000)}`)).toBe('allow')
+    expect(kind(`cp -r ${'.aws/'.repeat(4000)}x* out`)).toBe('allow')
+    expect(performance.now() - started).toBeLessThan(500)
+  })
+})
+
 describe('规则表本身', () => {
   test('每条规则都附带理由：拒绝时不说明原因，用户无法改写命令', () => {
     for (const rule of HARD_DENY) {
