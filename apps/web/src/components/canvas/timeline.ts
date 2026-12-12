@@ -265,7 +265,16 @@ function createSession(id: string): { session: TimelineSession; dispose(): void 
     pause()
     if (!(error instanceof Error && error.name === 'AbortError')) setFailed(true)
   }
+  /**
+   * 载入失败之后元素停在错误状态，`play` 不重新请求文件而直接拒绝：先 `load` 重新载入。
+   * `load` 把播放位置复位为 0，之后恢复为片段中的原位置。
+   */
   const play = (v: HTMLVideoElement) => {
+    if (v.error) {
+      const at = v.currentTime
+      v.load()
+      v.currentTime = at
+    }
     v.play().catch(refused)
   }
   const seek = (t: number) => {

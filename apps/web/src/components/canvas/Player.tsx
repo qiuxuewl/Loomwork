@@ -80,6 +80,13 @@ export function VideoPlayer(props: {
       }
       if (at() >= length()) video.currentTime = 0
       setFailed(false)
+      // 载入失败之后元素停在错误状态，`play` 不重新请求文件而直接拒绝：先 `load` 重新载入。
+      // `load` 把播放位置复位为 0，之后恢复为原位置。
+      if (video.error) {
+        const t = video.currentTime
+        video.load()
+        video.currentTime = t
+      }
       video.play().catch((error: unknown) => {
         // AbortError 是播放被随后的暂停或换源打断，不是失败。
         if (error instanceof Error && error.name === 'AbortError') return

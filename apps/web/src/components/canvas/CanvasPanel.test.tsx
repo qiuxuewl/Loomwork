@@ -584,6 +584,43 @@ describe('画布：节点操作', () => {
     )
   })
 
+  /** 原始失败形状：视频载入失败后点击播放，元素停在错误状态，不重新请求文件，重试始终失败。 */
+  test('视频载入失败后再次播放先重新载入', async () => {
+    const { host, refs } = await mount([
+      { op: 'add_file', ref: '$v', path: 'flaky.mp4', x: 0, y: 0 },
+    ])
+    const card = node(host, refs.$v!)
+    pointer(card, 'pointerdown', 10, 10)
+    pointer(host.querySelector('.canvas-stage')!, 'pointerup', 10, 10)
+    await waitFor(
+      () => !!card.querySelector('.canvas-player'),
+      () => card.innerHTML,
+    )
+    const media = card.querySelector('video')!
+    const readout = () => card.querySelector('.canvas-player > span')!.textContent
+    // 与浏览器相同：处于错误状态的元素 `play` 直接拒绝，`load` 清除错误并重新请求文件。
+    let broken = true
+    Object.defineProperty(media, 'error', {
+      configurable: true,
+      get: () => (broken ? { code: 2 } : null),
+    })
+    media.load = () => {
+      broken = false
+    }
+    media.play = () =>
+      broken
+        ? Promise.reject(
+            Object.assign(new Error('NotSupportedError'), { name: 'NotSupportedError' }),
+          )
+        : Promise.resolve()
+    media.dispatchEvent(new Event('error'))
+    expect(readout()).toBe('无法播放，请重试')
+    card.querySelector<HTMLButtonElement>('.canvas-player button[aria-label="播放"]')!.click()
+    await nextTurn()
+    expect(broken).toBe(false)
+    expect(readout()).toBe('00:00 / 00:00')
+  })
+
   test('音频控件读取时长、同步播放进度与静音，操作进度时不拖动节点', async () => {
     const { host, refs, server } = await mount([{ op: 'add_file', ref: '$a', path: 'voice.wav' }])
     const card = node(host, refs.$a!)
@@ -6028,6 +6065,48 @@ describe('画布：时间线', () => {
         () => readout() !== '无法播放，请重试',
         () => readout() ?? '',
       )
+    } finally {
+      restoreVideo()
+    }
+  })
+
+  /** 原始失败形状：片段载入失败后点击播放，元素停在错误状态，不重新请求文件，重试始终失败。 */
+  test('时间线片段载入失败后再次播放先重新载入，播放位置保留', async () => {
+    const restoreVideo = fakeDurations(5)
+    try {
+      const { host, refs } = await mount(TIMELINE)
+      const tl = node(host, refs.$t!)
+      await waitFor(
+        () => !!tl.querySelector('.canvas-tl-screen video'),
+        () => tl.innerHTML.slice(0, 300),
+      )
+      const readout = () => tl.querySelector('.canvas-tl-play > span')!.textContent
+      const videos = [...tl.querySelectorAll<HTMLVideoElement>('.canvas-tl-screen video')]
+      // 与浏览器相同：处于错误状态的元素 `play` 直接拒绝，`load` 清除错误并把播放位置复位为 0。
+      const broken = new Set(videos)
+      for (const v of videos) {
+        Object.defineProperty(v, 'error', {
+          configurable: true,
+          get: () => (broken.has(v) ? { code: 2 } : null),
+        })
+        v.load = () => {
+          broken.delete(v)
+          v.currentTime = 0
+        }
+        v.play = () =>
+          broken.has(v)
+            ? Promise.reject(
+                Object.assign(new Error('NotSupportedError'), { name: 'NotSupportedError' }),
+              )
+            : Promise.resolve()
+      }
+      const shown = videos.find((v) => v.style.visibility !== 'hidden')!
+      shown.currentTime = 1.5
+      tl.querySelector<HTMLButtonElement>('.canvas-tl-play button')!.click()
+      await nextTurn()
+      expect(broken.has(shown)).toBe(false)
+      expect(shown.currentTime).toBe(1.5)
+      expect(readout()).not.toBe('无法播放，请重试')
     } finally {
       restoreVideo()
     }
