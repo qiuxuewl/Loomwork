@@ -10,7 +10,7 @@
 
 import type { BrowserViewInput, BrowserViewPrompt, BrowserViewRect } from '@qywork/core'
 import { createSignal, For, onMount, Show } from 'solid-js'
-import { client } from '../../lib/store/index.ts'
+import { client, explainApiError } from '../../lib/store/index.ts'
 
 /** 下拉框一行的高度（CSS 像素），与 `.remote-select > button` 的高度一致。 */
 const ROW = 36
@@ -193,7 +193,8 @@ function FilesBox(props: {
   cancel: () => void
 }) {
   const p = props.prompt
-  const [state, setState] = createSignal<'idle' | 'uploading' | 'failed'>('idle')
+  /** 上传中、上一次上传失败的原因，或空闲（`null`）。 */
+  const [state, setState] = createSignal<'uploading' | { failed: string } | null>(null)
   const upload = async (files: File[]) => {
     if (files.length === 0) return
     setState('uploading')
@@ -201,15 +202,17 @@ function FilesBox(props: {
       const uploads: string[] = []
       for (const file of files) uploads.push(await client.uploadBrowserFile(props.tabId, file))
       props.finish({ type: 'files', id: p.id, uploads })
-    } catch {
-      setState('failed')
+    } catch (e) {
+      setState({ failed: explainApiError(e, '上传失败') })
     }
+  }
+  const status = () => {
+    const s = state()
+    return s === null ? null : s === 'uploading' ? '上传中…' : s.failed
   }
   return (
     <div class="remote-files">
-      <Show when={state() !== 'idle'}>
-        <p>{state() === 'uploading' ? '上传中…' : '上传失败'}</p>
-      </Show>
+      <Show when={status()}>{(text) => <p>{text()}</p>}</Show>
       <div class="remote-prompt-actions">
         <button class="btn-ghost sm" type="button" onClick={props.cancel}>
           取消
@@ -222,7 +225,12 @@ function FilesBox(props: {
             multiple={p.multiple}
             accept={p.accept || undefined}
             disabled={state() === 'uploading'}
-            onChange={(e) => void upload([...(e.currentTarget.files ?? [])])}
+            onChange={(e) => {
+              const files = [...(e.currentTarget.files ?? [])]
+              // 每次选择后清空：再次选择同一个文件时浏览器不触发 change，上传失败后无法重试。
+              e.currentTarget.value = ''
+              void upload(files)
+            }}
           />
         </label>
       </div>

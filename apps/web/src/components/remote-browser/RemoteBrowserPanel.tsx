@@ -8,7 +8,7 @@
  * 组件卸载不关闭页面，关闭只由页签的 × 触发。
  */
 
-import { createSignal, Show } from 'solid-js'
+import { createEffect, createSignal, on, Show } from 'solid-js'
 import { BLANK_PAGE } from '../../lib/browser.ts'
 import { browserTab, navigateRemotePage } from '../../lib/store/index.ts'
 import { IconChevron, IconKeyboard, IconRefresh } from '../Icons.tsx'
@@ -46,6 +46,15 @@ export default function RemoteBrowserPanel(props: { id: string }) {
       throw e
     })
   }
+
+  // 页面导航后，上一次操作的错误不再对应当前页面。
+  createEffect(
+    on(
+      () => tab()?.url,
+      () => setError(''),
+      { defer: true },
+    ),
+  )
 
   const go = () => {
     const next = address().trim()
