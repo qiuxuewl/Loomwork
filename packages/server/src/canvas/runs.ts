@@ -37,6 +37,7 @@ import {
   type RetryWait,
   recordRun,
   resolveArtRef,
+  resultPathOf,
   settleVersion,
   TASK_SUFFIX,
   textReferenceProblems,
@@ -502,16 +503,9 @@ export class CanvasRuns {
     for (const edge of inputsOf(doc, nodeId)) {
       const source = doc.nodes.find((n) => n.id === edge.from)!
       if (edge.role === 'text' && source.type === 'file') continue
-      // 时间线不能作为输入（`validateCanvas` 拒绝），不会执行到此处。
-      const file =
-        source.type === 'file'
-          ? source.path
-          : source.type === 'generate'
-            ? source.versions.find((v) => v.id === source.current)?.path
-            : undefined
-      if (!file || file.endsWith(TASK_SUFFIX)) {
-        throw new CanvasFailure(`「${displayNameOf(source)}」尚无结果`, 422)
-      }
+      // 界面按同一判定（`inputsWithoutResult`）禁用生成。时间线不能作为输入（`validateCanvas` 拒绝），不会执行到此处。
+      const file = resultPathOf(source)
+      if (!file) throw new CanvasFailure(`「${displayNameOf(source)}」尚无结果`, 422)
       if (!(await this.isFile(ws.root, file))) {
         throw new CanvasFailure(`「${displayNameOf(source)}」的文件不存在：${file}`, 422)
       }

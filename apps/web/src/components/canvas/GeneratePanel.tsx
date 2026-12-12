@@ -22,6 +22,7 @@ import {
   fitBox,
   formatMoney,
   type GenerateOutput,
+  inputsWithoutResult,
   isChatOutput,
   isInlineAudio,
   isInlineImage,
@@ -467,6 +468,11 @@ export function GeneratePanel(props: {
     const usable = known().filter((m) => !m.delisted)
     return usable.find((m) => m.isDefault) ?? usable[0]
   }
+  /** 尚无结果的输入卡（`inputsWithoutResult`）：服务端以同样的原因拒绝运行，生成键随之不可用。 */
+  const waiting = () =>
+    inputsWithoutResult(props.view.doc, props.node.id).map((n) => `「${displayNameOf(n)}」尚无结果`)
+  /** 生成键与 Ctrl+Enter 共用的可用条件。 */
+  const sendable = () => !!draft().trim() && !!model() && !props.sending && !waiting().length
   const modelParams = createMemo(() => model()?.params ?? [])
   const audioReferences = () => (model()?.maxAudios ?? 0) > 0
   const showInputs = () => props.node.output !== 'audio' || audioReferences() || edges().length > 0
@@ -776,10 +782,8 @@ export function GeneratePanel(props: {
         e.key === 'Enter' &&
         (e.ctrlKey || e.metaKey) &&
         !composing(e) &&
-        draft().trim() &&
-        model() &&
-        !running() &&
-        !props.sending
+        sendable() &&
+        !running()
       ) {
         e.preventDefault()
         send()
@@ -1299,10 +1303,11 @@ export function GeneratePanel(props: {
       </Show>
 
       {/*
-        运行前须修正的问题由服务端判定（`promptInputProblems` 等，与运行时的拒绝相同），换模型后即显示，不等点击生成。
+        运行前须修正的问题：服务端判定的引用问题（`promptInputProblems` 等，与运行时的拒绝相同），换模型后即显示，
+        不等点击生成；以及尚无结果的输入卡（`waiting`）。
         只占一行、全文在悬停提示中：面板高度固定，多行提示会占满提示词区。
       */}
-      <Show when={props.view.references?.[props.node.id]?.join('；')}>
+      <Show when={[...(props.view.references?.[props.node.id] ?? []), ...waiting()].join('；')}>
         {(text) => (
           <output class="canvas-check-notice" data-tip={text()}>
             {text()}
@@ -1382,7 +1387,7 @@ export function GeneratePanel(props: {
               classList={{ 'has-content': !!draft().trim() }}
               type="button"
               aria-label="生成"
-              disabled={!draft().trim() || !model() || props.sending}
+              disabled={!sendable()}
               onClick={send}
             >
               <IconSend size={16} />

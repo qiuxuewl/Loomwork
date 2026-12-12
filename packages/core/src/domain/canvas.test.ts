@@ -14,6 +14,7 @@ import {
   emptyCanvas,
   excerptOf,
   frameLabel,
+  inputsWithoutResult,
   isTextCard,
   modeOf,
   parseCanvas,
@@ -2183,6 +2184,9 @@ describe('画布：文本生成卡', () => {
     expect(compilePrompt(settled.doc, 'a4', {}, new Map([['a3', shots]]))).toBe(`画出：${shots}`)
     // 尚无结果不是引用失效：与媒体上游相同，只在运行时拒绝。
     expect(textReferenceProblems(doc, 'a4', new Map())).toEqual([])
+    expect(inputsWithoutResult(doc, 'a4').map((n) => n.id)).toEqual(['a3'])
+    expect(inputsWithoutResult(pending.doc, 'a4').map((n) => n.id)).toEqual(['a3'])
+    expect(inputsWithoutResult(settled.doc, 'a4')).toEqual([])
   })
 })
 

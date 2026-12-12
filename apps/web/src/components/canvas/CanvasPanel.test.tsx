@@ -1477,6 +1477,54 @@ describe('画布：生成卡与生成面板', () => {
     expect(host.querySelector('.canvas-check-notice')?.textContent).toContain('引用至图片2')
   })
 
+  /** 原始失败形状：输入的生成卡尚无结果时生成键可用，点击后服务端以「尚无结果」拒绝。 */
+  test('输入的生成卡尚无结果时生成键不可用并显示原因，有结果之后恢复', async () => {
+    const { host, refs, server } = await mount([
+      { op: 'add_generate', ref: '$g', output: 'image', name: '底图', x: 0, y: 0 },
+      { op: 'add_generate', ref: '$v', output: 'video', x: 400, y: 0 },
+      { op: 'connect', from: '$g', to: '$v', role: 'reference' },
+    ])
+    await select(host, refs.$v!)
+    const editor = host.querySelector<HTMLElement>('.canvas-prompt')!
+    editor.textContent = '让画面动起来'
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+    const send = host.querySelector<HTMLButtonElement>('.canvas-panel .send-btn')!
+    await waitFor(
+      () => !!host.querySelector('.canvas-check-notice'),
+      () => host.querySelector('.canvas-panel')?.innerHTML.slice(0, 300) ?? '',
+    )
+    expect(host.querySelector('.canvas-check-notice')?.textContent).toBe('「底图」尚无结果')
+    expect(send.disabled).toBe(true)
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true }))
+    await nextTurn()
+    expect(server.runs).toEqual([])
+
+    const core = await import('@qywork/core')
+    const added = core.addVersions(server.doc(), refs.$g!, [
+      {
+        id: 'v1',
+        path: 'base.png',
+        made: {
+          prompt: '底图',
+          provider: 'qwen',
+          model: 'qwen-image-3.0',
+          params: {},
+          inputs: [],
+          at: '',
+        },
+      },
+    ])
+    if (!added.ok) throw new Error(added.error)
+    server.setView({ doc: added.doc })
+    const store = await import('../../lib/store/index.ts')
+    store.setState('canvasVersion', (v) => v + 1)
+    await waitFor(
+      () => !send.disabled,
+      () => send.outerHTML,
+    )
+    expect(host.querySelector('.canvas-check-notice')).toBeNull()
+  })
+
   test('画布区比面板窄时面板宽度缩小到画布区宽度', async () => {
     const { host, refs } = await mount(CARD)
     resize(host.querySelector<HTMLElement>('.canvas-stage')!, 380, 800)

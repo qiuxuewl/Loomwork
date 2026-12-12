@@ -572,7 +572,14 @@ export function isTextCard(node: CanvasNode): boolean {
  * 与不是文本卡时为 null。
  */
 export function textPathOf(node: CanvasNode): string | null {
-  if (!isTextCard(node)) return null
+  return isTextCard(node) ? resultPathOf(node) : null
+}
+
+/**
+ * 卡片作为输入时提供的文件：文件卡为其路径，生成卡为当前版本的产物；生成卡尚无结果（没有版本或当前版本仍为任务记录）
+ * 与时间线为 null。
+ */
+export function resultPathOf(node: CanvasNode): string | null {
   if (node.type === 'file') return node.path
   if (node.type !== 'generate') return null
   const path = node.versions.find((v) => v.id === node.current)?.path
@@ -840,6 +847,14 @@ export function promptInputProblems(
 /** 一个生成节点的输入线，按输入顺序。 */
 export function inputsOf(doc: CanvasDoc, nodeId: string): CanvasEdge[] {
   return doc.edges.filter((e) => e.to === nodeId)
+}
+
+/** 作为 `nodeId` 的输入而尚无结果的卡片（`resultPathOf` 为 null），按输入顺序。运行时以「尚无结果」拒绝，界面据此禁用生成。 */
+export function inputsWithoutResult(doc: CanvasDoc, nodeId: string): CanvasNode[] {
+  return inputsOf(doc, nodeId).flatMap((e) => {
+    const source = doc.nodes.find((n) => n.id === e.from)
+    return source && resultPathOf(source) === null ? [source] : []
+  })
 }
 
 /** 一个生成节点的素材输入线：不含文本卡的 `text` 连线，按输入顺序。生成模式、参数与发送的素材只由它们决定。 */
