@@ -68,6 +68,7 @@ test('模型库未知单价显示横线，并直接显示订阅限制', async ()
       <ModelLibrary
         loading={false}
         error={null}
+        onRetry={() => {}}
         media={[]}
         vendors={[
           {
@@ -748,7 +749,15 @@ test('模型库按类别分页签；生成类一张表，厂商是一列，参�
   const host = document.createElement('div')
   document.body.append(host)
   const dispose = render(
-    () => <ModelLibrary vendors={[]} media={[QWEN_IMAGE]} loading={false} error={null} />,
+    () => (
+      <ModelLibrary
+        vendors={[]}
+        media={[QWEN_IMAGE]}
+        loading={false}
+        error={null}
+        onRetry={() => {}}
+      />
+    ),
     host as unknown as HTMLElement,
   )
   try {
@@ -802,7 +811,15 @@ test.each([
     const host = document.createElement('div')
     document.body.append(host)
     const dispose = render(
-      () => <ModelLibrary vendors={[]} media={[model]} loading={false} error={null} />,
+      () => (
+        <ModelLibrary
+          vendors={[]}
+          media={[model]}
+          loading={false}
+          error={null}
+          onRetry={() => {}}
+        />
+      ),
       host,
     )
     try {
