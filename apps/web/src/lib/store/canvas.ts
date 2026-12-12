@@ -120,9 +120,11 @@ export function importToCanvas(
   files: string[],
   near: { x: number; y: number },
 ): Promise<{ ids: string[] }> {
+  // 工作区外的文件复制到工作区，耗时随文件大小增长，不设超时。
   return client.api('/api/canvas/import', {
     method: 'POST',
     body: JSON.stringify({ path, files, near }),
+    timeoutMs: null,
   })
 }
 

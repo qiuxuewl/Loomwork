@@ -53,10 +53,12 @@ export function BranchPicker() {
     setError(null)
     setSwitching(true)
     try {
+      // 切换分支的耗时随工作区文件数增长，不设超时。
       await client.api('/api/git/switch', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ branch: name }),
+        timeoutMs: null,
       })
       // 新分支名由服务端在切换完成后立即广播，此处不自行写入 `state.git`：
       // 两处都写入会形成两本账，而广播的值才是权威（切换失败时不会广播）。

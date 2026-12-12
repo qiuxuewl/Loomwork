@@ -24,7 +24,7 @@ import type {
   ToolSchemaMode,
 } from '@qywork/core'
 import { createEffect, createRoot, createSignal, on } from 'solid-js'
-import { ApiError } from '../client.ts'
+import { ApiError, type ApiInit } from '../client.ts'
 import { client } from './client.ts'
 import { tauriInvoke } from './shell.ts'
 import { state } from './state.ts'
@@ -515,9 +515,11 @@ export interface ProbeResult {
  * 该操作会发送连接、档位与两轮工具契约请求，因此只由用户点击按钮触发。
  */
 export function probeModel(provider: string, model: string): Promise<ProbeResult> {
+  // 测试的耗时取决于模型服务（逐项发出请求），不设超时。
   return scheduleWrite('/api/probe', {
     method: 'POST',
     body: JSON.stringify({ provider, model }),
+    timeoutMs: null,
   })
 }
 
@@ -550,9 +552,11 @@ export interface PullResult {
 
 /** 读取已保存接口上的型号、参数与价格。只读，不写配置；key 由服务端读取。 */
 export function pullModels(provider: string): Promise<PullResult> {
+  // 耗时取决于接口（型号列表与价格分页读取），不设超时。
   return client.api<PullResult>('/api/models/pull', {
     method: 'POST',
     body: JSON.stringify({ provider }),
+    timeoutMs: null,
   })
 }
 
@@ -727,7 +731,7 @@ export function loadSchedules(): Promise<SchedulesPayload> {
   return client.api<SchedulesPayload>('/api/schedules')
 }
 
-async function scheduleWrite<T>(path: string, init: RequestInit): Promise<T> {
+async function scheduleWrite<T>(path: string, init: ApiInit): Promise<T> {
   try {
     return await client.api<T>(path, init)
   } catch (e) {

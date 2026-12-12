@@ -1,5 +1,5 @@
 /**
- * 连接层的重连语义。覆盖 `lib/client.ts` 的 `QyClient`。
+ * 连接层的重连语义与 REST 请求的超时。覆盖 `lib/client.ts` 的 `QyClient`。
  *
  * 不要以「需要真实 WebSocket 才能运行」为由删除本测试：难以测试不等于无需测试。
  * 该逻辑的已知失败形状是协议版本不一致时无限重连，界面显示「N 秒后重试」，
@@ -9,9 +9,9 @@
  * 生产路径使用默认实现，此处传入替身 socket。
  */
 
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, jest, test } from 'bun:test'
 import type { AgentEvent, CommandRejectedFrame, ConversationId, EventEnvelope } from '@qywork/core'
-import { QyClient, type SocketLike } from './client.ts'
+import { API_TIMEOUT_MS, ApiError, QyClient, type SocketLike } from './client.ts'
 
 class FakeSocket implements SocketLike {
   readonly sent: string[] = []
@@ -525,5 +525,85 @@ describe('断线重连时报告的位置', () => {
     sockets[2]!.deliver(helloOk('stream-b', 0))
     expect(streamChanges).toHaveLength(1)
     c.close()
+  })
+})
+
+describe('REST 请求的超时', () => {
+  /** 一直不返回的服务：请求在中止信号触发时以 `AbortError` 失败，否则永不完成。 */
+  function hang(): { requests: RequestInit[]; restore: () => void } {
+    const original = globalThis.fetch
+    const requests: RequestInit[] = []
+    globalThis.fetch = ((_url: string, init: RequestInit) => {
+      requests.push(init)
+      return new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(init.signal!.reason))
+      })
+    }) as unknown as typeof fetch
+    return {
+      requests,
+      restore: () => {
+        globalThis.fetch = original
+      },
+    }
+  }
+  const settle = async <T>(p: Promise<T>) => {
+    let outcome: { value?: T; error?: unknown } | null = null
+    p.then(
+      (value) => {
+        outcome = { value }
+      },
+      (error: unknown) => {
+        outcome = { error }
+      },
+    )
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    return () => outcome
+  }
+
+  /** 原始失败形状：请求一直不返回时调用方一直等待，等待它的按钮一直禁用。 */
+  test('超过缺省超时仍未返回：以状态 0 的 ApiError 结束', async () => {
+    const { restore } = hang()
+    jest.useFakeTimers()
+    try {
+      const { c } = client()
+      const result = await settle(c.api('/api/schedules/sc_1/run', { method: 'POST' }))
+      jest.advanceTimersByTime(API_TIMEOUT_MS - 1)
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+      expect(result()).toBeNull()
+      jest.advanceTimersByTime(1)
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+      const error = result()?.error
+      expect(error).toBeInstanceOf(ApiError)
+      expect((error as ApiError).status).toBe(0)
+    } finally {
+      jest.useRealTimers()
+      restore()
+    }
+  })
+
+  test('上传与声明不设超时的请求不因超时中止；调用方中止时原样抛出 AbortError', async () => {
+    const { requests, restore } = hang()
+    jest.useFakeTimers()
+    try {
+      const { c } = client()
+      const upload = await settle(
+        c.api('/api/canvas/upload', { method: 'POST', body: new Blob(['x']) }),
+      )
+      const pull = await settle(c.api('/api/models/pull', { method: 'POST', timeoutMs: null }))
+      jest.advanceTimersByTime(API_TIMEOUT_MS * 3)
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+      expect(upload()).toBeNull()
+      expect(pull()).toBeNull()
+      expect(requests.map((r) => 'timeoutMs' in r)).toEqual([false, false])
+
+      const own = new AbortController()
+      const cancelled = await settle(c.api('/api/files/find', { signal: own.signal }))
+      own.abort()
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+      expect((cancelled()?.error as Error).name).toBe('AbortError')
+    } finally {
+      jest.useRealTimers()
+      restore()
+    }
   })
 })

@@ -226,6 +226,29 @@ function apiReason(status: number, body: string): string {
   return text.slice(0, 200) || `请求失败（${status}）`
 }
 
+/**
+ * `api` 的缺省超时（毫秒）。服务在本机时正常请求在数帧内返回，经隧道远程访问时多数秒；超过该时长仍未返回的请求
+ * 以状态 0 的 `ApiError`（未收到服务响应）结束，等待它的按钮随之恢复。
+ */
+export const API_TIMEOUT_MS = 60_000
+
+/**
+ * `api` 的参数。`timeoutMs` 为本次请求的超时（毫秒），`null` 表示不设超时：耗时取决于上游或文件数量的请求
+ * （测试模型、拉取型号列表、安装运行环境、导入文件、切换分支）。请求体为二进制（上传）时缺省不设超时：耗时随文件大小增长。
+ * 调用方的 `signal` 与超时同时生效。
+ */
+export type ApiInit = RequestInit & { timeoutMs?: number | null }
+
+/** 上传的请求体：耗时随大小增长，缺省不设超时。 */
+function isBinaryBody(body: RequestInit['body']): boolean {
+  return (
+    body instanceof Blob ||
+    body instanceof ArrayBuffer ||
+    ArrayBuffer.isView(body) ||
+    (typeof ReadableStream !== 'undefined' && body instanceof ReadableStream)
+  )
+}
+
 export class QyClient {
   private ws: SocketLike | null = null
   private lastSeq = 0
@@ -484,26 +507,48 @@ export class QyClient {
     this.ws?.close()
   }
 
-  /** REST 请求。令牌经由 Authorization 头传递，不放入 query（避免写入访问日志）。 */
-  async api<T>(path: string, init?: RequestInit): Promise<T> {
+  /**
+   * REST 请求。令牌经由 Authorization 头传递，不放入 query（避免写入访问日志）。
+   * 超过超时（`ApiInit`）仍未读完响应时中止请求，以状态 0 的 `ApiError` 结束；调用方的 `signal` 中止时原样抛出 `AbortError`。
+   */
+  async api<T>(path: string, options?: ApiInit): Promise<T> {
+    const { timeoutMs, ...init } = options ?? {}
     // 仅在调用方未指定时才默认 JSON。若在之后无条件覆盖，
     // 二进制上传（附件）的 `image/png` 会被改写为 `application/json`，
     // 服务端据此归类，每张图片都会被识别为普通文件。
-    const given = new Headers(init?.headers ?? {})
-    if (init?.body && !given.has('content-type')) {
+    const given = new Headers(init.headers ?? {})
+    if (init.body && !given.has('content-type')) {
       given.set('content-type', 'application/json')
     }
     given.set('authorization', `Bearer ${this.endpoint.token}`)
+    const ms = timeoutMs !== undefined ? timeoutMs : isBinaryBody(init.body) ? null : API_TIMEOUT_MS
+    // 以计时器中止，不使用 `AbortSignal.timeout`：后者不受测试中模拟计时器的推进。
+    const deadline = ms === null ? null : new AbortController()
+    const timer = deadline
+      ? setTimeout(() => deadline.abort(new DOMException('请求超时', 'TimeoutError')), ms!)
+      : undefined
+    const signal =
+      deadline && init.signal
+        ? AbortSignal.any([init.signal, deadline.signal])
+        : (deadline?.signal ?? init.signal)
     const started = Date.now()
-    const res = await this.request(path, init, given, started)
-    if (!res.ok) {
-      const text = await res.text().catch(() => '')
+    try {
+      const res = await this.request(path, signal ? { ...init, signal } : init, given, started)
+      if (!res.ok) {
+        const text = await res.text().catch(() => '')
+        this.timed(path, init, res.status, started)
+        throw new ApiError(res.status, path, text)
+      }
+      const body = (await res.json()) as T
       this.timed(path, init, res.status, started)
-      throw new ApiError(res.status, path, text)
+      return body
+    } catch (e) {
+      if (!deadline?.signal.aborted || init.signal?.aborted) throw e
+      this.timed(path, init, 0, started)
+      throw new ApiError(0, path, '')
+    } finally {
+      clearTimeout(timer)
     }
-    const body = (await res.json()) as T
-    this.timed(path, init, res.status, started)
-    return body
   }
 
   /**

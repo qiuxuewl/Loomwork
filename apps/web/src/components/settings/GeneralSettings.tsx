@@ -219,9 +219,11 @@ function EnvironmentRows() {
     setBusy(id)
     setResult('')
     try {
+      // 安装包含下载，耗时取决于网络，不设超时。
       const r = await client.api<{ note: string }>('/api/host/install', {
         method: 'POST',
         body: JSON.stringify({ id }),
+        timeoutMs: null,
       })
       setResult(r.note)
       void reloadEnvironment()
