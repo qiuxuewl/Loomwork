@@ -156,6 +156,11 @@ export function createCanvasController(props: { path: string; active: boolean })
   /** 导出中的时间线、录制中的 Art 节点与进度（0–1）。 */
   const [exports, setExports] = createSignal<Readonly<Record<string, number>>>({})
   const exportAborts = new Map<string, AbortController>()
+  // 关闭页签时停止进行中的导出：页签关闭后界面上没有进度与取消入口，录制所用的 Art 页面随页签卸载。
+  // 停止后由 `exportVideo` 通知服务端放弃未完成的文件。
+  onCleanup(() => {
+    for (const ac of exportAborts.values()) ac.abort()
+  })
   /** 拖动视频节点时指针下的时间线：松开指针时把这些视频加入其轨道。 */
   const [clipTarget, setClipTarget] = createSignal<string | null>(null)
   let stage!: HTMLDivElement

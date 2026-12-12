@@ -6673,6 +6673,38 @@ describe('画布：时间线', () => {
       render.mockRestore()
     }
   })
+
+  /** 原始失败形状：关闭画布页签后导出仍在编码与写入，界面上已无进度与取消入口。 */
+  test('关闭画布页签时停止进行中的导出，服务端放弃未完成的文件', async () => {
+    const renderer = await import('./render.ts')
+    let stopped: AbortSignal | undefined
+    const render = spyOn(renderer, 'renderTimeline').mockImplementation(
+      (_clips, _muted, _progress, signal) =>
+        new Promise((_resolve, reject) => {
+          stopped = signal
+          signal.addEventListener('abort', () =>
+            reject(Object.assign(new Error('已取消'), { name: 'AbortError' })),
+          )
+        }),
+    )
+    try {
+      const { host, server, refs } = await mount(TIMELINE)
+      node(host, refs.$t!).querySelector<HTMLButtonElement>('.canvas-tl-export')!.click()
+      await waitFor(
+        () => !!stopped,
+        () => JSON.stringify(server.exports),
+      )
+      dispose?.()
+      dispose = undefined
+      expect(stopped!.aborted).toBe(true)
+      await waitFor(
+        () => server.exports.includes('abort'),
+        () => JSON.stringify(server.exports),
+      )
+    } finally {
+      render.mockRestore()
+    }
+  })
 })
 
 describe('画布：Art', () => {
