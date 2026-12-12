@@ -21,6 +21,7 @@ import {
 } from '@qywork/ooxml/xlsx'
 import { createEffect, createSignal, For, on, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../lib/resource.ts'
+import PreviewFailure from '../preview/PreviewFailure.tsx'
 import { readView, writeView } from '../preview/view-state.ts'
 import { xlsxBoundary } from './boundary.ts'
 import { connectWorker, createDocumentLoader, failureText } from './document.ts'
@@ -157,7 +158,7 @@ export default function SheetView(props: { path: string; mtime: number }) {
     setSheetIndex(index)
   }
 
-  const error = createDocumentLoader(
+  const { error, retryable, retry } = createDocumentLoader(
     () => props,
     async (bytes, signal, source): Promise<Doc | string> => {
       const parsed = await parseInWorker(bytes, signal)
@@ -217,7 +218,9 @@ export default function SheetView(props: { path: string; mtime: number }) {
 
   return (
     <div class="sheet-view">
-      <Show when={error()}>{(msg) => <div class="preview-note">{msg()}</div>}</Show>
+      <Show when={error()}>
+        {(msg) => <PreviewFailure message={msg()} onRetry={retryable() ? retry : undefined} />}
+      </Show>
       <Show when={!doc() && !error()}>
         <div class="preview-loading" />
       </Show>

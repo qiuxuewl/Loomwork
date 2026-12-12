@@ -41,6 +41,7 @@ import {
 import { fallbackFont, type HostFamilies, type StyleMask } from '@qywork/ooxml/text'
 import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../../lib/resource.ts'
+import PreviewFailure from '../../preview/PreviewFailure.tsx'
 import { readView, writeView } from '../../preview/view-state.ts'
 import { pptxBoundary } from '../boundary.ts'
 import {
@@ -290,7 +291,7 @@ export default function SlideView(props: { path: string; mtime: number }) {
     previous?.dispose()
   }
 
-  const error = createDocumentLoader(() => props, loadDoc, showDoc)
+  const { error, retryable, retry } = createDocumentLoader(() => props, loadDoc, showDoc)
   suspendUntil(() => doc() !== null || error() !== null)
 
   /** 嵌入字体 `typeface` 注册后，重绘用到它的幻灯片；视口只重绘其中可见的。 */
@@ -339,7 +340,9 @@ export default function SlideView(props: { path: string; mtime: number }) {
 
   return (
     <div class="slide-view">
-      <Show when={error()}>{(msg) => <div class="preview-note">{msg()}</div>}</Show>
+      <Show when={error()}>
+        {(msg) => <PreviewFailure message={msg()} onRetry={retryable() ? retry : undefined} />}
+      </Show>
       <Show when={!doc() && !error()}>
         <div class="preview-loading" />
       </Show>

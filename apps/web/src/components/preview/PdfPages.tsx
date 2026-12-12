@@ -3,12 +3,12 @@
  * 嵌入的 PDF（iOS Safari 只显示第一页，Android Chrome 不显示），Linux 的系统网页组件没有 PDF 阅读器。
  *
  * - 每页的文字层（pdf.js 的 `TextLayer`）放置与字形重合的透明文字，用于选择与复制。
- * - 文件分段读取，见 `pdf-source.ts`。读取失败时显示读取失败。
+ * - 文件分段读取，见 `pdf-source.ts`。读取失败时显示读取失败与「重试」。
  * - 页面排列、缩放与按可见区域绘制见 `../office/docx/page-viewport.ts`。页面尺寸以磅为单位，与 PDF 用户空间的单位相同。
  * - 取得某页之前按第一页的尺寸排列；取得的页面尺寸不同时重新排列，内容坐标中的位置不变。
  * - pdf.js 的绘制是异步的：先绘制到离屏画布，完成后复制到视口的画布。缩放后重新绘制期间显示拉伸的上一份结果，不出现空白页。
  *   离屏画布按像素总量 `KEEP_PIXELS` 保留最近绘制的页面。
- * - 路径或修改时间变化时重新打开，新文档就绪之前保留上一份；同一路径重新打开时保留位置。
+ * - 路径或修改时间变化、点击「重试」时重新打开，新文档就绪之前保留上一份；同一路径重新打开时保留位置。
  *
  * 默认导出供 `lazy()` 使用：pdf.js 只在打开 PDF 时下载。
  */
@@ -33,6 +33,7 @@ import {
 } from '../office/docx/page-viewport.ts'
 import type { ViewPosition } from '../office/viewport.ts'
 import { officeZoom } from '../office/zoom.tsx'
+import PreviewFailure from './PreviewFailure.tsx'
 import { pdfSource, rangeReader } from './pdf-source.ts'
 import { readView, writeView } from './view-state.ts'
 
@@ -69,11 +70,12 @@ function sizeOf(page: PDFPageProxy): PageSize {
   return { width: v.width, height: v.height }
 }
 
-function openFailure(err: unknown): string {
+/** 打开失败的原因。`retry` 为假的两种失败重新读取的结果相同，不提供重试。 */
+function openFailure(err: unknown): { text: string; retry: boolean } {
   const name = err instanceof Error ? err.name : ''
-  if (name === 'PasswordException') return '文件已加密'
-  if (name === 'InvalidPDFException') return '文件已损坏'
-  return '无法读取文件'
+  if (name === 'PasswordException') return { text: '文件已加密', retry: false }
+  if (name === 'InvalidPDFException') return { text: '文件已损坏', retry: false }
+  return { text: '无法读取文件', retry: true }
 }
 
 export default function PdfPages(props: { path: string; mtime: number }) {
@@ -81,7 +83,13 @@ export default function PdfPages(props: { path: string; mtime: number }) {
   let extent!: HTMLDivElement
   let viewport: PageViewport | null = null
   const [current, setCurrent] = createSignal<Opened | null>(null)
-  const [error, setError] = createSignal<string | null>(null)
+  const [error, setError] = createSignal<{ text: string; retry: boolean } | null>(null)
+  /** 「重试」的次数，计入打开的判据：路径与修改时间不变时，重新读取只能由它发起。 */
+  const [attempt, setAttempt] = createSignal(0)
+  const retry = () => {
+    setError(null)
+    setAttempt((n) => n + 1)
+  }
 
   const release = (o: Opened) => {
     for (const r of o.rendering.values()) r.task.cancel()
@@ -200,7 +208,7 @@ export default function PdfPages(props: { path: string; mtime: number }) {
     writeView(props.path, at)
   }
 
-  const source = createMemo(() => JSON.stringify([props.path, props.mtime]))
+  const source = createMemo(() => JSON.stringify([props.path, props.mtime, attempt()]))
   /** 只采用最后一次打开的结果：文件连续改写时，先发出的请求可能后完成。 */
   let generation = 0
   createEffect(
@@ -288,7 +296,9 @@ export default function PdfPages(props: { path: string; mtime: number }) {
 
   return (
     <div class="doc-view">
-      <Show when={error()}>{(msg) => <div class="preview-note">{msg()}</div>}</Show>
+      <Show when={error()}>
+        {(e) => <PreviewFailure message={e().text} onRetry={e().retry ? retry : undefined} />}
+      </Show>
       <Show when={!current() && !error()}>
         <div class="preview-loading" />
       </Show>

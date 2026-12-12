@@ -1,7 +1,7 @@
 /**
  * 文件页中 HTML 文件的预览：由内置浏览器的引擎显示，脚本、样式与同目录的图片与在浏览器中打开时相同。
  *
- * - 页面是宿主中的隐藏页（不列入页签条），由本组件打开、摆放与关闭：挂载时打开，卸载时关闭。
+ * - 页面是宿主中的隐藏页（不列入页签条），由本组件打开、摆放与关闭：挂载时打开，卸载时关闭，打开失败时可重试。
  *   原生子视图渲染在所有 DOM 之上：占位区域不可见（所在页签隐藏，测得尺寸为 0）或有浮层时移出可视区。
  * - 文件被改写（修改时间变化）后重新加载。只按本文件的修改时间判断：按文件页的失效序号判断时，
  *   工作区中任何文件的写入都会使页面重新加载，动画随之重新开始。
@@ -28,6 +28,7 @@ import {
   overlayOpen,
   workspace,
 } from '../../lib/store/index.ts'
+import PreviewFailure from './PreviewFailure.tsx'
 import { usePreviewTools } from './tools.ts'
 import ZoomControl from './ZoomControl.tsx'
 import { bindZoomInputs } from './zoom-input.ts'
@@ -48,28 +49,32 @@ export default function HtmlPreview(props: { path: string; mtime: number }) {
   }
 
   let unmounted = false
+  /** 打开请求在途或已成功。失败后复位，「重试」与显示方式的变化可以再次打开。 */
   let opening = false
+  const open = () => {
+    const ws = workspace()?.id
+    const target = url()
+    if (browserPresentation() !== 'embedded' || opening || !ws || !target) return
+    opening = true
+    setError('')
+    openBrowserPage(target, ws, true).then(
+      (tab) => {
+        if (unmounted) {
+          void closeBrowserPage(tab.tabId).catch(() => {})
+          return
+        }
+        setTabId(tab.tabId)
+      },
+      (e: unknown) => {
+        opening = false
+        setError(e instanceof Error ? e.message : String(e))
+      },
+    )
+  }
   // 宿主的显示方式在其连接服务端后才取得，可能晚于挂载：取得后打开一次。
   // 创建时即打开（`createComputed`），并声明为首次读取：宿主在页面加载完成后才返回，切换文件时文件页保留上一个文件到
   // 页面可以摆放。不要改为 `createEffect`：所在的 Suspense 挂起期间 effect 推迟执行，打开要等挂起超时后才开始。
-  createComputed(
-    on(browserPresentation, (presentation) => {
-      const ws = workspace()?.id
-      const target = url()
-      if (presentation !== 'embedded' || opening || !ws || !target) return
-      opening = true
-      openBrowserPage(target, ws, true).then(
-        (tab) => {
-          if (unmounted) {
-            void closeBrowserPage(tab.tabId).catch(() => {})
-            return
-          }
-          setTabId(tab.tabId)
-        },
-        (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
-      )
-    }),
-  )
+  createComputed(on(browserPresentation, open))
   suspendUntil(() => tabId() !== null || error() !== '' || browserPresentation() !== 'embedded')
 
   onMount(() => {
@@ -141,7 +146,7 @@ export default function HtmlPreview(props: { path: string; mtime: number }) {
 
   return (
     <div class="html-preview">
-      <Show when={error()}>{(e) => <div class="preview-note">{e()}</div>}</Show>
+      <Show when={error()}>{(e) => <PreviewFailure message={e()} onRetry={open} />}</Show>
       <Show when={browserPresentation() === 'window'}>
         <div class="html-preview-window">
           <button class="btn-ghost" type="button" onClick={() => openLinkInPanel(url() ?? '')}>

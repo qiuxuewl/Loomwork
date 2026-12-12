@@ -39,6 +39,7 @@ import {
 import { fallbackFont } from '@qywork/ooxml/text'
 import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../../lib/resource.ts'
+import PreviewFailure from '../../preview/PreviewFailure.tsx'
 import { readView, writeView } from '../../preview/view-state.ts'
 import { docxBoundary } from '../boundary.ts'
 import { connectWorker, createDocumentLoader, failureText } from '../document.ts'
@@ -268,7 +269,7 @@ export default function DocView(props: { path: string; mtime: number }) {
     previous?.dispose()
   }
 
-  const error = createDocumentLoader(() => props, loadDoc, showDoc)
+  const { error, retryable, retry } = createDocumentLoader(() => props, loadDoc, showDoc)
   suspendUntil(() => doc() !== null || error() !== null)
 
   createEffect(
@@ -303,7 +304,9 @@ export default function DocView(props: { path: string; mtime: number }) {
 
   return (
     <div class="doc-view">
-      <Show when={error()}>{(msg) => <div class="preview-note">{msg()}</div>}</Show>
+      <Show when={error()}>
+        {(msg) => <PreviewFailure message={msg()} onRetry={retryable() ? retry : undefined} />}
+      </Show>
       <Show when={!doc() && !error()}>
         <div class="preview-loading" />
       </Show>

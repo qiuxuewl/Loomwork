@@ -2,7 +2,7 @@
  * 文件页中 HTML 文件的预览，用于桌面外壳以外的客户端：在电脑的内置浏览器中打开隐藏页（不列入页签条），显示其远程画面
  * （`RemoteView`）。脚本、样式与同目录的图片与在电脑上打开时相同。
  *
- * 挂载时打开、卸载时关闭；文件被改写（修改时间变化）后重新加载，理由同桌面外壳的 `HtmlPreview`。
+ * 挂载时打开、卸载时关闭；打开失败时可重试；文件被改写（修改时间变化）后重新加载，理由同桌面外壳的 `HtmlPreview`。
  */
 
 import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
@@ -13,6 +13,7 @@ import {
   createRemotePage,
   navigateRemotePage,
 } from '../../lib/store/index.ts'
+import PreviewFailure from '../preview/PreviewFailure.tsx'
 import RemoteView from './RemoteView.tsx'
 
 export default function RemoteHtmlPreview(props: { path: string; mtime: number }) {
@@ -21,7 +22,10 @@ export default function RemoteHtmlPreview(props: { path: string; mtime: number }
   let unmounted = false
 
   const target = localHtmlUrl(absPath(props.path), '/')
-  if (target) {
+  /** 打开隐藏页。失败时显示原因，「重试」再次调用。 */
+  const open = () => {
+    if (!target) return
+    setError('')
     createRemotePage(target, true).then(
       (tab) => {
         if (unmounted) void closeRemotePage(tab.tabId).catch(() => {})
@@ -30,6 +34,7 @@ export default function RemoteHtmlPreview(props: { path: string; mtime: number }
       (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
     )
   }
+  open()
 
   onCleanup(() => {
     unmounted = true
@@ -50,7 +55,7 @@ export default function RemoteHtmlPreview(props: { path: string; mtime: number }
 
   return (
     <div class="html-preview">
-      <Show when={error()}>{(e) => <div class="preview-note">{e()}</div>}</Show>
+      <Show when={error()}>{(e) => <PreviewFailure message={e()} onRetry={open} />}</Show>
       <Show when={tabId()}>{(id) => <RemoteView tabId={id()} />}</Show>
     </div>
   )

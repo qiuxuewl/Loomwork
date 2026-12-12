@@ -1,7 +1,7 @@
 /**
  * Office 预览的共用部分：按路径与修改时间取得文件字节、与解析 Worker 的请求和回复、失败原因与能力边界的文案。
  *
- * - 只在路径或修改时间变化时重新加载，判据经 memo 且为字符串（与 `FileView` 的 PDF 相同）。
+ * - 只在路径或修改时间变化、调用 `retry` 时重新加载，判据经 memo 且为字符串（与 `FileView` 的 PDF 相同）。
  *   重新加载期间保留上一份内容，新内容就绪后才交给调用方替换，调用方据此保留位置。
  * - Worker 由调用方以 `new Worker(new URL('./x-worker.ts', import.meta.url), { type: 'module' })` 创建后交给
  *   `connectWorker`。不要把这一表达式移入本模块、改为传入地址：打包工具只识别调用处的这一字面形式，
@@ -88,10 +88,22 @@ export function connectWorker<Req extends { readonly kind: string }, Replies>(
   }
 }
 
+/** `createDocumentLoader` 的结果。 */
+export interface DocumentLoader {
+  /** 当前的失败原因，没有失败时为 `null`。 */
+  readonly error: Accessor<string | null>
+  /**
+   * 失败发生在取得文件字节时（连接中断、服务端出错）为真，此时 `retry` 重新加载。`load` 返回的失败与解析线程出错
+   * 来自文件或本机环境，重新读取结果相同，为假。
+   */
+  readonly retryable: Accessor<boolean>
+  readonly retry: () => void
+}
+
 /**
  * 按 `source` 的路径与修改时间取得文件字节并交给 `load`。`load` 返回字符串表示失败原因；返回文档时在同一批更新中
- * 清除失败原因并调用 `show`。返回当前的失败原因，没有失败时为 `null`。
- * 路径或修改时间再次变化、组件卸载时中止进行中的加载：`signal` 中止后 `load` 的结果不再采用。
+ * 清除失败原因并调用 `show`。
+ * 路径或修改时间再次变化、调用 `retry`、组件卸载时中止进行中的加载：`signal` 中止后 `load` 的结果不再采用。
  *
  * 加载在创建时开始（`createComputed`），调用方以 `suspendUntil` 声明首次加载，切换文件时文件页保留上一个文件。
  * 不要改为 `createEffect`：所在的 Suspense 挂起期间 effect 推迟执行，加载要等挂起超时后才开始。
@@ -100,11 +112,14 @@ export function createDocumentLoader<T extends object>(
   source: () => { readonly path: string; readonly mtime: number },
   load: (bytes: ArrayBuffer, signal: AbortSignal, source: FontDocument) => Promise<T | string>,
   show: (doc: T) => void,
-): Accessor<string | null> {
+): DocumentLoader {
   const [error, setError] = createSignal<string | null>(null)
+  const [retryable, setRetryable] = createSignal(false)
+  /** 「重试」的次数，计入加载的判据：路径与修改时间不变时，重新加载只能由它发起。 */
+  const [attempt, setAttempt] = createSignal(0)
   const key = createMemo(() => {
     const s = source()
-    return JSON.stringify([s.path, s.mtime])
+    return JSON.stringify([s.path, s.mtime, attempt()])
   })
   let loading: AbortController | null = null
   createComputed(
@@ -115,14 +130,21 @@ export function createDocumentLoader<T extends object>(
       const { signal } = controller
       const from = { path: source().path, mtime: source().mtime }
       const url = rawFilePath(from.path, from.mtime)
+      let fetched = false
       void (async () => {
         const res = await client.raw(url, { signal })
         if (!res.ok) throw new ApiError(res.status, url, await res.text().catch(() => ''))
-        return load(await res.arrayBuffer(), signal, from)
+        const bytes = await res.arrayBuffer()
+        fetched = true
+        return load(bytes, signal, from)
       })().then(
         (next) => {
           if (signal.aborted) return
-          if (typeof next === 'string') setError(next)
+          if (typeof next === 'string')
+            batch(() => {
+              setError(next)
+              setRetryable(false)
+            })
           else
             batch(() => {
               setError(null)
@@ -130,13 +152,24 @@ export function createDocumentLoader<T extends object>(
             })
         },
         (err: unknown) => {
-          if (!signal.aborted) setError(explainApiError(err, '预览失败'))
+          if (signal.aborted) return
+          batch(() => {
+            setError(explainApiError(err, '预览失败'))
+            setRetryable(!fetched)
+          })
         },
       )
     }),
   )
   onCleanup(() => loading?.abort())
-  return error
+  return {
+    error,
+    retryable,
+    retry: () => {
+      setError(null)
+      setAttempt((n) => n + 1)
+    },
+  }
 }
 
 export function failureText(failure: { readonly kind: OpcFailure['kind'] }): string {
