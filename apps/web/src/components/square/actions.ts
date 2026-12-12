@@ -8,6 +8,7 @@
 
 import type { SquareDetail, SquareInstallStage, SquareKind, SquareMetaByKind } from '@qywork/core'
 import { createSignal } from 'solid-js'
+import { ApiError } from '../../lib/client.ts'
 import { openFileInPanel } from '../../lib/store/files.ts'
 import {
   askInChat,
@@ -30,6 +31,14 @@ export interface ActionOutcome {
   tone: 'accent' | 'warning' | 'danger'
   actionLabel?: string
   onAction?: () => void
+  /** 失败时是否提供「重试」。 */
+  retryable?: boolean
+}
+
+/** 失败的结果。404（本机项不存在）与 409（同名项已存在）再次执行结果不变，不提供「重试」。 */
+function failed(e: unknown, fallback: string): ActionOutcome {
+  const settled = e instanceof ApiError && (e.status === 404 || e.status === 409)
+  return { ok: false, tone: 'danger', text: explainApiError(e, fallback), retryable: !settled }
 }
 
 export interface SquareAction {
@@ -319,7 +328,7 @@ export function createActionRunner(
         putOperation(id, { ...cur, stage, done: count, total, bytes, totalBytes })
       })
     } catch (e) {
-      outcome = { ok: false, tone: 'danger', text: explainApiError(e, `${action.label}失败`) }
+      outcome = failed(e, `${action.label}失败`)
     }
     finish('install', outcome, action.uninstall && outcome?.ok ? true : op()?.installed)
     // 插件、技能与 MCP 的变更使设置页的列表重新读取。
@@ -329,13 +338,16 @@ export function createActionRunner(
   const uninstall = async () => {
     begin('uninstall')
     let outcome: ActionOutcome
+    // 404 表示本机已没有该项（已在别处删除）：按未安装处理，按钮恢复为安装。
+    let missing = false
     try {
       const res = await uninstallSquareItem(id)
       outcome = { ok: true, text: res.message, tone: kind === 'plugin' ? 'warning' : 'accent' }
     } catch (e) {
-      outcome = { ok: false, tone: 'danger', text: explainApiError(e, '卸载失败') }
+      outcome = failed(e, '卸载失败')
+      missing = e instanceof ApiError && e.status === 404
     }
-    finish('uninstall', outcome, outcome.ok ? false : op()?.installed)
+    finish('uninstall', outcome, outcome.ok || missing ? false : op()?.installed)
     if (outcome.ok) invalidateExtensions()
   }
 

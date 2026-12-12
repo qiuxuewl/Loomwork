@@ -45,6 +45,8 @@ let pageFailures = 0
 let installedIds = new Set<string>()
 /** 给出时 `/api/square/install` 等它完成后才应答。 */
 let installGate: Promise<void> | null = null
+/** 为真时卸载以 404 失败：本机项已在别处删除。 */
+let uninstallMissing = false
 let cloud: CloudState
 
 const ndjson = (events: readonly object[]): Response =>
@@ -266,6 +268,14 @@ beforeAll(async () => {
     }
     if (path === '/api/square/uninstall') {
       const { id } = JSON.parse(String(init?.body)) as { id: string }
+      if (uninstallMissing) {
+        const { ApiError } = await import('../../lib/client.ts')
+        throw new ApiError(
+          404,
+          path,
+          JSON.stringify({ error: 'uninstall_failed', message: '未安装全局技能 发版流程' }),
+        )
+      }
       installedIds.delete(id)
       return {
         message: id === 'sq_mcp' ? '已移除全局 MCP memory' : '已卸载全局技能 发版流程',
@@ -337,6 +347,7 @@ beforeEach(async () => {
   pageFailures = 0
   installedIds = new Set()
   installGate = null
+  uninstallMissing = false
   squareStore.resetSquareState()
   actionsMod.resetSquareActions()
   cloud = {
@@ -538,6 +549,38 @@ test('本机已安装的技能与 MCP 显示「卸载」：经确认后卸载，
   expect(button().classList.contains('btn-primary')).toBe(true)
   expect(button().disabled).toBe(false)
   expect(calls).not.toContain('POST /api/square/install')
+  view.close()
+})
+
+/**
+ * 原始失败形状：本机项已在别处删除时卸载返回 404，按钮仍为「卸载」，状态行的「重试」必然再次失败；
+ * 安装因同名项已存在返回 409 时同样提供必然失败的「重试」。
+ */
+test('卸载返回 404 时按钮恢复为安装且不提供重试；安装返回 409 时不提供重试', async () => {
+  installedIds = new Set(['sq_skill'])
+  uninstallMissing = true
+  const { default: SquareDialog } = await import('./SquareDialog.tsx')
+  const view = await mount(() => <SquareDialog />)
+  const skill = await rowOf(view.host, '技能', '发版流程')
+  const action = () => skill.querySelector<HTMLButtonElement>('button.btn-ghost')!
+  expect(action().textContent).toBe('卸载')
+  action().click()
+  const confirm = () =>
+    view.host.querySelector<HTMLButtonElement>('[role="alertdialog"] .btn-primary')
+  await until(() => confirm() !== null)
+  confirm()!.click()
+  await until(() => view.text().includes('未安装全局技能 发版流程'))
+  expect(action().textContent).toBe('安装')
+  expect(view.button('重试')).toBeUndefined()
+
+  installHandler = () =>
+    ndjson([
+      { type: 'stage', stage: 'fetch' },
+      { type: 'error', status: 409, message: '同层已有名为 发版流程 的技能' },
+    ])
+  action().click()
+  await until(() => view.text().includes('同层已有名为 发版流程 的技能'))
+  expect(view.button('重试')).toBeUndefined()
   view.close()
 })
 

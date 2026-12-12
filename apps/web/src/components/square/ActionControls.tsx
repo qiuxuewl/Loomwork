@@ -90,7 +90,7 @@ export function ActionStatus(props: { runner: ActionRunner; onRetry: () => void 
                   {r().actionLabel}
                 </button>
               </Show>
-              <Show when={!r().ok}>
+              <Show when={!r().ok && r().retryable}>
                 <button type="button" class="square-status-link" onClick={retry}>
                   重试
                 </button>
