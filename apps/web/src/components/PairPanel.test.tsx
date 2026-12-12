@@ -177,3 +177,63 @@ test('被另一个进程接管时提供重新连接，点击后恢复已连接�
   expect(host.querySelector<HTMLInputElement>('.pair-toggle input')?.checked).toBe(true)
   expect(host.querySelector('.pair-toggle button')).toBeNull()
 })
+
+/** 以给定的应答挂载，轮询间隔取 10 毫秒。`reply` 抛出即表示该次请求失败。 */
+async function mountPolling(reply: (path: string) => RemoteInfo) {
+  const store = await import('../lib/store/index.ts')
+  const original = store.client.api
+  ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+    path: string,
+  ) => reply(path)
+  restoreApi = () => {
+    ;(store.client as unknown as { api: typeof original }).api = original
+  }
+  const { render } = await import('solid-js/web')
+  const { default: PairPanel } = await import('./PairPanel.tsx')
+  const host = document.createElement('div')
+  document.body.append(host)
+  dispose = render(() => <PairPanel pollMs={10} />, host as unknown as HTMLElement)
+  return host
+}
+
+/** 原始失败形状：开关请求失败后，隧道随后连上，本节仍显示失败原因而不显示「已连接」，直到再次拨动开关。 */
+test('开关失败的原因在读到新的隧道状态后不再显示', async () => {
+  let reads = 0
+  const host = await mountPolling((path) => {
+    if (path === '/api/pairing/remote') throw new Error('请求超时')
+    reads += 1
+    if (reads === 1) return signedIn()
+    return reads <= 3 ? signedIn({ state: 'connecting' }) : signedIn({ state: 'online' })
+  })
+  await waitFor(
+    () => host.querySelector('.pair-toggle') !== null,
+    () => host.innerHTML,
+  )
+  const box = host.querySelector<HTMLInputElement>('.pair-toggle input')!
+  box.checked = true
+  box.dispatchEvent(new Event('change', { bubbles: true }))
+  await waitFor(
+    () => (host.textContent ?? '').includes('请求超时'),
+    () => host.innerHTML,
+  )
+  await waitFor(
+    () => (host.textContent ?? '').includes('已连接'),
+    () => host.innerHTML,
+  )
+  expect(host.textContent).not.toContain('请求超时')
+})
+
+/** 原始失败形状：连接中轮询的某一次读取失败后，本节只剩一行错误文字，不再轮询，也没有重试入口。 */
+test('轮询的一次读取失败后保留上一次的状态并继续轮询', async () => {
+  let reads = 0
+  const host = await mountPolling(() => {
+    reads += 1
+    if (reads === 2) throw new Error('连接中断')
+    return reads === 1 ? signedIn({ state: 'connecting' }) : signedIn({ state: 'online' })
+  })
+  await waitFor(
+    () => (host.textContent ?? '').includes('已连接'),
+    () => host.innerHTML,
+  )
+  expect(reads).toBeGreaterThanOrEqual(3)
+})

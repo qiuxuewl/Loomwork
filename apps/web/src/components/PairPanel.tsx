@@ -43,17 +43,39 @@ function Status(props: { tone: 'success' | 'muted' | 'danger' | 'warning'; text:
  * 远程访问：开启后，在任何设备上登录同一账号的云端网页即可打开并使用本机，无需另行配对。
  * 它是账号窗口中的一节（远程访问依赖账号），整节由本组件输出，未登录时不出现。
  */
-export default function PairPanel() {
-  const [info, { refetch, mutate }] = createResource(() => client.api<RemoteInfo>('/api/pairing'))
+export default function PairPanel(props: { pollMs?: number }) {
+  const [info, { mutate }] = createResource(() => client.api<RemoteInfo>('/api/pairing'))
   // 首次读取完成之前挂起账号窗口的 Suspense：本节在读取后才出现，窗口打开后高度不应再变化。
   suspendUntil(() => !info.loading)
   const [busy, setBusy] = createSignal(false)
-  const [toggleError, setToggleError] = createSignal<string | null>(null)
+  /**
+   * 开关或重新连接失败的原因，连同失败后读到的隧道状态。读到不同的隧道状态后不再显示：
+   * 失败提示排在实时状态之前，一直显示会遮住之后的「已连接」。
+   */
+  const [failure, setFailure] = createSignal<{
+    message: string
+    tunnel: TunnelStatus['state'] | undefined
+  } | null>(null)
+  const toggleError = () => {
+    const f = failure()
+    return f && f.tunnel === loaded(info)?.tunnel?.state ? f.message : null
+  }
+  const fail = (message: string) => setFailure({ message, tunnel: loaded(info)?.tunnel?.state })
+
+  /**
+   * 重新读取状态。不要改用 resource 的 `refetch`：一次读取失败会使 resource 进入出错状态，
+   * 本节只剩错误文字，轮询随之停止。失败时保留上一次的状态，连接中与断开时由轮询再次读取。
+   */
+  const reload = () =>
+    client.api<RemoteInfo>('/api/pairing').then(
+      (next) => void mutate(next),
+      () => undefined,
+    )
 
   createEffect(() => {
     const state = loaded(info)?.tunnel?.state
     if (state !== 'connecting' && state !== 'offline') return
-    const timer = setInterval(() => void refetch(), POLL_MS)
+    const timer = setInterval(() => void reload(), props.pollMs ?? POLL_MS)
     onCleanup(() => clearInterval(timer))
   })
 
@@ -63,7 +85,7 @@ export default function PairPanel() {
   const toggle = async (input: HTMLInputElement) => {
     const enabled = input.checked
     setBusy(true)
-    setToggleError(null)
+    setFailure(null)
     try {
       mutate(
         await client.api<RemoteInfo>('/api/pairing/remote', {
@@ -72,9 +94,9 @@ export default function PairPanel() {
         }),
       )
     } catch (e) {
-      setToggleError(explainApiError(e, enabled ? '无法开启远程访问' : '无法关闭远程访问'))
-      await refetch()
+      await reload()
       input.checked = loaded(info)?.enabled ?? !enabled
+      fail(explainApiError(e, enabled ? '无法开启远程访问' : '无法关闭远程访问'))
     } finally {
       setBusy(false)
     }
@@ -85,11 +107,11 @@ export default function PairPanel() {
     // 按钮位于 label 内：不阻止默认行为时，点击会同时切换开关。
     e.preventDefault()
     setBusy(true)
-    setToggleError(null)
+    setFailure(null)
     try {
       mutate(await client.api<RemoteInfo>('/api/pairing/reconnect', { method: 'POST' }))
     } catch (err) {
-      setToggleError(explainApiError(err, '无法重新连接'))
+      fail(explainApiError(err, '无法重新连接'))
     } finally {
       setBusy(false)
     }
