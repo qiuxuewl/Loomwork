@@ -272,3 +272,72 @@ test('删除失败时显示报错且保留原卡片', async () => {
     page.done()
   }
 })
+
+/**
+ * 原始失败形状：导入后连接失败时，页面底部另显示一句「配置已保存，连接失败：…」；列表重新读取、
+ * 该服务之后连接成功，卡片显示已连接，这句仍然显示。连接失败的原因已显示在该服务的卡片上。
+ */
+test('导入后连接失败的原因只显示在服务卡片上，重新读取后随卡片更新', async () => {
+  const g = globalThis as Record<string, unknown>
+  const previousShell = g.__TAURI_INTERNALS__
+  g.__TAURI_INTERNALS__ = {
+    metadata: { currentWebview: { label: 'main' } },
+    invoke: async (cmd: string) => (cmd === 'pick_files' ? ['D:\\conf\\mcp.json'] : null),
+    transformCallback: () => 1,
+  }
+  const store = await import('../../lib/store/index.ts')
+  const page = await mount(basePayload(), { initialScope: 'project' })
+  const served = store.client.api
+  store.client.api = async <T,>(path: string, init?: RequestInit) => {
+    if (path.startsWith('/api/mcp/import')) {
+      page.setPayload(
+        basePayload({
+          configured: [{ name: 'docs', scope: 'project' }],
+          failures: [{ server: 'docs', reason: '缺少环境变量 DOCS_TOKEN' }],
+        }),
+      )
+      return {
+        ok: true,
+        names: ['docs'],
+        saved: true,
+        activation: {
+          connected: false,
+          failures: [{ server: 'docs', reason: '缺少环境变量 DOCS_TOKEN' }],
+        },
+      } as T
+    }
+    return served<T>(path, init)
+  }
+  try {
+    const importButton = Array.from(page.host.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent === '导入',
+    )!
+    click(importButton)
+    expect(
+      await until(() => page.cards()[0]?.extras.includes('缺少环境变量 DOCS_TOKEN') === true),
+    ).toBe(true)
+
+    page.setPayload(
+      basePayload({
+        servers: [
+          {
+            name: 'docs',
+            scope: 'project',
+            serverInfo: {},
+            protocolVersion: '2025-06-18',
+            unsupported: [],
+            tools: [{ name: 'read', description: '' }],
+          },
+        ],
+        configured: [{ name: 'docs', scope: 'project' }],
+      }),
+    )
+    store.invalidateExtensions()
+    expect(await until(() => page.cards()[0]?.extras[0] === 'read')).toBe(true)
+    expect(page.host.textContent).not.toContain('缺少环境变量 DOCS_TOKEN')
+  } finally {
+    store.client.api = served
+    page.done()
+    g.__TAURI_INTERNALS__ = previousShell
+  }
+})

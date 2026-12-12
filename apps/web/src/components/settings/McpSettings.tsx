@@ -73,11 +73,9 @@ export default function McpSettings() {
       const picked = (await pickFiles())[0]
       // 取消不是错误。
       if (!picked) return
-      const result = await importMcp(scope(), picked)
-      if (!result.activation.connected)
-        setError(
-          `配置已保存，连接失败：${result.activation.failures.map((f) => f.reason).join('；')}`,
-        )
+      // 已保存而连接失败时不要另显示原因：重新读取后该服务列在「未连接」中，卡片上已有原因；
+      // 另显示的一句不随列表更新，该服务之后连接成功时仍会保留。
+      await importMcp(scope(), picked)
       await refetch()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
