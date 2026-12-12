@@ -1,7 +1,13 @@
 import { createResource, createSignal, For, Show } from 'solid-js'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
 import { sessionSignal } from '../../lib/session.ts'
-import { deleteMemory, extensionsRevision, loadMemory, type Scope } from '../../lib/store/index.ts'
+import {
+  deleteMemory,
+  extensionsRevision,
+  loadMemory,
+  type Scope,
+  workspace,
+} from '../../lib/store/index.ts'
 import { createConfirm } from '../confirm-target.tsx'
 import { IconTrash } from '../Icons.tsx'
 import { LoadState } from './LoadState.tsx'
@@ -12,8 +18,18 @@ import { ScopeTabs, ShadowTag } from './Scope.tsx'
 /**
  * 编辑区的对象：`entry` 为键名时修改该条，为 `null` 时新建；整体为 `null` 时显示列表。
  * 放在模块中，理由同 `MemoryEditor` 的草稿：关闭设置后重新打开，仍显示关闭前的编辑区。
+ * 记录打开时的项目：切换项目后不显示，项目层的同名条目属于另一个目录。
  */
-const [editing, setEditing] = createSignal<{ entry: string | null } | null>(null)
+const [editing, setEditing] = createSignal<{
+  workspace: string | null
+  entry: string | null
+} | null>(null)
+const openEditor = (entry: string | null) =>
+  setEditing({ workspace: workspace()?.id ?? null, entry })
+const editingHere = () => {
+  const target = editing()
+  return target && target.workspace === (workspace()?.id ?? null) ? target : null
+}
 
 /**
  * 记忆。
@@ -67,7 +83,7 @@ export default function MemorySettings() {
    * 一处，而列表为空时界面显示的是空状态框中的定义。
    */
   const Actions = () => (
-    <button class="btn-ghost sm" type="button" onClick={() => setEditing({ entry: null })}>
+    <button class="btn-ghost sm" type="button" onClick={() => openEditor(null)}>
       新增
     </button>
   )
@@ -90,14 +106,14 @@ export default function MemorySettings() {
             }}
             dirs={m().dirs}
             actions={
-              <Show when={!editing()}>
+              <Show when={!editingHere()}>
                 <Actions />
               </Show>
             }
           />
 
           <Show
-            when={editing()}
+            when={editingHere()}
             keyed
             fallback={
               <Section>
@@ -112,7 +128,7 @@ export default function MemorySettings() {
                           name={e.key}
                           desc={e.preview}
                           badge={<Show when={e.shadowedBy}>{(by) => <ShadowTag by={by()} />}</Show>}
-                          onOpen={() => setEditing({ entry: e.key })}
+                          onOpen={() => openEditor(e.key)}
                           actions={
                             <button
                               class="icon-btn"

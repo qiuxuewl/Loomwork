@@ -1,6 +1,7 @@
-import { createResource, createSignal, Show } from 'solid-js'
+import { createEffect, createResource, createSignal, Show } from 'solid-js'
+import { ApiError } from '../../lib/client.ts'
 import { loaded } from '../../lib/resource.ts'
-import { loadMemoryEntry, type Scope, saveMemoryEntry } from '../../lib/store/index.ts'
+import { loadMemoryEntry, type Scope, saveMemoryEntry, workspace } from '../../lib/store/index.ts'
 import { DocEditor } from './DocEditor.tsx'
 import { LoadState } from './LoadState.tsx'
 
@@ -11,7 +12,7 @@ interface MemoryDraft {
 }
 
 /**
- * 尚未保存的记忆，按「层 + 键名」记录，新建的条目键名为空串。
+ * 尚未保存的记忆，按「层 + 键名」记录，新建的条目键名为空串；项目层另按项目区分，各项目的同名条目是不同的文件。
  *
  * 放在模块中而不放在组件中，理由同「提示词」页：关闭设置、切换类目或层级时编辑区卸载，放在组件中的草稿随之丢失。
  * 保存成功或取消时移除对应的记录。
@@ -41,7 +42,10 @@ export function MemoryEditor(props: {
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
 
-  const slot = () => `${props.scope}\n${props.entry ?? ''}`
+  const slot = () =>
+    [props.scope === 'project' ? (workspace()?.id ?? '') : '', props.scope, props.entry ?? ''].join(
+      '\n',
+    )
   const draft = (): MemoryDraft => drafts()[slot()] ?? { name: '', text: null }
   const edit = (change: Partial<MemoryDraft>) =>
     setDrafts((all) => ({ ...all, [slot()]: { ...draft(), ...change } }))
@@ -53,6 +57,11 @@ export function MemoryEditor(props: {
   const original = () => (props.entry === null ? '' : (loaded(stored) ?? ''))
   const text = () => draft().text ?? original()
   const key = () => props.entry ?? draft().name.trim()
+
+  // 条目已不存在（已被删除）时回到列表并重新读取，不停留在只有「重试」的读取失败提示上。
+  createEffect(() => {
+    if (stored.error instanceof ApiError && stored.error.status === 404) close(true)
+  })
 
   const save = async () => {
     setBusy(true)
@@ -92,7 +101,7 @@ export function MemoryEditor(props: {
           label="记忆正文"
           text={text()}
           maxChars={props.maxChars}
-          dirty={text().trim() !== original().trim() && key() !== ''}
+          dirty={text().trim() !== original().trim() && text().trim() !== '' && key() !== ''}
           busy={busy()}
           error={error()}
           onText={(next) => edit({ text: next })}

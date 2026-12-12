@@ -209,3 +209,128 @@ test('关闭设置后重新打开，编辑区与未保存的名称和正文恢�
     page.close()
   }
 })
+
+/** 挂载记忆页；`api` 替换 `client.api`。 */
+async function memoryPage() {
+  const { render } = await import('solid-js/web')
+  const { default: MemorySettings } = await import('./MemorySettings.tsx')
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <MemorySettings />, host)
+  await tick()
+  return {
+    host,
+    area: () => host.querySelector<HTMLTextAreaElement>('textarea.doc-area'),
+    named: (label: string) =>
+      Array.from(host.querySelectorAll('button')).find((b) => b.textContent === label),
+    close: () => {
+      dispose()
+      host.remove()
+    },
+  }
+}
+
+/** 按当前项目分别保存的项目层记忆；`GET` 未找到时以 404 失败。 */
+async function serveByWorkspace(bodies: Record<string, Map<string, string>>) {
+  const { ApiError } = await import('../../lib/client.ts')
+  store.client.api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
+    const own = bodies[store.workspace()?.id ?? ''] ?? new Map<string, string>()
+    if (path === '/api/memory') {
+      return {
+        dirs: [{ scope: 'project', dir: 'D:\\ws\\.agents\\memory' }],
+        maxChars: 4000,
+        entries: [...own].map(([key, body]) => ({
+          key,
+          preview: body,
+          scope: 'project',
+          shadowedBy: null,
+        })),
+      } as T
+    }
+    const match = /^\/api\/memory\/([^?]+)\?scope=project$/.exec(path)
+    if (!match) throw new Error(`unexpected ${path}`)
+    const key = decodeURIComponent(match[1]!)
+    if (init?.method === 'PUT') throw new Error('本用例不保存')
+    const body = own.get(key)
+    if (body === undefined) {
+      throw new ApiError(404, path, JSON.stringify({ message: '记忆条目不存在' }))
+    }
+    return { content: body } as T
+  }
+}
+
+/** 原始失败形状：在项目 A 中编辑记忆后关闭设置、切换到项目 B，记忆页直接显示 A 的编辑区与草稿，保存写入 B 的同名条目。 */
+test('编辑区与项目层草稿按项目区分：切换项目后显示列表，同名条目显示该项目的正文', async () => {
+  await serveByWorkspace({
+    ws_a: new Map([['style', 'A 的正文']]),
+    ws_b: new Map([['style', 'B 的正文']]),
+  })
+  store.setWorkspace({ id: 'ws_a', root: 'C:\\a', name: 'a' })
+  let page = await memoryPage()
+  try {
+    fire(page.host.querySelector<HTMLButtonElement>('button.entry-main')!, 'click')
+    await tick()
+    type(page.area()!, 'A 的草稿')
+    page.close()
+
+    store.setWorkspace({ id: 'ws_b', root: 'C:\\b', name: 'b' })
+    page = await memoryPage()
+    expect(page.area()).toBeNull()
+    fire(page.host.querySelector<HTMLButtonElement>('button.entry-main')!, 'click')
+    await tick()
+    expect(page.area()!.value).toBe('B 的正文')
+    fire(page.named('取消')!, 'click')
+    await tick()
+    page.close()
+
+    // 回到项目 A：草稿仍在。
+    store.setWorkspace({ id: 'ws_a', root: 'C:\\a', name: 'a' })
+    page = await memoryPage()
+    fire(page.host.querySelector<HTMLButtonElement>('button.entry-main')!, 'click')
+    await tick()
+    expect(page.area()!.value).toBe('A 的草稿')
+    fire(page.named('取消')!, 'click')
+    await tick()
+  } finally {
+    page.close()
+    store.setWorkspace(null)
+  }
+})
+
+/** 原始失败形状：正在编辑的条目被会话中的记忆工具删除后，记忆页只显示「记忆条目不存在」与重试，无法回到列表。 */
+test('正在编辑的条目已不存在时回到列表', async () => {
+  const own = new Map([['style', '统一写法']])
+  await serveByWorkspace({ '': own })
+  let page = await memoryPage()
+  try {
+    fire(page.host.querySelector<HTMLButtonElement>('button.entry-main')!, 'click')
+    await tick()
+    expect(page.area()).not.toBeNull()
+    page.close()
+
+    own.delete('style')
+    page = await memoryPage()
+    await tick()
+    expect(page.host.querySelector('.settings-error')).toBeNull()
+    expect(page.named('新增')).toBeDefined()
+    expect(page.host.querySelectorAll('.entry-card')).toHaveLength(0)
+  } finally {
+    page.close()
+  }
+})
+
+/** 原始失败形状：已有条目的正文清空后保存按钮可用，服务端以「content 为空」拒绝。 */
+test('已有条目的正文清空后不能保存', async () => {
+  await serveByWorkspace({ '': new Map([['style', '统一写法']]) })
+  const page = await memoryPage()
+  try {
+    fire(page.host.querySelector<HTMLButtonElement>('button.entry-main')!, 'click')
+    await tick()
+    type(page.area()!, '  \n')
+    expect(page.named('保存')!.disabled).toBe(true)
+    fire(page.named('取消')!, 'click')
+    await tick()
+  } finally {
+    page.close()
+  }
+})
