@@ -438,6 +438,17 @@
   white-space: pre-wrap;
   mask-image: linear-gradient(#000 70%, transparent);
 }
+/* 读取失败：原因与「重试」。不渐隐：按钮位于渐隐区域时看不清。 */
+.canvas-text:has(.canvas-text-failed) {
+  mask-image: none;
+}
+.canvas-text-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--danger);
+}
 .canvas-other {
   display: flex;
   flex-direction: column;

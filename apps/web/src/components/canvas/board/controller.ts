@@ -604,7 +604,10 @@ export function createCanvasController(props: { path: string; active: boolean })
     return node?.type === 'file' ? node.excerpt : undefined
   }
 
-  /** 摘录卡读取的文件全文：同一文件的各张摘录卡共用一次读取，该文件的修改时间变化后重新读取。 */
+  /**
+   * 摘录卡读取的文件全文：同一文件的各张摘录卡共用一次读取，该文件的修改时间变化后重新读取。
+   * 读取失败（null）不保留：保留时同一修改时间下的「重试」得到同一个失败结果。
+   */
   const fileTexts = new Map<string, { url: string; text: Promise<string | null> }>()
   const fileText = (path: string): Promise<string | null> => {
     const url = fileUrlOf(view(), path)
@@ -615,6 +618,9 @@ export function createCanvasController(props: { path: string; active: boolean })
       () => null,
     )
     fileTexts.set(path, { url, text })
+    void text.then((t) => {
+      if (t === null && fileTexts.get(path)?.text === text) fileTexts.delete(path)
+    })
     return text
   }
 

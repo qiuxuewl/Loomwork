@@ -1114,6 +1114,44 @@ describe('画布：节点操作', () => {
     expect(server.ops[0]).toEqual([{ op: 'update', id: refs.$a!, name: '小满（校服）' }])
   })
 
+  /** 原始失败形状：文本卡读取文件失败时卡片空白，没有原因也无法重试；失败的结果被缓存，修改时间不变时一直空白。 */
+  test('文本卡读取文件失败：显示原因与「重试」，重试成功后显示正文', async () => {
+    const MD = '## 1-1\n推门。\n## 1-2\n握手。\n'
+    let failing = true
+    const original = globalThis.fetch
+    globalThis.fetch = ((url: string) =>
+      String(url).includes(encodeURIComponent('脚本.md'))
+        ? Promise.resolve(failing ? new Response('', { status: 500 }) : new Response(MD))
+        : original(url)) as unknown as typeof fetch
+    try {
+      const { host, refs } = await mount([
+        {
+          op: 'add_file',
+          ref: '$e',
+          path: '脚本.md',
+          name: '1-2 段',
+          excerpt: { after: '## 1-2', start: '握手', end: '。' },
+          x: 0,
+          y: 0,
+        },
+      ])
+      const card = node(host, refs.$e!)
+      await waitFor(
+        () => !!card.querySelector('.canvas-text-failed'),
+        () => card.innerHTML,
+      )
+      expect(card.querySelector('.canvas-text-failed span')?.textContent).toBe('无法读取文件')
+      failing = false
+      card.querySelector<HTMLButtonElement>('.canvas-text-failed button')!.click()
+      await waitFor(
+        () => card.querySelector('.canvas-text')?.textContent === '握手。',
+        () => card.innerHTML,
+      )
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+
   /** 原始失败形状：dblclick 的目标是画布本身，双击卡片既不打开文件也不重命名。 */
   test('双击卡片内容在主区打开文件；摘录卡打开后选中摘录的一段', async () => {
     const MD = '## 1-1\n推门。\n## 1-2\n握手。\n'
