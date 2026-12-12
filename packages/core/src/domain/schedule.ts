@@ -83,6 +83,8 @@ export interface ScheduleLastRun {
   runId: string | null
   status: 'queued' | 'running' | 'done' | 'failed' | 'interrupted' | null
   errorMessage: string | null
+  /** 该 Run 的创建时刻；`runId` 为 null 时为 null。 */
+  startedAt: number | null
 }
 
 /** 任务及其派生读数。派生值不落盘，每次实时计算。 */
@@ -91,6 +93,19 @@ export interface ScheduleView extends Schedule {
   due: boolean
   /** null 表示没有绑定会话（会话已被删除，或旧数据从未绑定）。 */
   lastRun: ScheduleLastRun | null
+}
+
+/**
+ * 最近一次执行的时刻；从未执行过时为 null。取自动触发时刻（`lastRunAt`）与绑定会话中最近一条 Run 的创建时刻中较晚的一个。
+ *
+ * 「立即运行」不更新触发游标，只能由 Run 判定。绑定会话中创建任务的那一轮开始于任务创建之前，不计为执行：
+ * 不要去掉与 `createdAt` 的比较，否则从未执行过的任务显示为已执行，结果是创建它的那一轮的结果。
+ */
+export function lastExecutionAt(v: ScheduleView): number | null {
+  const started = v.lastRun?.startedAt ?? null
+  const run = started !== null && started > v.createdAt ? started : null
+  if (v.lastRunAt === undefined) return run
+  return run === null ? v.lastRunAt : Math.max(run, v.lastRunAt)
 }
 
 /**

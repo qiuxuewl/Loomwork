@@ -430,6 +430,7 @@ export {
 export {
   diagnoseSchedule,
   isDue,
+  lastExecutionAt,
   nextRunAt,
   type Schedule,
   type ScheduleDraft,

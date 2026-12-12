@@ -215,6 +215,7 @@ describe('Run 终态投影', () => {
       runId,
       status: 'failed',
       errorMessage: '401 auth_failed',
+      startedAt: expect.any(Number),
     })
     const columns = store.db
       .query<{ name: string }, []>('PRAGMA table_info(schedules)')
@@ -232,6 +233,7 @@ describe('Run 终态投影', () => {
       runId: null,
       status: null,
       errorMessage: null,
+      startedAt: null,
     })
   })
 

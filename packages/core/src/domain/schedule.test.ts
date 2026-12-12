@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'bun:test'
-import { diagnoseSchedule, isDue, nextRunAt, type Schedule } from './schedule.ts'
+import {
+  diagnoseSchedule,
+  isDue,
+  lastExecutionAt,
+  nextRunAt,
+  type Schedule,
+  type ScheduleView,
+} from './schedule.ts'
 
 const base: Schedule = {
   id: 's1',
@@ -154,5 +161,36 @@ describe('nextRunAt', () => {
 
   test('已禁用的任务返回 null，不生成虚假的下次时间', () => {
     expect(nextRunAt({ ...base, enabled: false }, 0)).toBe(null)
+  })
+})
+
+describe('lastExecutionAt', () => {
+  const view = (over: Partial<ScheduleView>): ScheduleView => ({
+    ...base,
+    createdAt: 1_000_000,
+    nextRunAt: null,
+    due: false,
+    lastRun: null,
+    ...over,
+  })
+  const run = (startedAt: number): ScheduleView['lastRun'] => ({
+    conversationId: 'cv',
+    runId: 'rn',
+    status: 'done',
+    errorMessage: null,
+    startedAt,
+  })
+
+  test('「立即运行」不更新触发游标：按绑定会话中任务创建之后开始的 Run 判定为已执行', () => {
+    expect(lastExecutionAt(view({ lastRun: run(2_000_000) }))).toBe(2_000_000)
+  })
+
+  test('创建任务的那一轮开始于任务创建之前，不计为执行', () => {
+    expect(lastExecutionAt(view({ lastRun: run(900_000) }))).toBeNull()
+  })
+
+  test('自动触发与 Run 取较晚者；没有 Run 时取触发游标', () => {
+    expect(lastExecutionAt(view({ lastRunAt: 3_000_000, lastRun: run(2_000_000) }))).toBe(3_000_000)
+    expect(lastExecutionAt(view({ lastRunAt: 3_000_000 }))).toBe(3_000_000)
   })
 })

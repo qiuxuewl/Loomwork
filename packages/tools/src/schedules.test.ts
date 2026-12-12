@@ -222,6 +222,29 @@ describe('定时任务工具', () => {
     }
   })
 
+  test('「立即运行」之后（触发游标不变）报告上次执行的结果，不报告未执行过', async () => {
+    const shared: Schedule[] = []
+    const port = fakePort('/w1', shared)
+    const ctx = ctxWith('/w1', {
+      ...port,
+      list: () =>
+        port.list().map((s) => ({
+          ...s,
+          lastRun: {
+            conversationId: 'cv_now',
+            runId: 'rn_now',
+            status: 'failed',
+            errorMessage: '额度不足',
+            startedAt: s.createdAt + 60_000,
+          },
+        })),
+    })
+    await create(ctx, { title: '我的', prompt: 'p', kind: 'interval', every_minutes: 30 })
+    const r = await listSchedulesTool.fn({}, ctx)
+    expect(r.message).not.toContain('未执行过')
+    expect(r.message).toContain('失败：额度不足')
+  })
+
   test('上次触发没有执行记录时如实报告，不显示为已执行', async () => {
     const shared: Schedule[] = []
     const port = fakePort('/w1', shared)
@@ -236,6 +259,7 @@ describe('定时任务工具', () => {
             runId: null,
             status: null,
             errorMessage: null,
+            startedAt: null,
           },
         })),
     })

@@ -18,7 +18,7 @@
 
 import type { ToolSpec } from '@qywork/agent'
 import type { ScheduleDraft, ScheduleKind, ScheduleView } from '@qywork/core'
-import { diagnoseSchedule } from '@qywork/core'
+import { diagnoseSchedule, lastExecutionAt } from '@qywork/core'
 import { SchedulePort } from './schedules/port.ts'
 
 /** 模型可能以数字或数字字符串传参，两种都接受。无法取得有效数字时视为未提供。 */
@@ -61,14 +61,15 @@ function describeTarget(s: { newConversation: boolean }): string {
 }
 
 /**
- * 上一次触发的描述。
+ * 上一次执行的描述，时刻取 `lastExecutionAt`（含「立即运行」），与设置页的定时任务卡片一致。
  *
  * 终态取自关联的 Run，任务表中不另存一份。有触发时刻而没有 Run 时，如实报告没有执行记录：
  * 认领提交之后、轮次启动之前进程退出会留下该状态，将其显示为成功会使账本失实。
  */
 function lastRunNote(v: ScheduleView): string {
-  if (v.lastRunAt === undefined) return '  未执行过'
-  const when = `  上次 ${stamp(v.lastRunAt)}`
+  const at = lastExecutionAt(v)
+  if (at === null) return '  未执行过'
+  const when = `  上次 ${stamp(at)}`
   const run = v.lastRun
   if (run === null || run.runId === null) return `${when}  没有执行记录`
   if (run.status === 'failed') return `${when}  失败：${run.errorMessage ?? '没有报错正文'}`

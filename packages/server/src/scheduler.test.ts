@@ -192,12 +192,13 @@ test('E04：以 A 启动的服务同样触发 B 的到期任务，401 终态在 
               error_message: string | null
               workspace_id: string
               conversation_id: string
+              created_at: number
             },
             []
           >(
             `SELECT r.id AS id, r.status AS status, r.error_code AS error_code,
                     r.error_message AS error_message, r.workspace_id AS workspace_id,
-                    r.conversation_id AS conversation_id
+                    r.conversation_id AS conversation_id, r.created_at AS created_at
              FROM runs r WHERE r.status NOT IN ('queued','running')`,
           )
           .get(),
@@ -222,6 +223,7 @@ test('E04：以 A 启动的服务同样触发 B 的到期任务，401 终态在 
           runId: string | null
           status: string | null
           errorMessage: string | null
+          startedAt: number | null
         } | null
       }[]
     }
@@ -238,6 +240,7 @@ test('E04：以 A 启动的服务同样触发 B 的到期任务，401 终态在 
       runId: run.id,
       status: 'failed',
       errorMessage: run.error_message,
+      startedAt: run.created_at,
     })
 
     // 刷新后读取到相同结果：投影每次实时计算，不存在另一份缓存。

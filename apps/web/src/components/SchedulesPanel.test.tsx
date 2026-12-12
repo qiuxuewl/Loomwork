@@ -113,7 +113,13 @@ describe('上次触发的结果', () => {
           id: 'sc_none',
           title: '有触发时刻没有执行记录',
           lastRunAt: 1_700_000_000_000,
-          lastRun: { conversationId: 'cv_a', runId: null, status: null, errorMessage: null },
+          lastRun: {
+            conversationId: 'cv_a',
+            runId: null,
+            status: null,
+            errorMessage: null,
+            startedAt: null,
+          },
         }),
         schedule({
           id: 'sc_failed',
@@ -124,6 +130,7 @@ describe('上次触发的结果', () => {
             runId: 'rn_b',
             status: 'failed',
             errorMessage: 'Incorrect API key provided',
+            startedAt: 1_700_000_000_000,
           },
         }),
         schedule({
@@ -135,13 +142,20 @@ describe('上次触发的结果', () => {
             runId: 'rn_c',
             status: 'interrupted',
             errorMessage: null,
+            startedAt: 1_700_000_000_000,
           },
         }),
         schedule({
           id: 'sc_done',
           title: '跑完了',
           lastRunAt: 1_700_000_000_000,
-          lastRun: { conversationId: 'cv_d', runId: 'rn_d', status: 'done', errorMessage: null },
+          lastRun: {
+            conversationId: 'cv_d',
+            runId: 'rn_d',
+            status: 'done',
+            errorMessage: null,
+            startedAt: 1_700_000_000_000,
+          },
         }),
       ],
     }))
@@ -172,6 +186,7 @@ describe('上次触发的结果', () => {
             runId: 'rn_e',
             status: 'failed',
             errorMessage: null,
+            startedAt: 1_700_000_000_000,
           },
         }),
       ],
@@ -324,7 +339,13 @@ describe('立即运行', () => {
       schedules: [
         schedule({
           lastRunAt: 1_700_000_000_000,
-          lastRun: { conversationId: 'cv_run', runId: 'rn_run', status, errorMessage: null },
+          lastRun: {
+            conversationId: 'cv_run',
+            runId: 'rn_run',
+            status,
+            errorMessage: null,
+            startedAt: 1_700_000_000_000,
+          },
         }),
       ],
     }))
@@ -373,6 +394,64 @@ describe('立即运行', () => {
     store.setState({ busyConversations: ['cv_other'] })
     await waitFor(
       () => host.querySelector('.settings-notices.bad') === null,
+      () => host.textContent ?? '',
+    )
+  })
+
+  /** 原始失败形状：「立即运行」不更新触发游标，卡片按游标判断为从未执行，执行中、完毕与失败都不显示。 */
+  test('「立即运行」之后：执行中显示「运行中」，完毕后显示上次时刻，失败时显示原因', async () => {
+    const store = await import('../lib/store/index.ts')
+    const created = new Date(2026, 11, 1, 8, 0).getTime()
+    const started = new Date(2026, 11, 1, 9, 30).getTime()
+    // 创建任务的那一轮在绑定会话中，开始于任务创建之前。
+    let run: ScheduleView['lastRun'] = {
+      conversationId: 'cv_home',
+      runId: 'rn_home',
+      status: 'done',
+      errorMessage: null,
+      startedAt: created - 60_000,
+    }
+    await stub((_path, init) => {
+      if (init?.method === 'POST') {
+        run = { ...run!, runId: 'rn_now', status: 'running', startedAt: started }
+        return { ok: true, conversationId: 'cv_home' }
+      }
+      return {
+        runtimeOnly: '仅在应用运行时触发',
+        schedules: [schedule({ createdAt: created, lastRun: run })],
+      }
+    })
+    store.setWorkspace({ id: 'ws_now', root: 'C:\\now', name: 'now' })
+    const host = await mount()
+    await waitFor(
+      () => runButton(host) !== undefined,
+      () => host.textContent ?? '',
+    )
+    const outcomeText = () => host.querySelector('.schedule-outcome')?.textContent ?? null
+    const meta = () => host.querySelector('.schedule-meta')?.textContent ?? ''
+    expect(outcomeText()).toBeNull()
+    expect(meta()).not.toContain('上次')
+
+    runButton(host)?.click()
+    await waitFor(
+      () => outcomeText() === '运行中',
+      () => host.textContent ?? '',
+    )
+    expect(host.querySelector('.schedule-outcome.bad')).toBeNull()
+    expect(meta()).toContain('上次 2026-12-01 09:30')
+
+    run = { ...run!, status: 'done' }
+    store.setState({ busyConversations: ['cv_home'] })
+    await waitFor(
+      () => outcomeText() === null,
+      () => host.textContent ?? '',
+    )
+    expect(meta()).toContain('上次 2026-12-01 09:30')
+
+    run = { ...run!, status: 'failed', errorMessage: '额度不足' }
+    store.setState({ busyConversations: [] })
+    await waitFor(
+      () => host.querySelector('.schedule-outcome.bad')?.textContent === '上次失败：额度不足',
       () => host.textContent ?? '',
     )
   })

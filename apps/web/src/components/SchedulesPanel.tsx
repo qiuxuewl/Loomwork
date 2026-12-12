@@ -1,4 +1,4 @@
-import type { ScheduleView } from '@qywork/core'
+import { lastExecutionAt, type ScheduleView } from '@qywork/core'
 import { createEffect, createResource, createSignal, For, on, Show } from 'solid-js'
 import { loaded, suspendUntil } from '../lib/resource.ts'
 import {
@@ -98,9 +98,13 @@ export function SchedulesPanel() {
                     </span>
                     {/* 上次结果与任务名称同行；正文可能很长，结果不能排在正文之后。 */}
                     <Show when={outcome(s)}>
-                      {(text) => (
-                        <span class="schedule-outcome field-hint bad" data-tip={text()}>
-                          {text()}
+                      {(o) => (
+                        <span
+                          class="schedule-outcome field-hint"
+                          classList={{ bad: o().bad }}
+                          data-tip={o().text}
+                        >
+                          {o().text}
                         </span>
                       )}
                     </Show>
@@ -118,7 +122,7 @@ export function SchedulesPanel() {
                   {/* 周期、下次时间与两个操作位于同一行：操作靠行尾，不单独占用卡片底部一行。 */}
                   <div class="schedule-meta">
                     <span class="field-hint">{describe(s)}</span>
-                    <Show when={s.lastRunAt}>
+                    <Show when={lastExecutionAt(s)}>
                       {(t) => <span class="field-hint">上次 {fmt(t())}</span>}
                     </Show>
                     <Show when={s.enabled && s.nextRunAt}>
@@ -172,17 +176,20 @@ function describe(s: ScheduleView): string {
 }
 
 /**
- * 上次触发的结果。正常执行完毕与从未触发都返回 null，只在需要说明时显示。
+ * 上次执行的结果，执行时刻取 `lastExecutionAt`：「立即运行」不更新触发游标，按游标判断时手动执行的结果不显示。
+ * 正常执行完毕与从未执行都返回 null，完毕的时刻显示为「上次」。
  *
  * 有触发时间却没有执行记录时如实显示：认领之后、启动轮次之前进程退出会留下该状态，
  * 显示为成功会使记录失实。
  */
-function outcome(s: ScheduleView): string | null {
-  if (s.lastRunAt === undefined) return null
+function outcome(s: ScheduleView): { text: string; bad: boolean } | null {
+  if (lastExecutionAt(s) === null) return null
   const run = s.lastRun
-  if (run === null || run.runId === null) return '没有执行记录'
-  if (run.status === 'failed') return `上次失败：${run.errorMessage ?? '没有报错正文'}`
-  if (run.status === 'interrupted') return '上次被中断'
+  if (run === null || run.runId === null) return { text: '没有执行记录', bad: true }
+  if (run.status === 'failed')
+    return { text: `上次失败：${run.errorMessage ?? '没有报错正文'}`, bad: true }
+  if (run.status === 'interrupted') return { text: '上次被中断', bad: true }
+  if (run.status === 'queued' || run.status === 'running') return { text: '运行中', bad: false }
   return null
 }
 

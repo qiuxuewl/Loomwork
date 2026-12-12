@@ -72,7 +72,7 @@ function readOne(store: Store, id: string): Schedule | null {
 }
 
 /**
- * 绑定会话中最近一条 run 的终态。
+ * 绑定会话中最近一条 run 的终态与创建时刻（创建时刻供 `lastExecutionAt` 判定任务是否执行过）。
  *
  * 会话被删除时该列已由 `ON DELETE SET NULL` 置空，因此此处读取的必然是仍存在的会话；
  * 未查询到 run 时如实返回 `runId: null`。边界见 `ScheduleLastRun`。
@@ -82,20 +82,26 @@ function lastRunOf(store: Store, s: Schedule): ScheduleLastRun | null {
   if (cid === undefined) return null
   const row = store.db
     .query<
-      { id: string; status: ScheduleLastRun['status']; error_message: string | null },
+      {
+        id: string
+        status: ScheduleLastRun['status']
+        error_message: string | null
+        created_at: number
+      },
       [string]
     >(
-      `SELECT id, status, error_message FROM runs
+      `SELECT id, status, error_message, created_at FROM runs
        WHERE conversation_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`,
     )
     .get(cid)
   return row === null
-    ? { conversationId: cid, runId: null, status: null, errorMessage: null }
+    ? { conversationId: cid, runId: null, status: null, errorMessage: null, startedAt: null }
     : {
         conversationId: cid,
         runId: row.id,
         status: row.status,
         errorMessage: row.error_message,
+        startedAt: row.created_at,
       }
 }
 
