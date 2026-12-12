@@ -30,6 +30,8 @@ export function BranchPicker() {
   const [open, setOpen] = createSignal(false)
   const [list, setList] = createSignal<Branch[]>([])
   const [error, setError] = createSignal<string | null>(null)
+  /** 切换请求在途：全部分支项禁用。并发的两次 `git switch` 争用同一个仓库，后一次以索引锁报错。 */
+  const [switching, setSwitching] = createSignal(false)
 
   const toggle = async () => {
     if (open()) {
@@ -49,6 +51,7 @@ export function BranchPicker() {
 
   const pick = async (name: string) => {
     setError(null)
+    setSwitching(true)
     try {
       await client.api('/api/git/switch', {
         method: 'POST',
@@ -60,6 +63,8 @@ export function BranchPicker() {
       setOpen(false)
     } catch (e) {
       setError(said(e, '切换失败'))
+    } finally {
+      setSwitching(false)
     }
   }
 
@@ -87,7 +92,7 @@ export function BranchPicker() {
                 type="button"
                 role="option"
                 aria-selected={b.current}
-                disabled={b.current}
+                disabled={b.current || switching()}
                 onClick={() => void pick(b.name)}
               >
                 <span class="truncate">{b.name}</span>
