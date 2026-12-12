@@ -1,9 +1,18 @@
 import type { JSX } from 'solid-js'
-import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
+import {
+  createEffect,
+  createResource,
+  createSignal,
+  For,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from 'solid-js'
 import { composing } from '../../lib/input/composing.ts'
 import { attachLongPress } from '../../lib/long-press.ts'
 import { loaded } from '../../lib/resource.ts'
-import { client } from '../../lib/store/index.ts'
+import { client, explainApiError } from '../../lib/store/index.ts'
 import FileTypeIcon from '../FileTypeIcon.tsx'
 import { IconChevron, IconFolder } from '../Icons.tsx'
 import { attachTreeDrag } from './tree-drag.ts'
@@ -28,6 +37,8 @@ export interface TreeCtx {
   /** `null` 表示该层尚未取回（刷新会将其清为 `null`，已展开的目录自行重新获取）。 */
   childrenOf(path: string): FileNode[] | null
   load(path: string): void
+  /** 文件页数据的版本：文件变化、手动刷新与本页的新建、重命名、删除都使它改变。搜索结果随之重新获取。 */
+  revision(): string
   selected(): string | null
   pick(node: FileNode): void
   menu(node: FileNode, x: number, y: number): void
@@ -39,6 +50,8 @@ export interface TreeCtx {
   cancelName(): void
   /** 上一次提交名称时返回的错误（重名等）。 */
   nameError(): string | null
+  /** 修改名称后清除上一次的错误：错误针对的是已提交的名称。 */
+  clearNameError(): void
 }
 
 /**
@@ -62,11 +75,12 @@ export function SearchHits(props: { ctx: TreeCtx; query: string }) {
     onCleanup(() => clearTimeout(t))
   })
 
-  const [hits] = createResource(debounced, (q) =>
+  const [hits, { refetch }] = createResource(debounced, (q) =>
     client.api<{ matches: FileNode[]; truncated: boolean }>(
       `/api/files/find?q=${encodeURIComponent(q)}`,
     ),
   )
+  createEffect(on(props.ctx.revision, () => void refetch(), { defer: true }))
 
   // 使用 `loaded()`：每次修改搜索词都会更换 source，`hits()` 会在两批结果之间进入 Suspense，
   // 使面板连同上方的搜索框一起移出 DOM，输入第二个字符时搜索框已不存在。
@@ -75,6 +89,9 @@ export function SearchHits(props: { ctx: TreeCtx; query: string }) {
 
   return (
     <div class="tree-hits">
+      <Show when={hits.error}>
+        {(err) => <div class="tree-hint">{explainApiError(err(), '搜索失败')}</div>}
+      </Show>
       <For each={matches()?.matches ?? []}>
         {(hit) => (
           <button
@@ -202,6 +219,7 @@ function NameRow(props: {
         onInput={(e) => {
           settled = false
           setName(e.currentTarget.value)
+          props.ctx.clearNameError()
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !composing(e)) {
@@ -215,7 +233,7 @@ function NameRow(props: {
         }}
         onBlur={() => {
           // 失焦即提交，名称为空时取消：手机键盘的「完成」只使输入框失焦，失焦即取消时输入的名称被丢弃。
-          // 回车或 Esc 已处理时不再处理：输入框随之移除时同样会失焦。存在错误时不处理，错误信息保留在界面上供用户阅读。
+          // 回车或 Esc 已处理时不再处理：输入框随之移除时同样会失焦。存在错误时不处理，错误信息保留在界面上供用户阅读；修改名称即清除错误（`clearNameError`）。
           if (settled || props.ctx.nameError()) return
           if (name().trim()) props.ctx.submitName(name())
           else props.ctx.cancelName()

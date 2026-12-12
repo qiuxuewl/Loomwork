@@ -104,11 +104,24 @@ export function FileBrowser() {
       load: (raw) => raw as Pick<FileNode, 'path' | 'kind'> | null,
     },
   )
-  const [creating, setCreating] = createSignal<{ kind: 'file' | 'dir'; dir: string } | null>(null)
-  const [renaming, setRenaming] = createSignal<FileNode | null>(null)
+  /** 正在输入名称的行：新建（`dir` 为所在目录，根目录为空串）或重命名（原节点）。两者同时只有一个。 */
+  const [naming, setNaming] = createSignal<
+    { create: { kind: 'file' | 'dir'; dir: string } } | { rename: FileNode } | null
+  >(null)
+  const creating = () => {
+    const n = naming()
+    return n && 'create' in n ? n.create : null
+  }
+  const renaming = () => {
+    const n = naming()
+    return n && 'rename' in n ? n.rename : null
+  }
   const [nameError, setNameError] = createSignal<string | null>(null)
   const [menuAt, setMenuAt] = createSignal<{ node: FileNode; x: number; y: number } | null>(null)
-  /** 文件树上一次操作（展开、删除、在资源管理器中显示）的失败原因，显示在文件树顶部。 */
+  /**
+   * 文件树上一次操作（展开、删除、在资源管理器中显示）的失败原因，显示在文件树顶部。
+   * 下一次展开或收起目录、刷新、打开右键菜单时清除。
+   */
   const [actionError, setActionError] = createSignal<string | null>(null)
   const [doomed, setDoomed] = createSignal<FileNode | null>(null)
   const [query, setQuery] = sessionSignal(`qywork.files.query:${ws}`, '')
@@ -120,6 +133,8 @@ export function FileBrowser() {
    * 刷新看起来没有响应。该递增值只表示一次刷新命令，不另存任何文件状态。
    */
   const [manualRefresh, setManualRefresh] = createSignal(0)
+  /** 本页新建、重命名、删除成功的次数。这三种操作不经文件失效序号通知，搜索结果按它重新获取。 */
+  const [edits, setEdits] = createSignal(0)
 
   let browser!: HTMLDivElement
   onMount(() => {
@@ -137,19 +152,28 @@ export function FileBrowser() {
     onCleanup(() => window.removeEventListener('pointerdown', onDown, true))
   })
 
+  /**
+   * 在文件树中显示目录 `dir`（根目录为空串）的内容：清空搜索词，展开根目录、该目录与其各级上级目录。
+   * 有搜索词时文件树不渲染，名称输入框与定位的行都位于文件树中。
+   */
+  const expandTo = (dir: string) => {
+    setQuery('')
+    setRootOpen(true)
+    if (!dir) return
+    setExpanded((current) => {
+      const next = new Set(current)
+      const parts = dir.split('/')
+      for (let i = 1; i <= parts.length; i++) next.add(parts.slice(0, i).join('/'))
+      return next
+    })
+  }
+
   // 打开文件时同步选中并展开祖先目录；后续点击目录仍由 selected 决定高亮。
   createEffect(
     on(fileRevealRequest, (request) => {
       if (!request || request.workspaceId !== ws) return
       setSelected({ path: request.path, kind: 'file' })
-      setQuery('')
-      setRootOpen(true)
-      setExpanded((current) => {
-        const next = new Set(current)
-        const parts = request.path.split('/')
-        for (let i = 1; i < parts.length; i++) next.add(parts.slice(0, i).join('/'))
-        return next
-      })
+      expandTo(parentDir(request.path))
       setFileRevealRequest(null)
     }),
   )
@@ -189,6 +213,7 @@ export function FileBrowser() {
    * 新建看起来没有生效。根层没有上一级可获取，使用 `refetch()`。
    */
   const invalidate = (dir: string) => {
+    setEdits((n) => n + 1)
     if (!dir) {
       void refetch()
       return
@@ -209,8 +234,10 @@ export function FileBrowser() {
      */
     selected: () => renaming()?.path ?? selected()?.path ?? null,
     load: loadDir,
+    revision: () => `${treeSource()}:${manualRefresh()}:${edits()}`,
     toggle: (node) => {
       setSelected(node)
+      setActionError(null)
       setExpanded((s) =>
         s.has(node.path) ? collapseUnder(s, node.path) : new Set(s).add(node.path),
       )
@@ -227,9 +254,9 @@ export function FileBrowser() {
     creating,
     renaming: () => renaming()?.path ?? null,
     nameError,
+    clearNameError: () => setNameError(null),
     cancelName: () => {
-      setCreating(null)
-      setRenaming(null)
+      setNaming(null)
       setNameError(null)
     },
     submitName: (raw) => {
@@ -244,19 +271,22 @@ export function FileBrowser() {
               method: 'POST',
               body: JSON.stringify({ path: job.path, name }),
             })
-            setRenaming(null)
+            setNaming(null)
             setNameError(null)
             invalidate(parentDir(node.path))
             setSelected(node)
-            // 重命名的是主区已打开的文件时，同步切换到新路径，否则主区指向一个已不存在的路径。
-            if (openFile() === job.path && node.kind === 'file') openFileInPanel(node.path)
+            // 重命名的是主区已打开的文件或其上级目录时，同步切换到新路径，否则主区指向一个已不存在的路径。
+            const open = openFile()
+            if (open === job.path && node.kind === 'file') openFileInPanel(node.path)
+            else if (open?.startsWith(`${job.path}/`))
+              setOpenFile(`${node.path}${open.slice(job.path.length)}`)
           } else if (make) {
             const path = make.dir ? `${make.dir}/${name}` : name
             const { node } = await client.api<{ node: FileNode }>('/api/files/create', {
               method: 'POST',
               body: JSON.stringify({ path, kind: make.kind }),
             })
-            setCreating(null)
+            setNaming(null)
             setNameError(null)
             invalidate(make.dir)
             setSelected(node)
@@ -274,12 +304,10 @@ export function FileBrowser() {
   const newIn = (kind: 'file' | 'dir') => {
     const s = selected()
     const dir = !s ? '' : s.kind === 'dir' ? s.path : parentDir(s.path)
-    setRenaming(null)
     setNameError(null)
-    setCreating({ kind, dir })
+    setNaming({ create: { kind, dir } })
     // 新建行位于该目录下，须先展开目录，否则输入框处于折叠的层中。
-    if (dir) setExpanded((s2) => new Set(s2).add(dir))
-    setRootOpen(true)
+    expandTo(dir)
   }
 
   const remove = (node: FileNode) => {
@@ -287,11 +315,15 @@ export function FileBrowser() {
       .api('/api/files/delete', { method: 'POST', body: JSON.stringify({ path: node.path }) })
       .then(() => {
         invalidate(parentDir(node.path))
-        if (openFile() === node.path) setOpenFile(null)
+        // 删除的是已打开的文件或其上级目录时关闭该文件，最近查看的文件同时清空。
+        const open = openFile()
+        if (open !== null && (open === node.path || open.startsWith(`${node.path}/`))) {
+          setOpenFile(null)
+          forgetViewing(open)
+        }
         if (selected()?.path === node.path) setSelected(null)
       })
       .catch((err) => setActionError(`无法删除 ${node.path}：${explainApiError(err, '删除失败')}`))
-      .finally(() => setDoomed(null))
   }
 
   return (
@@ -360,6 +392,7 @@ export function FileBrowser() {
               onClick={() => {
                 // 清空子层缓存但**保留展开状态**：清空展开状态时，每次刷新都会使整棵树全部折叠。
                 setKids(new Map())
+                setActionError(null)
                 setManualRefresh((n) => n + 1)
                 void refetch()
               }}
@@ -460,11 +493,12 @@ export function FileBrowser() {
             x={at().x}
             y={at().y}
             onClose={() => setMenuAt(null)}
-            onError={(msg) => setActionError(`无法打开目录：${msg}`)}
+            onError={(msg) => setActionError(`无法在资源管理器中显示：${msg}`)}
             onRename={() => {
-              setCreating(null)
+              const node = at().node
+              expandTo(parentDir(node.path))
               setNameError(null)
-              setRenaming(at().node)
+              setNaming({ rename: node })
             }}
             onDelete={() => setDoomed(at().node)}
           />
@@ -482,7 +516,9 @@ export function FileBrowser() {
         confirmLabel="删除"
         danger
         onConfirm={() => {
+          // 先关闭确认框再发出请求：请求期间保持打开时，再次点击会发出第二次删除。
           const node = doomed()
+          setDoomed(null)
           if (node) remove(node)
         }}
         onCancel={() => setDoomed(null)}
