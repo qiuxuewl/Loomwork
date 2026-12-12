@@ -22,7 +22,7 @@ export default function AttachmentViewer(props: {
   onMount(() => {
     dialog.showModal()
     dialog.focus()
-    void attachmentBlobUrl(props.path).then((u) => {
+    void attachmentBlobUrl(props.path, true).then((u) => {
       if (closed) {
         if (u) URL.revokeObjectURL(u)
         return

@@ -1,6 +1,6 @@
 /**
  * 覆盖 `transcript/UserRow.tsx` 的附件行与 `AttachmentViewer.tsx`：已发送消息中的图片附件可以点击，在窗口中查看原图，
- * 关闭后撤销图片地址；其余附件不可点击。
+ * 关闭后撤销图片地址；其余附件不可点击；超过缩略图上限的图片同样可以查看原图。
  *
  * 测试 DOM 在本文件内注册，结束后注销，理由同 `LoadState.test.tsx`。
  */
@@ -112,5 +112,37 @@ test('已发送消息中的图片附件点击后在窗口中显示原图，关�
   } finally {
     client.raw = original
     URL.revokeObjectURL = revoke
+  }
+})
+
+/** 原始失败形状：超过 4 MB 的图片附件点击后窗口中显示无法预览：原图读取与缩略图共用同一个上限。 */
+test('超过缩略图上限的图片附件点击后仍显示原图', async () => {
+  const store = await import('../../lib/store/index.ts')
+  const client = store.client as unknown as { raw: (path: string) => Promise<Response> }
+  const original = client.raw
+  // 与服务端相同：缩略图读取超过上限时返回 413，查看原图（full=1）不受此限。
+  client.raw = async (path: string) =>
+    path.includes('full=1')
+      ? new Response(new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }))
+      : new Response('{"error":"too_large"}', { status: 413 })
+  try {
+    const { render } = await import('solid-js/web')
+    const { UserRow } = await import('./UserRow.tsx')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const png = attachment('手机截图.png', 'image', 'image/png')
+    dispose = render(
+      () => <UserRow id="m2" item={{ kind: 'user', text: '看图', attachments: [png] } as never} />,
+      host,
+    )
+    host.querySelector<HTMLButtonElement>('.attach-row.sent button.attach-chip')!.click()
+    const dialog = () => document.querySelector<HTMLDialogElement>('dialog.attachment-viewer')
+    await waitFor(
+      () => !!dialog()?.querySelector('img')?.getAttribute('src'),
+      () => document.body.innerHTML,
+    )
+    expect(dialog()?.querySelector('img')?.getAttribute('src')?.startsWith('blob:')).toBe(true)
+  } finally {
+    client.raw = original
   }
 })

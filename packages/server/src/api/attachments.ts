@@ -30,7 +30,8 @@ import { json } from './types.ts'
  * 缩略图读取的上限，4 MB。
  *
  * 该值不是模型输入上限，只约束 `attachmentBlobUrl()` 为一张缩略图在浏览器内存中
- * 创建的 Blob 大小。原始附件照常保留，发送时由 Provider 协议决定内联或上传。
+ * 创建的 Blob 大小。查看原图（`full=1`）不受此限：限制原图时超过上限的图片无法查看。
+ * 原始附件照常保留，发送时由 Provider 协议决定内联或上传。
  */
 const MAX_PREVIEW_BYTES = 4 * 1024 * 1024
 
@@ -143,8 +144,9 @@ export const handleAttachmentsApi: ApiHandler = async (url, req, d) => {
 /**
  * 按路径返回原始字节，供界面显示缩略图。
  *
- * 只返回内联图片：唯一的调用方是缩略图（`AttachmentThumb`），它只为 `isInlineImage` 为真的附件请求字节。
- * 接口不提供消费者不需要的能力，类型判定位于 `stat` 之前，其他文件不访问文件系统。
+ * 只返回内联图片：调用方是缩略图（`AttachmentThumb`）与原图查看（`AttachmentViewer`，带 `full=1`），
+ * 二者只为 `isInlineImage` 为真的附件请求字节。接口不提供消费者不需要的能力，类型判定位于 `stat` 之前，
+ * 其他文件不访问文件系统。
  *
  * 返回字节而不是 base64 JSON：体积不增加三分之一，浏览器自行管理缓存，前端取得后即可调用
  * `createObjectURL`。`/api/files/preview` 只接受工作区相对路径且不返回字节，
@@ -158,7 +160,7 @@ async function serveRaw(url: URL, workspaceRoot: string): Promise<Response> {
   const abs = resolveAttachmentPath(workspaceRoot, rel)
   const info = await stat(abs).catch(() => null)
   if (!info?.isFile()) return json({ error: 'not_found', message: '文件不存在' }, 404)
-  if (info.size > MAX_PREVIEW_BYTES)
+  if (url.searchParams.get('full') !== '1' && info.size > MAX_PREVIEW_BYTES)
     return json({ error: 'too_large', message: '文件超出预览大小上限' }, 413)
 
   const file = Bun.file(abs)

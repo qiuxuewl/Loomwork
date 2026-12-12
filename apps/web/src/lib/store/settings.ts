@@ -1038,12 +1038,14 @@ export async function uploadAttachment(file: File, conversationId: string): Prom
  * 不直接把地址交给 `<img src>`：`<img>` 无法携带 Authorization 头，
  * 而把令牌放入 URL 会使其随日志留存。
  *
- * 文件不存在与超过预览上限均返回 null：两者在界面上的处理相同（无法显示，
- * 改为显示文件名），无需区分。
+ * 文件不存在与超过缩略图上限均返回 null：两者在界面上的处理相同（无法显示，
+ * 改为显示文件名），无需区分。`full` 为真时读取原图，不受缩略图上限限制（查看原图）。
  */
-export async function attachmentBlobUrl(path: string): Promise<string | null> {
+export async function attachmentBlobUrl(path: string, full = false): Promise<string | null> {
   try {
-    const res = await client.raw(`/api/attachments/raw?path=${encodeURIComponent(path)}`)
+    const res = await client.raw(
+      `/api/attachments/raw?path=${encodeURIComponent(path)}${full ? '&full=1' : ''}`,
+    )
     if (!res.ok) return null
     return URL.createObjectURL(await res.blob())
   } catch {

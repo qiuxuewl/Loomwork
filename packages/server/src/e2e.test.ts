@@ -506,6 +506,13 @@ describe('HTTP 接口', () => {
       { headers: auth() },
     )
     expect(bigRaw.status).toBe(413)
+    // 原始失败形状：超过缩略图上限的图片在查看原图时同样被拒绝，无法查看。
+    const bigFull = await fetch(
+      `${base()}/api/attachments/raw?path=${encodeURIComponent(bigImage)}&full=1`,
+      { headers: auth() },
+    )
+    expect(bigFull.status).toBe(200)
+    expect((await bigFull.arrayBuffer()).byteLength).toBe(4 * 1024 * 1024 + 1)
     // 原始失败形状：持令牌的客户端可借此读取任意本机文件，例如明文 key 所在的配置文件。
     const config = await fetch(
       `${base()}/api/attachments/raw?path=${encodeURIComponent(configPath())}`,
