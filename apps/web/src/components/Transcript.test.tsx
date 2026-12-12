@@ -495,6 +495,37 @@ test('整轮状态条与排队消息出现或消失时，会话流底部留白�
 })
 
 /**
+ * 原始失败形状：撤回的确认框打开期间该会话开始执行（目标自动继续、队列中的消息发出、另一台设备发送），
+ * 确认后服务端以 409 拒绝，「撤回失败：该会话正在执行，请先中断」写入该会话的报错，随后作为这一轮的报错显示在收尾条上。
+ */
+test('撤回的确认框打开期间会话开始执行：确认框关闭，不发出撤回', async () => {
+  const store = await import('../lib/store/index.ts')
+  const { render } = await import('solid-js/web')
+  const { Transcript } = await import('./Transcript.tsx')
+  const workspaceBefore = store.workspace()
+  const id = 'cv_rewind_busy'
+  store.setState({ activeConversation: id, busyConversations: [], views: {} })
+  store.openView(id)
+  store.setState('views', id, 'transcript', [{ id: 'ms_1', kind: 'user', text: '第一条' }] as never)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <Transcript />, host as unknown as HTMLElement)
+  try {
+    store.setPendingRewind('ms_1')
+    expect(host.querySelector('[role="alertdialog"]')).not.toBeNull()
+    store.setState('busyConversations', [id])
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(store.pendingRewind()).toBeNull()
+  } finally {
+    dispose()
+    host.remove()
+    store.setPendingRewind(null)
+    await resetStore()
+    store.setWorkspace(workspaceBefore)
+  }
+})
+
+/**
  * 原始失败形状：切换会话时先换为新会话、正文为空，首页历史返回后才显示，正文整屏消失一至数帧
  * （逐帧实测主区元素数 349 → 44 → 213）。离开的会话视图随即被移除，保留须使用切换前取得的正文。
  */

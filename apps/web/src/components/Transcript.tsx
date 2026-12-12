@@ -1,5 +1,14 @@
 import type { JSX } from 'solid-js'
-import { createComputed, createMemo, createSignal, on, onCleanup, onMount, Show } from 'solid-js'
+import {
+  createComputed,
+  createEffect,
+  createMemo,
+  createSignal,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from 'solid-js'
 import { delegationStatus } from '../lib/render-items.ts'
 import { createHeld } from '../lib/resource.ts'
 import {
@@ -73,6 +82,10 @@ export function ConversationStream(props: {
   const background = createMemo(() =>
     props.live() && props.closed() ? delegationStatus(props.items) : null,
   )
+  // 撤回只对空闲的会话提供（`UserRow`）：确认框打开期间该会话开始执行时关闭确认框，服务端拒绝改写运行中的会话。
+  createEffect(() => {
+    if (main() && props.live()) setPendingRewind(null)
+  })
   /** 撤回确认框的标题：写出该消息正文的开头，据此分辨是哪一条。只有附件的消息没有正文。 */
   const rewindTitle = () => {
     const id = pendingRewind()
