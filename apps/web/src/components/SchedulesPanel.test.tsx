@@ -308,3 +308,72 @@ describe('启停开关', () => {
     expect(host.querySelectorAll('.schedule-card').length).toBe(1)
   })
 })
+
+describe('立即运行', () => {
+  const runButton = (host: HTMLElement) =>
+    [...host.querySelectorAll<HTMLButtonElement>('.schedule-actions button')].find(
+      (b) => b.textContent === '立即运行',
+    )
+
+  /** 原始失败形状：上一轮仍在排队或执行时按钮照常可点，点击后服务端以 409「上一次触发尚未执行完毕」拒绝。 */
+  test('上一轮排队或执行中时不可点击，进入终态后恢复', async () => {
+    const store = await import('../lib/store/index.ts')
+    let status: 'queued' | 'running' | 'done' = 'running'
+    await stub(() => ({
+      runtimeOnly: '仅在应用运行时触发',
+      schedules: [
+        schedule({
+          lastRunAt: 1_700_000_000_000,
+          lastRun: { conversationId: 'cv_run', runId: 'rn_run', status, errorMessage: null },
+        }),
+      ],
+    }))
+    store.setWorkspace({ id: 'ws_run', root: 'C:\\run', name: 'run' })
+    const host = await mount()
+    await waitFor(
+      () => runButton(host) !== undefined,
+      () => host.textContent ?? '',
+    )
+    expect(runButton(host)?.disabled).toBe(true)
+
+    status = 'queued'
+    store.setState({ busyConversations: ['cv_run'] })
+    await waitFor(
+      () => runButton(host)?.disabled === true,
+      () => host.textContent ?? '',
+    )
+
+    status = 'done'
+    store.setState({ busyConversations: [] })
+    await waitFor(
+      () => runButton(host)?.disabled === false,
+      () => host.textContent ?? '',
+    )
+  })
+
+  /** 原始失败形状：「立即运行」被拒绝的原因一直显示，上一轮执行完毕、列表已重新读取后仍在。 */
+  test('被拒绝的原因在运行中的会话集合变化、列表重新读取后清除', async () => {
+    const store = await import('../lib/store/index.ts')
+    await stub((_path, init) => {
+      if (init?.method === 'POST') throw new Error('上一次触发尚未执行完毕')
+      return { runtimeOnly: '仅在应用运行时触发', schedules: [schedule({})] }
+    })
+    store.setWorkspace({ id: 'ws_refused', root: 'C:\\r', name: 'r' })
+    const host = await mount()
+    await waitFor(
+      () => runButton(host) !== undefined,
+      () => host.textContent ?? '',
+    )
+    runButton(host)?.click()
+    await waitFor(
+      () => host.querySelector('.settings-notices.bad') !== null,
+      () => host.textContent ?? '',
+    )
+
+    store.setState({ busyConversations: ['cv_other'] })
+    await waitFor(
+      () => host.querySelector('.settings-notices.bad') === null,
+      () => host.textContent ?? '',
+    )
+  })
+})

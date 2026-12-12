@@ -1,5 +1,5 @@
 import type { ScheduleView } from '@qywork/core'
-import { createResource, createSignal, For, Show } from 'solid-js'
+import { createEffect, createResource, createSignal, For, on, Show } from 'solid-js'
 import { loaded, suspendUntil } from '../lib/resource.ts'
 import {
   askInChat,
@@ -38,13 +38,14 @@ export function SchedulesPanel() {
    * 后台触发不经过本面板，只有 `conversation.busy` 会把触发所建会话的进入与移出记录到状态中；
    * 以它作为失效信号，一轮执行完毕即可读取新的终态。不使用轮询定时器：本页可能长时间保持打开。
    */
-  const [data, { refetch }] = createResource(
-    () => `${workspace()?.id ?? ''}|${state.busyConversations.join(',')}`,
-    loadSchedules,
-  )
+  const source = () => `${workspace()?.id ?? ''}|${state.busyConversations.join(',')}`
+  const [data, { refetch }] = createResource(source, loadSchedules)
   suspendUntil(() => !data.loading)
   const [busy, setBusy] = createSignal<string | null>(null)
   const [error, setError] = createSignal<string | null>(null)
+  // 操作被拒绝的原因（如「上一次触发尚未执行完毕」）描述的是操作时的状态；运行中的会话集合或项目变化后
+  // 列表重新读取，该状态已过时。
+  createEffect(on(source, () => setError(null), { defer: true }))
 
   const act = async (key: string, fn: () => Promise<unknown>) => {
     setBusy(key)
@@ -134,10 +135,15 @@ export function SchedulesPanel() {
                       >
                         {s.enabled ? '停用' : '启用'}
                       </button>
+                      {/* 上一轮未进入终态时服务端以 409 拒绝，不提供点击即报错的按钮。 */}
                       <button
                         class="btn-ghost sm"
                         type="button"
-                        disabled={busy() === s.id}
+                        disabled={
+                          busy() === s.id ||
+                          s.lastRun?.status === 'queued' ||
+                          s.lastRun?.status === 'running'
+                        }
                         onClick={() => void act(s.id, () => runScheduleNow(s.id))}
                       >
                         立即运行
