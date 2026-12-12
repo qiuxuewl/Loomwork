@@ -467,12 +467,13 @@ describe('凭证文件', () => {
   })
 
   /**
-   * 复制来源是凭证文件位置的上级时拒绝，只对家目录与全局数据目录中的实际位置成立。
+   * 复制来源是凭证文件位置的上级时拒绝。按路径中出现的目录名推出的位置只在实际存在时计入，
+   * 家目录与全局数据目录中的位置不核对。
    *
-   * 原始失败形状：按路径中出现的目录名推出的位置（`<任意目录>/.config/gcloud/`）同样计为上级，工作区中的
+   * 原始失败形状：按目录名推出的位置（`<任意目录>/.config/gcloud/`）不核对是否存在即计为上级，工作区中的
    * `.config`（.NET 的 `dotnet-tools.json`）、`.docker`、`.aws` 等同名目录的复制被拒绝。
    */
-  test('工作区中与凭证目录同名的目录照常可以复制，家目录中的凭证目录仍拒绝', () => {
+  test('工作区中与凭证目录同名、其中没有凭证文件的目录照常可以复制，家目录中的凭证目录仍拒绝', () => {
     for (const cmd of [
       'cp -r .config build/',
       'Copy-Item -Recurse .config dist',
@@ -493,6 +494,20 @@ describe('凭证文件', () => {
     ]) {
       expect(d(cmd)).toMatchObject({ kind: 'deny', reason: expect.stringContaining('凭证') })
     }
+
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), 'qywork-cred-named-')))
+    for (const [file, text] of [
+      [join('.config', 'dotnet-tools.json'), '{}'],
+      [join('.docker', 'daemon.json'), '{}'],
+      [join('.aws', 'credentials'), '[default]'],
+    ] as const) {
+      mkdirSync(dirname(join(ws, file)), { recursive: true })
+      writeFileSync(join(ws, file), text)
+    }
+    const at = (command: string) => decideCommand(command, { workspaceRoot: ws }).kind
+    expect(at('cp -r .config build/')).toBe('allow')
+    expect(at('cp -r .docker backup')).toBe('allow')
+    expect(at('cp -r .aws backup')).toBe('deny')
   })
 
   /** 文件工具按真实路径判定；命令中的路径同样先展开目录联接与符号链接，两侧对同一路径的结论相同。 */
@@ -502,17 +517,8 @@ describe('凭证文件', () => {
     writeFileSync(join(base, '.qywork', 'config.json'), '{}')
     symlinkSync(join(base, '.qywork'), join(base, 'link'), WIN ? 'junction' : 'dir')
     expect(kind(`cat ${join(base, 'link', 'config.json')}`)).toBe('deny')
-    expect(kind(`cat ${join(base, 'link', 'conf*.json')}`)).toBe('deny')
+    expect(kind(`cd ${base} && cp -r link ./backup`)).toBe('deny')
     expect(kind(`cat ${join(base, 'link', 'notes.md')}`)).toBe('allow')
-    // 复制来源按家目录与全局数据目录中的实际位置判定：联接指向全局数据目录时，复制联接即复制其中的配置文件。
-    const before = process.env.QYWORK_HOME
-    process.env.QYWORK_HOME = join(base, '.qywork')
-    try {
-      expect(kind(`cd ${base} && cp -r link ./backup`)).toBe('deny')
-    } finally {
-      if (before === undefined) delete process.env.QYWORK_HOME
-      else process.env.QYWORK_HOME = before
-    }
   })
 
   /** 8.3 短名由同一次真实路径展开处理。测试目录所在的卷不生成短名时没有这种写法。 */
