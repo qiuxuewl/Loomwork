@@ -7,6 +7,7 @@
  * 也是同一个 `qy serve`。因此只有一本账。
  *
  *   qy exec "<任务>"    单次执行，输出供人阅读的格式；--json 输出 JSONL 供 CI 使用
+ *   qy exec "/goal …"  设定目标并逐轮执行，直到目标离开 active（`goal/exec.ts`）
  *   qy serve           本地 HTTP + WebSocket（桌面端与手机端均连接此服务）
  *   qy config          打印当前配置与配置文件路径
  *
@@ -17,7 +18,7 @@ import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { isatty } from 'node:tty'
 import { Ports, provide } from '@qywork/agent'
-import type { AgentEvent, ConversationId, FollowUp } from '@qywork/core'
+import type { AgentEvent, ConversationId, FollowUp, GoalStatus, GoalVerdict } from '@qywork/core'
 import { formatMoney, log, setLogSink } from '@qywork/core'
 import {
   collectResourceGarbage,
@@ -61,6 +62,7 @@ import {
 } from '@qywork/tools'
 import { runDoctor } from './doctor.ts'
 import { runExport } from './export.ts'
+import { ExecGoal, type ExecRound, execGoalOf } from './goal/exec.ts'
 import { runInit } from './init.ts'
 import { runLogin, runLogout } from './login.ts'
 import { runMcp } from './mcp.ts'
@@ -84,6 +86,7 @@ const usage = (): string => `qy —— Loomwork 编码 agent
     --force               覆盖已有配置
 
 ${cloudOrigin() ? LOGIN_USAGE : ''}  qy exec "<任务>"        在当前目录执行一次任务
+  qy exec "/goal <条件>"  逐轮执行直到评估为条件已满足或停止；满足时退出码为 0
     --cwd <路径>          指定工作区（默认当前目录）
     --model <模型名>      本次使用的模型（默认取配置中的默认模型）
     --json                输出 JSONL 事件流（供 CI 使用）
@@ -257,6 +260,12 @@ async function runExec(args: string[]): Promise<number> {
     process.stderr.write('缺少任务描述。示例：qy exec "把 README 里的安装步骤补上"\n')
     return 2
   }
+  // `/goal <条件>`：设定目标并逐轮执行到目标离开 active（`goal/exec.ts`）。
+  const goalArg = execGoalOf(prompt)
+  if (goalArg && 'error' in goalArg) {
+    process.stderr.write(`${goalArg.error}\n`)
+    return 2
+  }
 
   const workspaceRoot = resolve(flags.cwd ?? process.cwd())
   const json = flags.json === true
@@ -335,23 +344,41 @@ async function runExec(args: string[]): Promise<number> {
       .map((r) => r.content)
       .join('\n\n')
 
+  const emit = (ev: AgentEvent) => {
+    if (json) process.stdout.write(`${JSON.stringify(ev)}\n`)
+    else renderHuman(ev)
+  }
+  const goal = goalArg ? new ExecGoal(store, config, goalArg.objective, emit) : null
+
   let exitCode = 0
   try {
     const model = flags.model ? { model: flags.model } : {}
     let conversationId: ConversationId | undefined
-    let message = prompt
-    let origin: { origin?: 'command' } = {}
+    let message = goal ? goal.message : prompt
+    let origin: { origin?: 'command' | 'goal'; titleSource?: string } = goal ? goal.askOptions : {}
+    let round: ExecRound = { runId: null, stopReason: null, code: null, detail: null }
     for (;;) {
       for await (const ev of session.ask(message, conversationId, { ...model, ...origin })) {
-        if (ev.type === 'run.started') conversationId = ev.conversationId
-        if (json) {
-          process.stdout.write(`${JSON.stringify(ev)}\n`)
-        } else {
-          renderHuman(ev)
+        if (ev.type === 'run.started') {
+          conversationId = ev.conversationId
+          round = { runId: ev.runId, stopReason: null, code: null, detail: null }
+          goal?.started(ev.conversationId)
         }
+        if (ev.type === 'run.error') round = { ...round, code: ev.code, detail: ev.message }
+        if (ev.type === 'run.finished') {
+          round = {
+            ...round,
+            stopReason: ev.stopReason,
+            detail: round.detail ?? ev.stopDetail ?? null,
+          }
+        }
+        emit(ev)
         if (ev.type === 'run.finished' && ev.status === 'failed') exitCode = 1
       }
-      if (controller.signal.aborted) break
+      if (controller.signal.aborted) {
+        goal?.interrupted()
+        break
+      }
       origin = { origin: 'command' }
       // 回执作为下一轮的消息执行，与 `qy serve` 中回执发起一轮相同；以 background 启动的命令在退出前停止，其输出与回执进程退出后无人接收。
       const stopped = await settleAfterRound(
@@ -366,9 +393,18 @@ async function runExec(args: string[]): Promise<number> {
           `[qy] 已停止仍在运行的后台命令：${stopped.map((c) => `${c.id}（${c.command}）`).join('、')}\n`,
         )
       }
-      if (receipts.length === 0) break
-      message = takeReceipts()
+      // 有回执时先执行回执的一轮：它所等待的后台命令刚结束，评估留给那一轮之后。
+      if (receipts.length > 0) {
+        message = takeReceipts()
+        continue
+      }
+      if (!goal) break
+      const next = await goal.afterRound(round, controller.signal)
+      if (next === null) break
+      message = next
+      origin = goal.askOptions
     }
+    if (goal) exitCode = goal.exitCode()
   } catch (err) {
     process.stderr.write(`\n[qy] ${err instanceof Error ? err.message : String(err)}\n`)
     exitCode = 1
@@ -584,6 +620,21 @@ const RED = '\x1b[31m'
 const GREEN = '\x1b[32m'
 const YELLOW = '\x1b[33m'
 
+/** 评估结论与目标状态在命令行中的名称，与界面的评估行、目标栏相同。 */
+const GOAL_VERDICT: Record<GoalVerdict, string> = {
+  not_met: '未满足',
+  met: '已满足',
+  impossible: '无法满足',
+  failed: '评估失败',
+}
+const GOAL_STATUS: Record<GoalStatus, string> = {
+  active: '目标',
+  paused: '目标已暂停',
+  completed: '目标已达成',
+  blocked: '目标受阻',
+  cleared: '目标已清除',
+}
+
 function renderHuman(ev: AgentEvent): void {
   switch (ev.type) {
     case 'text.delta':
@@ -603,6 +654,22 @@ function renderHuman(ev: AgentEvent): void {
     }
     case 'run.error':
       process.stderr.write(`\n${RED}错误 [${ev.code}]${RESET} ${ev.message}\n`)
+      break
+    case 'goal.check':
+      process.stdout.write(
+        `${DIM}—— 目标评估：${GOAL_VERDICT[ev.check.verdict]} · ${ev.check.reason}${RESET}\n`,
+      )
+      break
+    case 'goal':
+      if (ev.goal.status === 'active') {
+        process.stdout.write(`${BOLD}目标${RESET} ${ev.goal.objective}\n`)
+      } else {
+        process.stdout.write(
+          `${BOLD}${GOAL_STATUS[ev.goal.status]}${RESET}${
+            ev.goal.blockedReason ? `：${ev.goal.blockedReason}` : ''
+          }\n`,
+        )
+      }
       break
     case 'run.finished': {
       const u = ev.usage

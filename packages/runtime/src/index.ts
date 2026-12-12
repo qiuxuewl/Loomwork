@@ -103,6 +103,15 @@ export {
 } from './extensions.ts'
 // 目标评估：服务端每轮收尾与 `qy exec` 的目标循环共用同一个评估
 export { evaluateGoal } from './goal/check.ts'
+export {
+  failedRoundStop,
+  GOAL_IDLE_LIMIT,
+  GOAL_RETRY_LIMIT,
+  type GoalStop,
+  goalRoundPrompt,
+  goalWaitPrompt,
+  verdictStop,
+} from './goal/rules.ts'
 // 用户编写的提示词文件：server 的设置接口与会话的系统提示词共用同一份读取实现
 export {
   INSTRUCTION_FILES,

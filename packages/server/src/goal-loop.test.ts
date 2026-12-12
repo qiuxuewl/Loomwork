@@ -1,7 +1,7 @@
 /**
  * 目标循环的端到端回归测试。**使用假 provider，不产生费用、不访问网络。**
  *
- * **覆盖范围**：`run-control.ts` 的目标部分（每轮之后的评估与按结论停止、连续无工具调用的停止、后台工作时跳过评估
+ * **覆盖范围**：`run-control.ts` 的目标部分与它调用的 `runtime/goal/rules.ts`（每轮之后的评估与按结论停止、连续无工具调用的停止、后台工作时跳过评估
  * 与检查提醒、出错分类与自动重试、设立 / 继续 / 清除、陈旧拒绝、中断）、`runtime/goal/check.ts` 的评估请求
  * （输入内容、不带工具、逐请求账与花费记账）、`commands/goals.ts` 与 `commands/control.ts` 中目标相关的指令、
  * `runs.ts` 的自动继续标记与检查提醒，以及 `runtime/session/turn/` 把 `run.error` 的正文写入 run 行的步骤。
@@ -19,7 +19,7 @@ import { join } from 'node:path'
 import type { AgentEvent, ConversationId, EventEnvelope, GoalCheck } from '@qywork/core'
 import { GOAL_OBJECTIVE_MAX } from '@qywork/core'
 import { until } from '@qywork/core/until.test-helper'
-import type { QyConfig } from '@qywork/runtime'
+import { GOAL_IDLE_LIMIT, GOAL_RETRY_LIMIT, type QyConfig } from '@qywork/runtime'
 import {
   ContentStore,
   contentPathFor,
@@ -37,14 +37,7 @@ import {
 } from '@qywork/store'
 import { EventBus } from './bus.ts'
 import { handleCommand } from './commands.ts'
-import {
-  GOAL_IDLE_LIMIT,
-  GOAL_RETRY_LIMIT,
-  resumeGoal,
-  setGoal,
-  startRun,
-  submitMessage,
-} from './run-control.ts'
+import { resumeGoal, setGoal, startRun, submitMessage } from './run-control.ts'
 import { RunManager } from './runs.ts'
 import { SubagentRegistry } from './subagents.ts'
 

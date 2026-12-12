@@ -50,6 +50,10 @@ import {
   contextPanel,
   defaultEconomicCapFor,
   evaluateGoal,
+  failedRoundStop,
+  type GoalStop,
+  goalRoundPrompt,
+  goalWaitPrompt,
   idleCompactionMinTokensFor,
   makeSummarizer,
   NO_MODEL_MESSAGE,
@@ -61,6 +65,7 @@ import {
   requestPersistence,
   resolveModel,
   Session,
+  verdictStop,
 } from '@qywork/runtime'
 import {
   createGoal,
@@ -622,33 +627,6 @@ function continuableAfterLastRun(
   return !!last.stopReason && CONTINUABLE.includes(last.stopReason)
 }
 
-/**
- * 需要用户处理的错误：重新发起只会得到同一个错误。目标转为 blocked 并写明原因；
- * 其余错误保留目标，自动重新发起。
- */
-const NEEDS_USER: readonly string[] = [
-  'no_api_key',
-  'auth_failed',
-  'insufficient_quota',
-  'context_overflow',
-  'model_not_found',
-  'no_model',
-]
-
-/** 未正常结束的一轮最多自动重新发起的次数，用尽后目标转为 blocked。 */
-export const GOAL_RETRY_LIMIT = 3
-
-/** 连续多少轮评估为未满足且没有调用任何工具时停止：模型已不再推进，继续只会重复同一个回答。 */
-export const GOAL_IDLE_LIMIT = 3
-
-/** 停止原因的说明。**每一种都必须有说明**：没有原因的 blocked 只显示「受阻」。 */
-const STOP_NOTE: Record<string, string> = {
-  provider_error: '上一轮因出错而中断',
-  no_progress: '上一轮因连续无进展而终止',
-  awaiting_user: '上一轮等待用户处理',
-  output_truncated: '上一轮输出被截断',
-}
-
 /** 排队中的下一轮所预留的目标版本：发起前与账本比对，不一致时作废。 */
 type GoalSnapshot = Pick<Goal, 'id' | 'revision' | 'objective'>
 
@@ -744,26 +722,12 @@ function engage(deps: Omit<CommandDeps, 'ws'>, conversationId: ConversationId, g
   return arm
 }
 
-/** 未正常结束的一轮：需要用户处理的错误转为 blocked，其余错误重新发起，次数用尽后转为 blocked。 */
+/** 未正常结束的一轮：按 `failedRoundStop` 停止，或重新发起。 */
 function retryOrBlock(input: RoundEnd, arm: GoalArm, goal: Goal): void {
-  const { conversationId, deps } = input
-  const code = input.code ?? input.stopReason ?? 'internal_error'
-  const note = (input.stopReason && STOP_NOTE[input.stopReason]) ?? '上一轮未正常结束'
-  const detail = input.detail ? `${note}：${input.detail}` : `${note}。`
-  if (input.stopReason === 'awaiting_user' || NEEDS_USER.includes(code)) {
-    stopGoal(deps, conversationId, arm, { action: 'blocked', code, reason: detail })
-    return
-  }
   arm.failures += 1
-  if (arm.failures > GOAL_RETRY_LIMIT) {
-    stopGoal(deps, conversationId, arm, {
-      action: 'blocked',
-      code,
-      reason: `连续 ${arm.failures} 轮未正常结束，已停止自动重试。${detail}`,
-    })
-    return
-  }
-  queueGoalRound(conversationId, deps, goal)
+  const stop = failedRoundStop(input, arm.failures)
+  if (stop) stopGoal(input.deps, input.conversationId, arm, stop)
+  else queueGoalRound(input.conversationId, input.deps, goal)
 }
 
 /** 本会话是否有运行中的子 agent 或后台命令。它们的回执会发起一轮，评估留给那一轮结束时。 */
@@ -868,36 +832,12 @@ function applyVerdict(
     goal.revision !== arm.revision
   )
     return null
-  if (check.verdict === 'met') {
-    stopGoal(deps, conversationId, arm, { action: 'complete' })
-    return null
-  }
-  if (check.verdict === 'impossible') {
-    stopGoal(deps, conversationId, arm, {
-      action: 'blocked',
-      code: 'impossible',
-      reason: check.reason,
-    })
-    return null
-  }
-  if (check.verdict === 'failed') {
-    stopGoal(deps, conversationId, arm, {
-      action: 'blocked',
-      code: 'goal_check_failed',
-      reason: `目标评估失败：${check.reason}`,
-    })
-    return null
-  }
+  // 未满足时累计连续没有工具调用的轮数；其余结论使目标停止，计数不再使用。
   arm.idleRounds = toolCalls === 0 ? arm.idleRounds + 1 : 0
-  if (arm.idleRounds >= GOAL_IDLE_LIMIT) {
-    stopGoal(deps, conversationId, arm, {
-      action: 'blocked',
-      code: 'no_tool_calls',
-      reason: `连续 ${GOAL_IDLE_LIMIT} 轮没有调用工具，已停止自动继续。`,
-    })
-    return null
-  }
-  return goal
+  const stop = verdictStop(check, arm.idleRounds)
+  if (!stop) return goal
+  stopGoal(deps, conversationId, arm, stop)
+  return null
 }
 
 /**
@@ -910,7 +850,7 @@ function stopGoal(
   deps: Omit<CommandDeps, 'ws'>,
   conversationId: ConversationId,
   armed: GoalArm,
-  how: { action: 'pause' | 'complete' } | { action: 'blocked'; code: string; reason: string },
+  how: { action: 'pause' } | GoalStop,
 ): void {
   deps.runs.disarm(conversationId)
   const goal = currentGoal(deps.store, conversationId)
@@ -1125,36 +1065,6 @@ function abortGoalLoop(
 
 function publishGoal(deps: Omit<CommandDeps, 'ws'>, goal: Goal): void {
   deps.bus.publish({ type: 'goal', goal }, goal.conversationId)
-}
-
-/** 自动继续的一轮与等待检查共用的开头：标明这是系统消息，并给出完成条件原文。 */
-function goalHead(goal: GoalSnapshot): string {
-  return ['[自动继续] 本消息由系统发出，不是用户发言。', '', '目标：', goal.objective].join('\n')
-}
-
-/**
- * 自动继续的一轮发给模型的消息。
- *
- * 必须写明判定方式：是否达成由评估模型依据对话中已展示的内容判断。不写时模型只在心中核对，
- * 不展示命令输出与文件内容，评估因缺少证据而一直判为未满足。
- */
-export function goalRoundPrompt(goal: GoalSnapshot): string {
-  return [
-    goalHead(goal),
-    '',
-    '继续推进该目标。每轮结束后由独立的评估模型依据对话中已展示的内容判断目标是否达成：' +
-      '命令输出、测试结果、文件内容等证据需要在对话中展示出来，未展示的结果不会被确认。',
-  ].join('\n')
-}
-
-/** 后台工作等待超过提醒间隔时发给模型的消息：评估在它们结束之前暂停。 */
-function goalWaitPrompt(goal: GoalSnapshot, waitedMs: number): string {
-  return [
-    goalHead(goal),
-    '',
-    `本会话的子 agent 或后台命令已运行超过 ${Math.round(waitedMs / 60_000)} 分钟，` +
-      '目标评估在它们结束之前暂停。检查它们的状态：仍需要的继续等待，不再需要的停止。',
-  ].join('\n')
 }
 
 /**
