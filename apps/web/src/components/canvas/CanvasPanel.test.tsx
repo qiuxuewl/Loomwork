@@ -212,6 +212,7 @@ async function mount(
     structuredClone({
       path: 'board.canvas.json',
       doc,
+      fingerprint,
       states: extraStates,
       tasks: extraTasks,
       ...(extraReferences ? { references: extraReferences } : {}),
@@ -326,6 +327,8 @@ async function mount(
         const r = core.applyCanvasOps(doc, body.ops, ids)
         if (r.ok) doc = r.doc
       }
+      // 运行在文件中记入新版本：文档随之变化，不在本页的撤销历史中。
+      fingerprint = `x${++written}`
       const reply = view()
       if (server.runHold) await server.runHold
       return reply
@@ -378,6 +381,7 @@ async function mount(
       )
       if (!r.ok) throw new Error(r.error)
       doc = r.doc
+      fingerprint = `x${++written}`
       return { nodeId: r.refs.$u, path: file }
     }
     if (path.startsWith('/api/canvas/export/')) {
@@ -5090,6 +5094,72 @@ describe('画布：撤销与重做', () => {
     key('z')
     await nextTurn()
     expect(server.restores).toHaveLength(1)
+  })
+
+  test('生成结果写回画布之后：撤销与重做禁用，按 Ctrl+Z 不发送撤销请求', async () => {
+    const { host, server, refs } = await mount(FILES)
+    const store = await import('../../lib/store/index.ts')
+    const undo = () => host.querySelector<HTMLButtonElement>('.canvas-dock [aria-label="撤销"]')!
+    dragA(host, refs.$a!)
+    await waitFor(
+      () => !undo().disabled,
+      () => '',
+    )
+    // 生成写回：服务端修改文件并发送 `canvas.run` 事件，页签重新读取。
+    server.setView({ doc: { ...server.doc(), nodes: server.doc().nodes.slice(1) } })
+    store.setState('canvasVersion', (v) => v + 1)
+    await waitFor(
+      () => host.querySelectorAll('[data-node]').length === server.doc().nodes.length,
+      () => host.innerHTML.slice(0, 200),
+    )
+    expect(undo().disabled).toBe(true)
+    key('z')
+    await nextTurn()
+    expect(server.restores).toEqual([])
+    expect(host.querySelector('.canvas-fault')).toBeNull()
+  })
+
+  test('编辑的响应到达之前，重新读取已返回该编辑之后的文档：撤销历史保留', async () => {
+    const { host, server, refs } = await mount(FILES)
+    const store = await import('../../lib/store/index.ts')
+    const undo = () => host.querySelector<HTMLButtonElement>('.canvas-dock [aria-label="撤销"]')!
+    dragA(host, refs.$a!)
+    await waitFor(
+      () => !undo().disabled,
+      () => '',
+    )
+    let release!: () => void
+    server.hold = new Promise((resolve) => {
+      release = resolve
+    })
+    dragA(host, refs.$a!)
+    await waitFor(
+      () => server.ops.length === 2,
+      () => '',
+    )
+    const reads = server.reads
+    store.setState('canvasVersion', (v) => v + 1)
+    await waitFor(
+      () => server.reads === reads + 1,
+      () => String(server.reads),
+    )
+    await nextTurn()
+    server.hold = null
+    release()
+    key('z')
+    await waitFor(
+      () => server.restores.length === 1,
+      () => '',
+    )
+    key('z')
+    await waitFor(
+      () => server.restores.length === 2,
+      () => JSON.stringify(server.restores),
+    )
+    expect(server.restores).toEqual([
+      { from: 'd2', to: 'd1' },
+      { from: 'd1', to: 'd0' },
+    ])
   })
 
   test('撤销移除了选中的节点：选区随之清除，随后按 Delete 不发送请求', async () => {

@@ -59,6 +59,7 @@ function view(): CanvasView {
   return {
     path: 'board.canvas.json',
     doc: r.doc,
+    fingerprint: 'f0',
     states: { id1: { state: 'normal' }, id2: { state: 'failed', message: '内容审核未通过' } },
   }
 }
@@ -108,7 +109,7 @@ function cards(): CanvasView {
     () => order.shift()!,
   )
   if (!r.ok) throw new Error(r.error)
-  return { path: 'board.canvas.json', doc: r.doc, states: {} }
+  return { path: 'board.canvas.json', doc: r.doc, fingerprint: 'f0', states: {} }
 }
 
 function fakePort(result: Awaited<ReturnType<CanvasPort['run']>>): {
@@ -683,6 +684,7 @@ describe('canvas 工具', () => {
     const at = (doc: CanvasView['doc']): CanvasView => ({
       path: 'board.canvas.json',
       doc,
+      fingerprint: 'f0',
       states: {},
     })
     const { port } = fakePort(DONE)
@@ -1023,7 +1025,7 @@ describe('export_timeline', () => {
       () => order.shift()!,
     )
     if (!r.ok) throw new Error(r.error)
-    return { path: 'board.canvas.json', doc: r.doc, states: {} }
+    return { path: 'board.canvas.json', doc: r.doc, fingerprint: 'f0', states: {} }
   }
 
   test('按名称找到时间线交给端口导出，使用本轮的中止信号；回执写明段数、时长、成片路径与新卡，并计入文件改动', async () => {
@@ -1116,7 +1118,7 @@ describe('capture_canvas_frame', () => {
     if (!a.ok) throw new Error(a.error)
     const b = addVersions(a.doc, 'id3', [{ id: 'v2', path: 'generated/1-2.task.json', made: MADE }])
     if (!b.ok) throw new Error(b.error)
-    return { root, view: { path: PATH, doc: b.doc, states: {} } }
+    return { root, view: { path: PATH, doc: b.doc, fingerprint: 'f0', states: {} } }
   }
 
   function frameCtx(root: string, port: CanvasPort, office: OfficePort | null = OFFICE) {

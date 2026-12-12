@@ -402,6 +402,19 @@ describe('画布服务：撤销与重做', () => {
     expect((await onDisk(root)).nodes).toHaveLength(0)
   })
 
+  test('读取的指纹与撤销步骤使用同一算法：编辑、撤销之后读取，分别等于修改后与修改前的指纹', async () => {
+    const root = await workspace()
+    const { svc } = service()
+    const before = (await svc.docs.read(root, PATH)).fingerprint
+    const edit = await svc.docs.apply(root, PATH, [
+      { op: 'add_generate', output: 'image', x: 0, y: 0 },
+    ])
+    expect(edit.step.before).toBe(before)
+    expect((await svc.docs.read(root, PATH)).fingerprint).toBe(edit.step.after)
+    await svc.docs.restore(root, PATH, edit.step.after, edit.step.before)
+    expect((await svc.docs.read(root, PATH)).fingerprint).toBe(before)
+  })
+
   test('期间被其他来源修改时拒绝撤销（409），不覆盖；记录中没有的指纹返回 404', async () => {
     const root = await workspace()
     const { svc } = service()

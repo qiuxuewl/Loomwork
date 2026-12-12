@@ -286,6 +286,11 @@ export interface CanvasView {
   /** 工作区相对路径。 */
   path: string
   doc: CanvasDoc
+  /**
+   * `doc` 的指纹，与写操作返回的撤销步骤（`before` / `after`）使用同一算法。界面据此判断文件是否被本页撤销历史之外的写入者
+   * （生成写回、大模型、其他界面、手动编辑）修改过。
+   */
+  fingerprint: string
   states: Record<string, CanvasNodeState>
   tasks?: Record<string, CanvasTaskInfo>
   /**

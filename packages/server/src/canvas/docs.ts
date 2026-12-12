@@ -79,7 +79,10 @@ const NODE_IO: CanvasIo = {
 /** 每个画布文件为撤销与重做保留的整份文档数，超出时丢弃最早的一份。 */
 const SNAPSHOTS = 100
 
-/** 文档内容的指纹。撤销请求据此确认当前文件仍是该次编辑写入的内容。 */
+/**
+ * 规范化文档文本的指纹。撤销请求据此确认当前文件仍是该次编辑写入的内容；读取的结果附带同一指纹（`CanvasView.fingerprint`），
+ * 界面据此判断撤销历史是否仍对应当前文件。
+ */
 function fingerprint(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 16)
 }
@@ -431,6 +434,7 @@ export class CanvasDocs {
     const view: CanvasView = {
       path: await this.relativeTo(workspaceRoot, abs),
       doc,
+      fingerprint: fingerprint(serializeCanvas(doc)),
       states,
       ...(Object.keys(tasks).length ? { tasks } : {}),
       ...(Object.keys(references).length ? { references } : {}),

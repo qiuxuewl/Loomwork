@@ -202,7 +202,9 @@ export function createCanvasController(props: { path: string; active: boolean })
   const load = async () => {
     const mine = ++seq
     try {
-      if (show(mine, await readCanvas(props.path))) setBroken(null)
+      if (!show(mine, await readCanvas(props.path))) return
+      setBroken(null)
+      settle()
     } catch (e) {
       if (mine === seq) setBroken(explainApiError(e, '无法打开画布'))
     }
@@ -295,43 +297,78 @@ export function createCanvasController(props: { path: string; active: boolean })
     ),
   )
 
+  /** 本页发出、尚未返回的写操作数。其间撤销历史尚未记入正在写入的文档，不核对历史（`settle`）。 */
+  let writing = 0
+
   /**
-   * 写操作的响应体：发出时占用序号，返回时按 `show` 的规则采纳。
+   * 写操作的响应体：发出时占用序号，返回时按 `show` 的规则采纳；`track` 在采纳之前把本次写入记入撤销历史。
    * 不要改为返回时才占用序号：那样会作废在写操作之后发起、内容更新的读取（例如生成中平台报告状态引起的
    * 重新读取），画布停留在旧状态，直到下一次变化。
    */
-  const write = async <T extends CanvasView>(request: Promise<T>): Promise<T> => {
+  const write = async <T extends CanvasView>(
+    request: Promise<T>,
+    track?: (next: T) => void,
+  ): Promise<T> => {
     const mine = ++seq
-    const next = await request
-    show(mine, next)
-    setFault(null)
-    return next
+    writing += 1
+    try {
+      const next = await request
+      track?.(next)
+      show(mine, next)
+      setFault(null)
+      return next
+    } finally {
+      writing -= 1
+      settle()
+    }
   }
 
   /**
    * 本页发起的编辑：每一步记录修改前后两份文档的指纹。撤销恢复修改前的文档，重做恢复修改后的文档，
-   * 由服务端核对当前文件仍是记录中的文档。上传、拖入、取帧与生成结果写回不进入栈。
+   * 由服务端核对当前文件仍是记录中的文档。上传、拖入、取帧、运行与生成结果写回不进入栈，它们修改文件后历史作废（`settle`）。
    */
   const undoStack: CanvasEdit['step'][] = []
   const redoStack: CanvasEdit['step'][] = []
   /** 两个栈的深度：栈本身不是响应式的，工具条的撤销、重做按钮按它禁用。每次修改栈之后调用 `syncDepth`。 */
   const [depth, setDepth] = createSignal({ undo: 0, redo: 0 })
   const syncDepth = () => setDepth({ undo: undoStack.length, redo: redoStack.length })
+  const forget = () => {
+    undoStack.length = 0
+    redoStack.length = 0
+    syncDepth()
+  }
+  /**
+   * 显示的画布的指纹不是撤销历史中的任何一份文档时，文件已被历史之外的写入修改：清空两个栈，撤销与重做随之禁用，
+   * 不等到撤销请求被服务端以 409 拒绝。
+   * 不要改为只与栈顶比较：在一次编辑返回之前发出、先于该编辑读取文件的重新读取，返回的是该编辑之前的文档，
+   * 它仍在历史中，不表示文件被外部修改。
+   */
+  const settle = () => {
+    const fingerprint = view()?.fingerprint
+    if (writing || fingerprint === undefined || !(undoStack.length || redoStack.length)) return
+    const known = [...undoStack, ...redoStack].some(
+      (s) => s.before === fingerprint || s.after === fingerprint,
+    )
+    if (!known) forget()
+  }
   /** 本页最近一次编辑：撤销与重做先等待其返回，否则松开指针后立即撤销时该步尚未进入撤销栈，撤销无效。 */
   let editing: Promise<unknown> = Promise.resolve()
+
+  /** 新的一步记入撤销栈。修改前的文档不是栈顶修改后的文档时，其间有历史之外的写入，之前的步骤无法再撤销。 */
+  const record = (step: CanvasEdit['step']) => {
+    if (step.before === step.after) return
+    if (undoStack.at(-1)?.after !== step.before) undoStack.length = 0
+    undoStack.push(step)
+    if (undoStack.length > 100) undoStack.shift()
+    redoStack.length = 0
+    syncDepth()
+  }
 
   const apply = (ops: CanvasOp[]): Promise<CanvasEdit | null> => {
     const job = (async () => {
       if (broken()) return null
       try {
-        const next = await write(editCanvas(props.path, ops))
-        if (next.step.before !== next.step.after) {
-          undoStack.push(next.step)
-          if (undoStack.length > 100) undoStack.shift()
-          redoStack.length = 0
-          syncDepth()
-        }
-        return next
+        return await write(editCanvas(props.path, ops), (next) => record(next.step))
       } catch (e) {
         setFault(explainApiError(e, '修改失败'))
         return null
@@ -351,11 +388,10 @@ export function createCanvasController(props: { path: string; active: boolean })
     try {
       await write(
         restoreCanvas(props.path, back ? step.after : step.before, back ? step.before : step.after),
+        () => to.push(step),
       )
-      to.push(step)
     } catch (e) {
-      undoStack.length = 0
-      redoStack.length = 0
+      forget()
       setFault(explainApiError(e, back ? '撤销失败' : '重做失败'))
     } finally {
       syncDepth()
