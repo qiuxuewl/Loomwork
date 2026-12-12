@@ -308,12 +308,13 @@ describe('删除会话的两种失败语义', () => {
     })
     store.setState('busyConversations', ['cv_1'])
     const send = store.client.send
-    ;(store.client as unknown as { send: (frame: { type: string }) => void }).send = (frame) => {
+    ;(store.client as unknown as { send: (frame: { type: string }) => boolean }).send = (frame) => {
       order.push(frame.type)
       // 服务端停止后广播忙态解除。
       if (frame.type === 'conversation.interrupt') {
         setTimeout(() => store.setState('busyConversations', []), 20)
       }
+      return true
     }
     try {
       await confirmDelete(host)
@@ -327,6 +328,32 @@ describe('删除会话的两种失败语义', () => {
     }
     expect(order).toEqual(['conversation.interrupt', 'delete'])
     expect(host.querySelector('.side-error')).toBeNull()
+  })
+
+  /** 原始失败形状：断线时删除正在执行的会话，停止指令未能发出，界面仍等待 15 秒才显示失败。 */
+  test('停止指令未能发出时不等待停止，直接发出删除并显示结果', async () => {
+    const store = await import('../lib/store/index.ts')
+    const { ApiError } = await import('../lib/client.ts')
+    let deletes = 0
+    const host = await mountSidebar(() => {
+      deletes += 1
+      throw new ApiError(0, '/api/conversations/cv_1', '')
+    })
+    store.setState('busyConversations', ['cv_1'])
+    const send = store.client.send
+    ;(store.client as unknown as { send: () => boolean }).send = () => false
+    try {
+      await confirmDelete(host)
+      await waitFor(
+        () => host.querySelector('.side-error') !== null,
+        () => host.textContent ?? '',
+      )
+    } finally {
+      ;(store.client as unknown as { send: typeof send }).send = send
+      store.setState('busyConversations', [])
+    }
+    expect(deletes).toBe(1)
+    expect(host.querySelectorAll('.conv-row').length).toBe(1)
   })
 
   /**
@@ -346,11 +373,12 @@ describe('删除会话的两种失败语义', () => {
     store.setState('busyConversations', ['cv_1'])
     const send = store.client.send
     let interrupted = false
-    ;(store.client as unknown as { send: (frame: { type: string }) => void }).send = (frame) => {
+    ;(store.client as unknown as { send: (frame: { type: string }) => boolean }).send = (frame) => {
       if (frame.type === 'conversation.interrupt' && !interrupted) {
         interrupted = true
         setTimeout(() => store.setState('busyConversations', []), 80)
       }
+      return true
     }
     try {
       await confirmDelete(host)

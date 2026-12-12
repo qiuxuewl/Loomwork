@@ -539,8 +539,11 @@ export function deleteConversation(id: string): Promise<string | null> {
 }
 
 async function removeConversation(id: string): Promise<string | null> {
-  if (state.busyConversations.includes(id)) {
+  // 停止指令未能发出（连接已断开）时不等待：忙态不会解除，等待只会推迟删除的结果。
+  if (
+    state.busyConversations.includes(id) &&
     client.send({ type: 'conversation.interrupt', conversationId: id as never })
+  ) {
     await idleOf(id, STOP_BEFORE_DELETE_MS)
   }
   const res = await client.api<{ reclaimError?: string }>(
