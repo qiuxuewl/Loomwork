@@ -18,6 +18,7 @@ import {
 import type {
   ConversationBoardResponse,
   ConversationChangesPageResponse,
+  ConversationGoalResponse,
   ConversationHistoryPageResponse,
   ConversationId,
   ConversationLiveSnapshot,
@@ -71,6 +72,7 @@ import {
   listConversationHistoryPage,
   listConversations,
   listConversationTreeIds,
+  listGoalChecks,
   listMessages,
   listProviderRequests,
   listRuns,
@@ -907,16 +909,23 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
     })
   }
 
-  // 当前目标。按会话读取账本，理由与上下文面板相同：`goal` 事件只在变更时发送一次，
-  // 界面刷新或切换会话后无法再取得。目标是跨轮次、跨进程存在的状态：自动继续标记不落盘，
-  // 重启之后账本中 `active` 的目标处于等待用户点击继续的状态；界面不显示该目标时，用户无法继续它。
+  // 当前目标与它的评估记录。按会话读取账本，理由与上下文面板相同：`goal` 与 `goal.check` 事件只在变更时
+  // 发送一次，界面刷新或切换会话后无法再取得。目标是跨轮次、跨进程存在的状态：自动继续标记不落盘，
+  // 重启之后账本中 `active` 的目标处于等待用户继续的状态；界面不显示该目标时，用户无法继续它。
   const goalMatch = /^\/api\/conversations\/([^/]+)\/goal$/.exec(p)
   if (goalMatch) {
     const id = goalMatch[1] as ConversationId
     if (!getConversation(d.store, id))
       return json({ error: 'conversation not found', message: '会话不存在' }, 404)
     // 未设定目标时返回 null，不返回 404：会话没有目标是正常状态。
-    return json({ goal: currentGoal(d.store, id) })
+    const goal = currentGoal(d.store, id)
+    const arm = goal ? d.runs.armedOf(id) : null
+    const body: ConversationGoalResponse = {
+      goal,
+      checks: goal ? listGoalChecks(d.store, goal.id) : [],
+      runningSince: arm && arm.goalId === goal?.id ? arm.since : null,
+    }
+    return json(body)
   }
 
   /*
@@ -931,12 +940,12 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
     return json({ requests: listProviderRequests(d.store, requestMatch[1] as RunId) })
   }
 
-  // 一次主请求的消息条目，按账本的现状重建，一律是估算值。摘要请求发送的不是会话上下文，没有条目。
+  // 一次主请求的消息条目，按账本的现状重建，一律是估算值。摘要与目标评估请求发送的不是会话上下文，没有条目。
   const itemsMatch = /^\/api\/requests\/([^/]+)\/items$/.exec(p)
   if (itemsMatch) {
     const target = requestWithPrevious(d.store, itemsMatch[1] as ProviderRequestId)
     if (!target) return json({ error: '请求不存在' }, 404)
-    if (target.request.purpose !== 'turn') return json({ error: '摘要请求没有消息条目' }, 422)
+    if (target.request.purpose !== 'turn') return json({ error: '只有主请求有消息条目' }, 422)
     // 附件的相对路径按会话所属项目解析。
     const ws = workspaceOf(d.store, target.conversationId)
     if (!ws) return json({ error: '本会话未找到对应的项目目录' }, 409)

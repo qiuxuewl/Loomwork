@@ -31,7 +31,7 @@ describe('更新与新任务互斥', () => {
     runs.enqueue(cv, { id: 'queued', content: 'pending', steer: false })
     expect(runs.claimUpdate()).toBe(false)
     runs.takeNext(cv)
-    runs.arm(cv, { goalId: 'goal-update', revision: 1 })
+    runs.arm(cv, { goalId: 'goal-update', revision: 1, since: 0, idleRounds: 0, failures: 0 })
     expect(runs.claimUpdate()).toBe(false)
     runs.disarm(cv)
     expect(runs.claimUpdate()).toBe(true)

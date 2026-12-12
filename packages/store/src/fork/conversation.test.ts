@@ -1,4 +1,4 @@
-/** 覆盖会话分支的历史投影、摘要与资源回查、运行中快照、附件枚举与账目隔离。 */
+/** 覆盖会话分支的历史投影、摘要与资源回查、运行中快照、附件枚举、目标评估记录与账目隔离。 */
 import { afterEach, expect, test } from 'bun:test'
 import {
   type Attachment,
@@ -28,6 +28,7 @@ import {
   listChildConversations,
   listConversationAttachmentPaths,
   listConversationHistoryPage,
+  listGoalChecks,
   listMessages,
   listResourcesForRun,
   listRunContextSnapshots,
@@ -38,6 +39,7 @@ import {
   markRunRunning,
   markStepExecuting,
   openProviderRequest,
+  recordGoalCheck,
   recordUsage,
   referencedContentHashes,
   registerResource,
@@ -469,4 +471,33 @@ test('附件枚举只包含本会话两类用户输入；预分配 ID、路径�
   expect(() => forkConversation(s, newConversationId(), '不存在')).toThrow('会话不存在')
   expect(getConversation(s, id)?.title).toBe('分支')
   expect(listConversationAttachmentPaths(s, c.id)).toContain(file.path)
+})
+
+/** 分支的会话流与原会话相同：评估记录随轮次复制，目标与轮次改为分支中的 id，原会话的记录不变。 */
+test('目标的评估记录随分支复制，引用分支中的目标与轮次', () => {
+  const { s, c, run } = fixture()
+  const goal = createGoal(s, { conversationId: c.id, objective: '跑通测试' })
+  if (!goal.ok) throw new Error(goal.message)
+  recordGoalCheck(s, {
+    goalId: goal.goal.id,
+    conversationId: c.id,
+    runId: run.id,
+    verdict: 'not_met',
+    reason: '还没有测试输出',
+    provider: 'p',
+    model: 'judge',
+    inputTokens: 120,
+    outputTokens: 8,
+    cachedTokens: null,
+    cost: 0,
+    currency: 'USD',
+  })
+  const copy = forkConversation(s, c.id, '分支')
+  const copiedGoal = currentGoal(s, copy.id)!
+  const copiedRun = listRuns(s, copy.id)[0]!
+  expect(
+    listGoalChecks(s, copiedGoal.id).map((k) => [k.runId, k.conversationId, k.reason]),
+  ).toEqual([[copiedRun.id, copy.id, '还没有测试输出']])
+  expect(listGoalChecks(s, goal.goal.id).map((k) => k.runId)).toEqual([run.id])
+  expect(listConversationHistoryPage(s, copy.id, { limit: 10 }).goalChecks).toHaveLength(1)
 })

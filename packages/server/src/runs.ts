@@ -37,23 +37,32 @@ interface Occupancy {
 }
 
 /**
- * 自动继续标记：该会话处于自动循环中，下一轮应按该目标的此版本发起。
+ * 自动继续标记：该会话处于自动循环中，下一轮应按该目标的此版本发起；同时记录本次运行的计数。
  *
  * **保存在此处，且不写入磁盘。** 循环是否开启是**进程内**的事实，不是账本中的事实。写入磁盘
- * 时，一个失控后崩溃的循环会在下次启动时自动恢复，而用户并未再次点击「继续」。保存在 `RunManager`
- * 中即等价于不持久化：进程重启即清空，账本中 `active` 的目标保持不变，等待用户明确点击继续
- * （`goal.resume`）。
+ * 时，一个失控后崩溃的循环会在下次启动时自动恢复，而用户并未再次操作。保存在 `RunManager`
+ * 中即等价于不持久化：进程重启即清空，账本中 `active` 的目标保持不变，等待用户在该会话中点击继续
+ * （`goal.resume`）或发送消息；计数随之从零开始。
  *
  * **不关联 Session**：服务端每条消息新建一个 Session，其生命期不超过该条消息，
  * 关联到 Session 时循环最多执行一轮。
  *
  * `revision` 是本次自动继续的**预留版本**：实际发起之前重新读取目标，不一致时丢弃本次
- * 排队且不增加轮数：中途被修改的目标不应按旧版本继续执行。
+ * 排队：中途被修改的目标不应按旧版本继续执行。
  */
 export interface GoalArm {
   goalId: string
   revision: number
+  /** 本次运行的开始时刻：设定、继续，或重启后首次接管的时刻。已运行时长与评估次数从此刻计算。 */
+  since: number
+  /** 连续评估为未满足、且没有调用任何工具的轮数。 */
+  idleRounds: number
+  /** 连续未正常结束、已自动重新发起的轮数。 */
+  failures: number
 }
+
+/** 后台工作仍在运行时，等待多久发起一轮检查。 */
+export const GOAL_WAIT_REMINDER_MS = 30 * 60_000
 
 /**
  * 更新占位的有效期，毫秒。外壳取得占位后随即停止本进程（`updater.rs` 的 `stop_for_update`），其间不等待下载与用户操作。
@@ -96,6 +105,10 @@ export class RunManager {
   }
   /** 每个会话最多一条自动继续标记。见 `GoalArm`。 */
   private readonly armed = new Map<string, GoalArm>()
+  /** 目标等待后台工作时的检查提醒，按会话划分，每个会话最多一个。随标记解除与新一轮开始而取消。 */
+  private readonly goalWaits = new Map<string, ReturnType<typeof setTimeout>>()
+  /** 等待后台工作的提醒间隔。测试改为较短的值，不按真实时间等待。 */
+  goalWaitMs = GOAL_WAIT_REMINDER_MS
   /**
    * 排队中的跟进消息，按会话划分。**仅存在于进程内，不写入磁盘**，理由同 `GoalArm`。
    *
@@ -270,18 +283,33 @@ export class RunManager {
     this.armed.set(conversationId, arm)
   }
 
-  /**
-   * 解除自动继续标记。
-   *
-   * 用户发送消息、目标进入终态、本轮被中断，三种情况均调用此处。
-   * **用户消息优先**由此实现：用户发送消息后，排队中的自动继续即作废。
-   */
+  /** 解除自动继续标记：目标离开 active（达成、停止、清除、中断）时调用，等待中的检查提醒一并取消。 */
   disarm(conversationId: ConversationId): void {
     this.armed.delete(conversationId)
+    this.cancelGoalWait(conversationId)
   }
 
+  /** 返回登记的同一个对象：计数（`idleRounds`、`failures`）由收尾判定就地更新。 */
   armedOf(conversationId: ConversationId): GoalArm | null {
     return this.armed.get(conversationId) ?? null
+  }
+
+  /** 目标等待后台工作：`goalWaitMs` 之后调用 `remind`。已有提醒时替换。 */
+  waitForGoal(conversationId: ConversationId, remind: () => void): void {
+    this.cancelGoalWait(conversationId)
+    const timer = setTimeout(() => {
+      this.goalWaits.delete(conversationId)
+      remind()
+    }, this.goalWaitMs)
+    this.goalWaits.set(conversationId, timer)
+  }
+
+  /** 取消该会话的检查提醒：新一轮开始、标记解除或服务停止时调用。 */
+  cancelGoalWait(conversationId: ConversationId): void {
+    const timer = this.goalWaits.get(conversationId)
+    if (timer === undefined) return
+    clearTimeout(timer)
+    this.goalWaits.delete(conversationId)
   }
 
   // ─────────────────────────── 跟进消息队列 ───────────────────────────
@@ -430,6 +458,9 @@ export class RunManager {
    */
   shutdown(): void {
     this.stopped = true
+    for (const conversationId of [...this.goalWaits.keys()]) {
+      this.cancelGoalWait(conversationId as ConversationId)
+    }
     const observedAt = Date.now()
     for (const entry of this.occupied.values()) {
       entry.controller.abort({ source: 'server_shutdown', observedAt })

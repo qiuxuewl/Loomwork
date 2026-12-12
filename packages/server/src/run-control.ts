@@ -1,10 +1,10 @@
 /**
- * run 的启动、重试、压缩，以及**目标的自动继续**。
+ * run 的启动、重试、压缩，以及**目标的评估与自动继续**。
  *
  * 五条入口共用同一个 `Session` 装配：手动发送消息、定时任务触发、重试、目标自动继续、
  * 跟进消息发起。为任何一条单独建立一套装配，都会得到五套可能相互偏离的行为。
  *
- * **自动继续在 `startRun` 的 `finally` 中判定。** 该处已执行 `runs.release` /
+ * **目标的评估与自动继续在 `startRun` 的 `finally` 中判定。** 该处已执行 `runs.release` /
  * `session.dispose()`，是「本轮已完成」的**唯一汇合处**：正常结束、抛错、被中断三条路径都经过
  * 该处。
  *
@@ -36,18 +36,20 @@ import type {
   ErrorCode,
   FollowUp,
   Goal,
+  GoalCheck,
   MessageOrigin,
   RunId,
   StopReason,
   Workspace,
 } from '@qywork/core'
-import { CLOUD_PROVIDER, log } from '@qywork/core'
+import { CLOUD_PROVIDER, goalEnded, log } from '@qywork/core'
 import {
   collectSecrets,
   compactPercentFor,
   configPath,
   contextPanel,
   defaultEconomicCapFor,
+  evaluateGoal,
   idleCompactionMinTokensFor,
   makeSummarizer,
   NO_MODEL_MESSAGE,
@@ -67,6 +69,7 @@ import {
   finishRun,
   getConversation,
   listRuns,
+  listSteps,
   markRunRunning,
   recordCompactionStep,
   recordUsage,
@@ -221,14 +224,11 @@ export async function topLevelPanelEnvelope(
 }
 
 /**
- * 本轮的发起方。
- *
- * 唯一用途是把用户发起与另外两种发起区分开：用户操作到达时立即清除自动继续标记
- * （用户消息优先）；目标自动继续与子 agent 回执都不是用户操作，它们若也清除标记，循环最多执行一轮。
+ * 本轮的发起方：决定消息行的来源（界面据此不把它渲染为用户气泡）与会话标题的取材。
  * 缺省值为用户（发送消息、重试、定时触发）。
  */
 export type RoundSource =
-  | { kind: 'goal'; arm: GoalArm; objective: string }
+  | { kind: 'goal'; objective: string }
   | { kind: 'receipt'; origin: MessageOrigin }
 
 /**
@@ -292,10 +292,10 @@ export async function startRun(
    * 占位与检查必须在同一个同步步骤中完成：只检查不占位时，此处到 `runs.register()`
    * 之间有多个 await，两条几乎同时到达的消息会同时通过检查。
    *
-   * **只有一处竞态会触发该拒绝**：目标自动继续的 `setTimeout` 到期时会话已再次忙碌
-   * （`fireGoalRound`）。被拒绝的一轮不丢失：占用方（一轮或手动压缩）释放时经 `settleGoalAfterRun`
-   * 收尾，自动继续标记仍在时由此重新发起。用户消息与定时触发不会执行到此处：两者都经由 `submitMessage`，
-   * 忙碌时排入队列。
+   * **两处竞态会触发该拒绝**：目标自动继续的 `setTimeout` 到期时会话已再次忙碌（`fireGoalRound`），
+   * 与后台工作的检查提醒到期时会话已忙碌（`remindGoal`）。被拒绝的一轮不丢失：占用方（一轮、评估或手动压缩）
+   * 释放时经 `settleGoalAfterRun` 收尾，目标仍为 active 时由此重新发起。用户消息与定时触发不会执行到此处：
+   * 两者都经由 `submitMessage`，忙碌时排入队列。
    *
    * 会话已有一轮在运行时不发布 `run.error`：该报错不属于任何轮次，没有等待它的请求方，
    * 发布后客户端会把它写入正在运行的那一轮的收尾条。应用更新期间没有运行中的轮次，报错照常发布。
@@ -363,18 +363,16 @@ export async function startRun(
      */
     let stopReason: StopReason | null = null
     let failure: string | null = null
+    let failureCode: string | null = null
     // 停止依据（待办受阻的条件、无进展的判据），写入目标的受阻原因。
     let stopDetail: string | null = null
 
     try {
       /*
-       * **用户消息优先。** 用户发送消息（以及重试、定时触发）时，已排队的自动继续
-       * 立即作废：用户插入的消息才是该会话当前应执行的任务。
-       *
-       * 目标自动继续与子 agent 回执不清除标记：它们不是用户操作。
-       * 位于 reserve 成功之后：被拒绝的消息视为未发生，不应修改任何状态。
+       * 新一轮开始，等待后台工作的检查提醒作废：本轮结束时重新判定。
+       * 不解除自动继续标记：用户消息发起的一轮结束时同样评估目标（`settleGoalAfterRun`）。
        */
-      if (!source) deps.runs.disarm(conversationId)
+      deps.runs.cancelGoalWait(conversationId)
 
       /*
        * 本轮的运行目录**按会话查询，不取自进程**。
@@ -477,20 +475,9 @@ export async function startRun(
           stopReason = ev.stopReason
           stopDetail = ev.stopDetail ?? null
         }
-        if (ev.type === 'run.error') failure = ev.message
-        /*
-         * **自动继续标记只由目标事件驱动**，不根据「谁调用过目标工具」推断。
-         *
-         * 目标的真源在账本，该事件如实广播账本的最新状态
-         * （`runtime/session/tool-context.ts` 的 `announce`）。模型在同一轮中设立目标后又
-         * 自行 complete 时，后一条事件解除标记，循环不会多启动一轮。
-         */
-        if (ev.type === 'goal') {
-          if (ev.goal.status === 'active') {
-            deps.runs.arm(conversationId, { goalId: ev.goal.id, revision: ev.goal.revision })
-          } else {
-            deps.runs.disarm(conversationId)
-          }
+        if (ev.type === 'run.error') {
+          failure = ev.message
+          failureCode = ev.code
         }
         deps.bus.publish(ev, conversationId)
       }
@@ -498,6 +485,7 @@ export async function startRun(
       // 在 loop 之外抛出的错误（装配 adapter、解析档案、配置不合法）进入此处。
       const { code, message } = runErrorOf(err)
       failure = message
+      failureCode = code
       deps.bus.publish(
         { type: 'run.error', runId: (currentRunId ?? '') as RunId, code, message },
         conversationId,
@@ -535,10 +523,9 @@ export async function startRun(
        */
       deps.runs.resetSteer(conversationId)
       /*
-       * **跟进消息优先于目标自动继续**：用户插入的消息才是该会话当前应执行的任务，
-       * 与 `startRun` 开头「用户消息优先」的 `disarm` 遵循同一原则。
+       * **跟进消息优先于目标自动继续**：用户插入的消息才是该会话当前应执行的任务。
        *
-       * 但只跳过自动继续分支。`settleGoalAfterRun` 的 pause / blocked 两个分支是收尾而不是
+       * 但只跳过评估与自动继续分支。`settleGoalAfterRun` 的 pause / blocked 两个分支是收尾而不是
        * 自动继续，跳过它们的失败形状是：中断且队列非空时目标无法转为 `paused`，
        * 自动继续标记残留，界面上该目标始终显示运行中。
        */
@@ -554,7 +541,9 @@ export async function startRun(
         deps,
         interrupted,
         stopReason,
+        code: failureCode,
         detail: failure ?? stopDetail,
+        runId: currentRunId,
         skipResume: fired,
       })
       // 未查到项目目录时没有可广播的工作区，本轮也未访问任何文件。
@@ -607,9 +596,9 @@ function fireFollowUpRound(conversationId: ConversationId, deps: Omit<CommandDep
 // ───────────────────────── 目标的自动继续 ─────────────────────────
 
 /**
- * **只有列出的停止原因视为「本轮正常执行完毕」。** 其余原因一律停止并等待用户处理。
+ * **只有列出的停止原因视为「本轮正常执行完毕」。** 其余原因一律按出错处理。
  *
- * 使用白名单而不是黑名单：遗漏某种停止原因时，白名单的结果是停止并询问，
+ * 使用白名单而不是黑名单：遗漏某种停止原因时，白名单的结果是按出错处理，
  * 黑名单的结果是在未经设计的状态下继续自动执行。
  */
 const CONTINUABLE: StopReason[] = ['completed']
@@ -634,93 +623,307 @@ function continuableAfterLastRun(
 }
 
 /**
- * 停止原因的说明。**每一种都必须有说明**。没有原因的 blocked 最难处理：
- * 循环已停止，而界面上只显示「受阻」。
+ * 需要用户处理的错误：重新发起只会得到同一个错误。目标转为 blocked 并写明原因；
+ * 其余错误保留目标，自动重新发起。
  */
+const NEEDS_USER: readonly string[] = [
+  'no_api_key',
+  'auth_failed',
+  'insufficient_quota',
+  'context_overflow',
+  'model_not_found',
+  'no_model',
+]
+
+/** 未正常结束的一轮最多自动重新发起的次数，用尽后目标转为 blocked。 */
+export const GOAL_RETRY_LIMIT = 3
+
+/** 连续多少轮评估为未满足且没有调用任何工具时停止：模型已不再推进，继续只会重复同一个回答。 */
+export const GOAL_IDLE_LIMIT = 3
+
+/** 停止原因的说明。**每一种都必须有说明**：没有原因的 blocked 只显示「受阻」。 */
 const STOP_NOTE: Record<string, string> = {
   provider_error: '上一轮因出错而中断',
   no_progress: '上一轮因连续无进展而终止',
-  awaiting_user: '上一轮等待用户回复',
+  awaiting_user: '上一轮等待用户处理',
   output_truncated: '上一轮输出被截断',
 }
 
-/**
- * 一轮执行完毕后，决定是否启动下一轮。
- *
- * 三条出口，**没有第四条**：
- * - 被中断 → 目标置 `paused`，解除标记。取消之后不自动重启，这是硬规则；
- * - 非正常结束（provider 报错、连续无进展等）→ 目标置 `blocked`，
- *   解除标记。**不重试**：隐式重试会把一次故障放大为一连串相同的失败，
- *   而界面只显示会话持续自行运行；
- * - 正常结束 → 排队启动下一轮。
- *
- * 没有自动继续标记时直接返回：说明该会话不在自动循环中
- * （或进程已重启：标记不落盘，见 `GoalArm`）。
- */
-function settleGoalAfterRun(input: {
+/** 排队中的下一轮所预留的目标版本：发起前与账本比对，不一致时作废。 */
+type GoalSnapshot = Pick<Goal, 'id' | 'revision' | 'objective'>
+
+/** 一轮结束时的收尾判定所需的事实。 */
+interface RoundEnd {
   conversationId: ConversationId
   deps: Omit<CommandDeps, 'ws'>
   interrupted: boolean
   stopReason: StopReason | null
+  /** `run.error` 的错误码；没有时为 null。 */
+  code: string | null
   /** 停止说明：`run.error` 的正文，没有时为 `RunFinishedEvent.stopDetail`。 */
   detail: string | null
   /**
-   * 队首的跟进消息已排为下一轮，**只跳过自动继续分支**。
-   *
-   * 下方 pause / blocked 两个分支照常执行：它们是收尾而不是自动继续，跳过时目标会停留在
-   * active 且自动继续标记不解除。
+   * 结束的一轮。null 表示占用方不是一轮执行（手动压缩），没有可评估的内容：
+   * 只在已处于自动循环中时继续下一轮。
    */
+  runId: RunId | null
+  /** 队首的跟进消息已排为下一轮：不评估、不发起自动继续，由那一轮结束时评估。 */
   skipResume: boolean
-}): void {
-  const { conversationId, deps } = input
-  const armed = deps.runs.armedOf(conversationId)
-  if (!armed) return
+}
 
+/**
+ * 一轮结束之后的目标判定。目标为 active 时，**每一轮**结束都经过此处，无论该轮由谁发起：
+ * 用户消息、回执与自动继续发起的一轮同样评估。进程重启后标记为空，该会话的下一轮结束时重新接管，
+ * 计数从此刻开始。
+ *
+ * 出口：
+ * - 被中断 → paused；
+ * - 未正常结束 → 需要用户处理的错误转为 blocked，其余错误自动重新发起，连续超过 `GOAL_RETRY_LIMIT` 次转为 blocked；
+ * - 跟进消息已排为下一轮 → 不评估，由那一轮结束时评估；
+ * - 本会话有运行中的子 agent 或后台命令 → 不评估、不发起新一轮，等待其回执发起的一轮；
+ *   `goalWaitMs` 之后仍在等待时发起一轮检查；
+ * - 其余 → 评估（`evaluateRound`），按结论结束目标或发起下一轮。
+ */
+function settleGoalAfterRun(input: RoundEnd): void {
+  const { conversationId, deps } = input
   try {
+    const goal = currentGoal(deps.store, conversationId)
+    if (!goal || goal.status !== 'active') {
+      deps.runs.disarm(conversationId)
+      return
+    }
+    const armed = deps.runs.armedOf(conversationId)
+    // 手动压缩不是一轮执行：不在其后接管目标，否则重启之后一次压缩就会开始自动循环。
+    if (!input.runId && (!armed || armed.goalId !== goal.id)) return
+    const arm = engage(deps, conversationId, goal)
     if (input.interrupted) {
-      stopGoal(deps, conversationId, armed, { action: 'pause' })
+      stopGoal(deps, conversationId, arm, { action: 'pause' })
       return
     }
     if (!input.stopReason || !CONTINUABLE.includes(input.stopReason)) {
-      const note = (input.stopReason && STOP_NOTE[input.stopReason]) ?? '上一轮未正常结束'
-      stopGoal(deps, conversationId, armed, {
-        action: 'blocked',
-        code: input.stopReason ?? 'internal_error',
-        reason: input.detail ? `${note}：${input.detail}` : `${note}。`,
-      })
+      retryOrBlock(input, arm, goal)
       return
     }
+    arm.failures = 0
     if (input.skipResume) return
-    queueGoalRound(conversationId, deps, armed)
+    if (!input.runId) {
+      queueGoalRound(conversationId, deps, goal)
+      return
+    }
+    if (backgroundWork(deps, conversationId)) {
+      deps.runs.waitForGoal(conversationId, () => remindGoal(conversationId, deps))
+      return
+    }
+    const toolCalls = listSteps(deps.store, input.runId).filter(
+      (s) => s.kind === 'tool_action',
+    ).length
+    void evaluateRound(conversationId, deps, input.runId, toolCalls)
   } catch (err) {
     abortGoalLoop(conversationId, deps, err)
   }
 }
 
 /**
+ * 取得该目标在本进程中的运行记录；没有时登记一条，计数从此刻开始。
+ * 已有记录时只更新预留版本：计数属于本次运行，不因目标改变版本而清零。
+ */
+function engage(deps: Omit<CommandDeps, 'ws'>, conversationId: ConversationId, goal: Goal) {
+  const armed = deps.runs.armedOf(conversationId)
+  if (armed && armed.goalId === goal.id) {
+    armed.revision = goal.revision
+    return armed
+  }
+  const arm: GoalArm = {
+    goalId: goal.id,
+    revision: goal.revision,
+    since: Date.now(),
+    idleRounds: 0,
+    failures: 0,
+  }
+  deps.runs.arm(conversationId, arm)
+  return arm
+}
+
+/** 未正常结束的一轮：需要用户处理的错误转为 blocked，其余错误重新发起，次数用尽后转为 blocked。 */
+function retryOrBlock(input: RoundEnd, arm: GoalArm, goal: Goal): void {
+  const { conversationId, deps } = input
+  const code = input.code ?? input.stopReason ?? 'internal_error'
+  const note = (input.stopReason && STOP_NOTE[input.stopReason]) ?? '上一轮未正常结束'
+  const detail = input.detail ? `${note}：${input.detail}` : `${note}。`
+  if (input.stopReason === 'awaiting_user' || NEEDS_USER.includes(code)) {
+    stopGoal(deps, conversationId, arm, { action: 'blocked', code, reason: detail })
+    return
+  }
+  arm.failures += 1
+  if (arm.failures > GOAL_RETRY_LIMIT) {
+    stopGoal(deps, conversationId, arm, {
+      action: 'blocked',
+      code,
+      reason: `连续 ${arm.failures} 轮未正常结束，已停止自动重试。${detail}`,
+    })
+    return
+  }
+  queueGoalRound(conversationId, deps, goal)
+}
+
+/** 本会话是否有运行中的子 agent 或后台命令。它们的回执会发起一轮，评估留给那一轮结束时。 */
+function backgroundWork(deps: Omit<CommandDeps, 'ws'>, conversationId: ConversationId): boolean {
+  return (
+    deps.subagents.has(conversationId) || (deps.commands?.listOf(conversationId).length ?? 0) > 0
+  )
+}
+
+/**
+ * 后台工作等待超过 `goalWaitMs` 时发起一轮检查。后台工作已结束、目标已改变或会话正忙时不发起：
+ * 回执或正在运行的一轮结束时照常经过收尾判定。
+ */
+function remindGoal(conversationId: ConversationId, deps: Omit<CommandDeps, 'ws'>): void {
+  try {
+    const arm = deps.runs.armedOf(conversationId)
+    const goal = currentGoal(deps.store, conversationId)
+    if (!arm || !goal || goal.id !== arm.goalId || goal.status !== 'active') return
+    if (!backgroundWork(deps, conversationId) || deps.runs.hasRun(conversationId)) return
+    void startRun(
+      conversationId,
+      goalWaitPrompt(goal, deps.runs.goalWaitMs),
+      undefined,
+      deps,
+      undefined,
+      {
+        kind: 'goal',
+        objective: goal.objective,
+      },
+    )
+  } catch (err) {
+    abortGoalLoop(conversationId, deps, err)
+  }
+}
+
+/**
+ * 评估结束的一轮，按结论改变目标或发起下一轮。
+ *
+ * 评估期间占用该会话，与一轮运行使用同一项占用（`runs.reserve`）：期间发送的消息排入队列，停止指令中止评估请求
+ * 并使目标转为 paused，设立目标被拒绝。会话已被占用时（收尾的 await 期间另一端发起了一轮）不评估：
+ * 那一轮结束时照常评估。释放之后先发起队列中的消息，再发起自动继续，与一轮结束时的顺序相同。
+ */
+async function evaluateRound(
+  conversationId: ConversationId,
+  deps: Omit<CommandDeps, 'ws'>,
+  runId: RunId,
+  toolCalls: number,
+): Promise<void> {
+  const controller = new AbortController()
+  if (!deps.runs.reserve(conversationId, controller)) return
+  let next: GoalSnapshot | null = null
+  let interrupted = false
+  try {
+    const arm = deps.runs.armedOf(conversationId)
+    const goal = currentGoal(deps.store, conversationId)
+    if (!arm || !goal || goal.id !== arm.goalId || goal.status !== 'active') return
+    const check = await evaluateGoal({
+      store: deps.store,
+      config: deps.config,
+      goal,
+      runId,
+      workspaceId: workspaceOf(deps.store, conversationId)?.id ?? '',
+      signal: controller.signal,
+    })
+    if (!check) {
+      interrupted = true
+      return
+    }
+    deps.bus.publish({ type: 'goal.check', check }, conversationId)
+    next = applyVerdict(deps, conversationId, arm, check, toolCalls)
+  } catch (err) {
+    abortGoalLoop(conversationId, deps, err)
+  } finally {
+    deps.runs.release(conversationId)
+    deps.runs.resetSteer(conversationId)
+    const arm = deps.runs.armedOf(conversationId)
+    if (interrupted || controller.signal.aborted) {
+      if (arm) stopGoal(deps, conversationId, arm, { action: 'pause' })
+    } else if (!fireFollowUpRound(conversationId, deps) && next) {
+      queueGoalRound(conversationId, deps, next)
+    }
+  }
+}
+
+/**
+ * 按评估结论改变目标。返回下一轮应按的目标版本；目标已结束或已停止时返回 null。
+ *
+ * 结论只作用于评估开始时的那个版本：评估期间目标被清除或改写时，结论已不适用于当前目标，只保留记录。
+ */
+function applyVerdict(
+  deps: Omit<CommandDeps, 'ws'>,
+  conversationId: ConversationId,
+  arm: GoalArm,
+  check: GoalCheck,
+  toolCalls: number,
+): GoalSnapshot | null {
+  const goal = currentGoal(deps.store, conversationId)
+  if (
+    !goal ||
+    goal.id !== check.goalId ||
+    goal.status !== 'active' ||
+    goal.revision !== arm.revision
+  )
+    return null
+  if (check.verdict === 'met') {
+    stopGoal(deps, conversationId, arm, { action: 'complete' })
+    return null
+  }
+  if (check.verdict === 'impossible') {
+    stopGoal(deps, conversationId, arm, {
+      action: 'blocked',
+      code: 'impossible',
+      reason: check.reason,
+    })
+    return null
+  }
+  if (check.verdict === 'failed') {
+    stopGoal(deps, conversationId, arm, {
+      action: 'blocked',
+      code: 'goal_check_failed',
+      reason: `目标评估失败：${check.reason}`,
+    })
+    return null
+  }
+  arm.idleRounds = toolCalls === 0 ? arm.idleRounds + 1 : 0
+  if (arm.idleRounds >= GOAL_IDLE_LIMIT) {
+    stopGoal(deps, conversationId, arm, {
+      action: 'blocked',
+      code: 'no_tool_calls',
+      reason: `连续 ${GOAL_IDLE_LIMIT} 轮没有调用工具，已停止自动继续。`,
+    })
+    return null
+  }
+  return goal
+}
+
+/**
  * 把目标置于指定的停止状态并解除标记。
  *
- * 使用**刚读取的** revision 而不是自动继续标记中的值：模型可能在本轮中修改过目标，
+ * 使用**刚读取的** revision 而不是自动继续标记中的值：用户可能在其间修改过目标，
  * 这些修改有效，不应被一次中断按旧版本覆盖。
  */
 function stopGoal(
   deps: Omit<CommandDeps, 'ws'>,
   conversationId: ConversationId,
   armed: GoalArm,
-  how: { action: 'pause' } | { action: 'blocked'; code: string; reason: string },
+  how: { action: 'pause' | 'complete' } | { action: 'blocked'; code: string; reason: string },
 ): void {
   deps.runs.disarm(conversationId)
   const goal = currentGoal(deps.store, conversationId)
-  // 目标已被替换或已进入终态时，无需停止。
-  if (!goal || goal.id !== armed.goalId || goal.status === 'completed') return
+  // 目标已被替换或已结束时，无需停止。
+  if (!goal || goal.id !== armed.goalId || goalEnded(goal.status)) return
 
   const result = updateGoal(deps.store, {
     conversationId,
     goalId: goal.id,
     revision: goal.revision,
-    ...(how.action === 'pause'
-      ? { action: 'pause' as const }
-      : { action: 'blocked' as const, blockedCode: how.code, blockedReason: how.reason }),
+    ...(how.action === 'blocked'
+      ? { action: 'blocked' as const, blockedCode: how.code, blockedReason: how.reason }
+      : { action: how.action }),
   })
   if (result.ok) publishGoal(deps, result.goal)
 }
@@ -734,10 +937,11 @@ function stopGoal(
 function queueGoalRound(
   conversationId: ConversationId,
   deps: Omit<CommandDeps, 'ws'>,
-  reserved: GoalArm,
+  reserved: GoalSnapshot,
 ): void {
+  const snapshot = { id: reserved.id, revision: reserved.revision, objective: reserved.objective }
   setTimeout(() => {
-    void fireGoalRound(conversationId, deps, reserved).catch((err) => {
+    void fireGoalRound(conversationId, deps, snapshot).catch((err) => {
       abortGoalLoop(conversationId, deps, err)
     })
   }, 0)
@@ -746,52 +950,40 @@ function queueGoalRound(
 /**
  * 实际启动下一轮。
  *
- * **发起之前重新读取目标**：排队期间用户可能插入了消息（标记已被清除），
- * 模型可能已修改或完成目标。预留（goalId + revision）不一致时**丢弃本次排队**：
- * 按数秒前的版本继续执行时，执行的已不是用户当前的要求。
+ * **发起之前重新读取目标**：排队期间用户可能改写、清除或停止了目标。预留版本不一致时**丢弃本次排队**：
+ * 按数秒前的版本继续执行时，执行的已不是用户当前的要求。会话已被占用时（用户消息先到）同样不发起：
+ * 那一轮结束时照常经过收尾判定。
  */
 async function fireGoalRound(
   conversationId: ConversationId,
   deps: Omit<CommandDeps, 'ws'>,
-  reserved: GoalArm,
+  reserved: GoalSnapshot,
 ): Promise<void> {
   const armed = deps.runs.armedOf(conversationId)
-  if (!armed || armed.goalId !== reserved.goalId || armed.revision !== reserved.revision) return
+  if (!armed || armed.goalId !== reserved.id) return
 
   const goal = currentGoal(deps.store, conversationId)
   if (
     !goal ||
-    goal.id !== reserved.goalId ||
+    goal.id !== reserved.id ||
     goal.revision !== reserved.revision ||
     goal.status !== 'active'
   ) {
-    deps.runs.disarm(conversationId)
     return
   }
 
-  /*
-   * **没有轮数上限，因此此处没有配额判定。** 循环的出口只有三个：模型自检后
-   * `complete`、模型 `blocked`、用户中断转为 `paused`；此外，本轮未正常结束时
-   * （`CONTINUABLE` 之外的停止原因）由 `settleGoalAfterRun` 转为 `blocked`。
-   *
-   * 也没有「轮次 +1」步骤：没有计数器，`revision` 保持不变，
-   * 预留（goalId + revision）因此保持一致；模型执行 complete / blocked 后
-   * revision 改变，下一次排队判定为陈旧并退出。
-   */
+  // 没有轮数上限，因此此处没有配额判定：循环的出口在每轮之后的收尾判定中（`settleGoalAfterRun`）。
   await startRun(conversationId, goalRoundPrompt(goal), undefined, deps, undefined, {
     kind: 'goal',
-    arm: { goalId: goal.id, revision: goal.revision },
     objective: goal.objective,
   })
 }
 
 /**
- * 用户通过 `/goal` 设立目标，或改写当前目标。**设立目标的唯一入口。**
+ * 用户通过 `/goal <条件>` 设立目标，或改写当前目标。**设立目标的唯一入口。**
  *
- * 模型没有 `create_goal` 工具（见 `tools/goals.ts` 顶部）。该函数新建目标，
- * 或改写当前目标的正文；之后统一交给 `resumeGoal` 转为 active、设置标记、
+ * 新建目标或改写当前目标的正文之后，统一交给 `resumeGoal` 转为 active、登记标记、
  * 启动第一轮。**不在此处重复实现这三步**：同一件事的第二份实现终将给出不同结果。
- *
  */
 export function setGoal(
   conversationId: ConversationId,
@@ -804,9 +996,9 @@ export function setGoal(
   }
   try {
     const existing = currentGoal(deps.store, conversationId)
-    // 已完成的目标是终态，没有任何出边，此时只能新建目标。
+    // 已结束的目标（达成或清除）没有出边，此时只能新建目标。
     const written =
-      !existing || existing.status === 'completed'
+      !existing || goalEnded(existing.status)
         ? createGoal(deps.store, { conversationId, objective })
         : updateGoal(deps.store, {
             conversationId,
@@ -815,7 +1007,7 @@ export function setGoal(
             action: 'edit',
             objective,
           })
-    // 校验（如空正文）位于账本中，拒绝原因原样返回给用户；
+    // 校验（空正文、超长）位于账本中，拒绝原因原样返回给用户；
     // 服务端再复制一份判定会形成两处可能不一致的规则。
     if (!written.ok) return { ok: false, message: written.message }
     publishGoal(deps, written.goal)
@@ -830,7 +1022,7 @@ export function setGoal(
  * 用户在界面上点击「继续」。
  *
  * **由该函数自行发起一轮**，不等待下一次其他 run 结束：届时用户已等待了不确定的时长，
- * 而界面上没有任何变化。与自动继续使用同一个 `queueGoalRound`。
+ * 而界面上没有任何变化。与自动继续使用同一个 `queueGoalRound`。计数从此刻重新开始。
  */
 export function resumeGoal(
   conversationId: ConversationId,
@@ -841,7 +1033,7 @@ export function resumeGoal(
   }
   try {
     const goal = currentGoal(deps.store, conversationId)
-    if (!goal) return { ok: false, message: '该会话没有目标' }
+    if (!goal || goal.status === 'cleared') return { ok: false, message: '该会话没有目标' }
 
     let live = goal
     if (goal.status !== 'active') {
@@ -856,13 +1048,60 @@ export function resumeGoal(
       publishGoal(deps, live)
     }
 
-    const arm: GoalArm = { goalId: live.id, revision: live.revision }
-    deps.runs.arm(conversationId, arm)
-    queueGoalRound(conversationId, deps, arm)
+    // 先解除再登记：计数从此刻重新开始。
+    deps.runs.disarm(conversationId)
+    engage(deps, conversationId, live)
+    queueGoalRound(conversationId, deps, live)
     return { ok: true }
   } catch (err) {
     abortGoalLoop(conversationId, deps, err)
     return { ok: false, message: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/**
+ * 用户以 `/goal clear`（或其别名）清除当前目标。正在运行的一轮照常执行完毕，结束时不再评估；
+ * 排队中的自动继续与等待中的检查提醒随标记一并作废。没有可清除的目标时返回失败原因。
+ */
+export function clearGoal(
+  conversationId: ConversationId,
+  deps: Omit<CommandDeps, 'ws'>,
+): { ok: true } | { ok: false; message: string } {
+  try {
+    const goal = currentGoal(deps.store, conversationId)
+    if (!goal || goalEnded(goal.status)) return { ok: false, message: '该会话没有目标' }
+    deps.runs.disarm(conversationId)
+    const result = updateGoal(deps.store, {
+      conversationId,
+      goalId: goal.id,
+      revision: goal.revision,
+      action: 'clear',
+    })
+    if (!result.ok) return { ok: false, message: result.message }
+    publishGoal(deps, result.goal)
+    return { ok: true }
+  } catch (err) {
+    abortGoalLoop(conversationId, deps, err)
+    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/**
+ * 用户点击停止，而该会话没有被占用：目标正在等待子 agent 或后台命令。目标转为 paused。
+ * 返回是否停止了目标。被占用时不经过此处：中断使该轮收尾，收尾判定转为 paused。
+ */
+export function pauseWaitingGoal(
+  conversationId: ConversationId,
+  deps: Omit<CommandDeps, 'ws'>,
+): boolean {
+  const arm = deps.runs.armedOf(conversationId)
+  if (!arm || deps.runs.hasRun(conversationId)) return false
+  try {
+    stopGoal(deps, conversationId, arm, { action: 'pause' })
+    return true
+  } catch (err) {
+    abortGoalLoop(conversationId, deps, err)
+    return false
   }
 }
 
@@ -888,31 +1127,33 @@ function publishGoal(deps: Omit<CommandDeps, 'ws'>, goal: Goal): void {
   deps.bus.publish({ type: 'goal', goal }, goal.conversationId)
 }
 
+/** 自动继续的一轮与等待检查共用的开头：标明这是系统消息，并给出完成条件原文。 */
+function goalHead(goal: GoalSnapshot): string {
+  return ['[自动继续] 本消息由系统发出，不是用户发言。', '', '目标：', goal.objective].join('\n')
+}
+
 /**
  * 自动继续的一轮发给模型的消息。
  *
- * 措辞是该功能中最容易出错的部分：语气过轻时模型草率宣布完成，未完成的目标
- * 被 `complete`；语气过重时模型停滞也不调用 `blocked`，循环持续执行。
- * 因此该消息必须做到三点：**引用完整目标**、
- * **指明判断依据**（工作区中的文件、本轮工具的执行结果、已写入账本的会话状态，
- * 而不是前几轮模型自己的表述）、**要求完成前先取得证据**。
+ * 必须写明判定方式：是否达成由评估模型依据对话中已展示的内容判断。不写时模型只在心中核对，
+ * 不展示命令输出与文件内容，评估因缺少证据而一直判为未满足。
  */
-function goalRoundPrompt(goal: Goal): string {
+export function goalRoundPrompt(goal: GoalSnapshot): string {
   return [
-    '[自动继续] 本消息由系统发出，不是用户发言。',
+    goalHead(goal),
     '',
-    `目标（goal_id=${goal.id}，revision=${goal.revision}）：`,
-    goal.objective,
+    '继续推进该目标。每轮结束后由独立的评估模型依据对话中已展示的内容判断目标是否达成：' +
+      '命令输出、测试结果、文件内容等证据需要在对话中展示出来，未展示的结果不会被确认。',
+  ].join('\n')
+}
+
+/** 后台工作等待超过提醒间隔时发给模型的消息：评估在它们结束之前暂停。 */
+function goalWaitPrompt(goal: GoalSnapshot, waitedMs: number): string {
+  return [
+    goalHead(goal),
     '',
-    '判断依据只有三项：工作区中文件的当前内容、本轮工具的执行结果、会话中已记录的状态。',
-    '前几轮中「已经修改完成」等表述不作为依据，需要时重新核对。',
-    '',
-    '继续执行。声明完成之前先取得证据（执行一次命令或读取一次文件），不要仅凭印象：',
-    '- 确认已达成：调用 update_goal(action="complete")，并在回答中写明证据。',
-    '- 属于系统提示所列的受阻类别，且目标的其余部分都无法推进：调用 update_goal(action="blocked")，写明受阻位置以及需要谁提供什么。',
-    '- 尚未完成：无需调用，目标保持 active，本轮结束后会自动开始下一轮。',
-    '该循环没有轮数上限：不声明结束就会持续执行，因此达成时要声明，无法继续时也要声明。',
-    'goal_id 与 revision 以 read_goal 读取的结果为准。',
+    `本会话的子 agent 或后台命令已运行超过 ${Math.round(waitedMs / 60_000)} 分钟，` +
+      '目标评估在它们结束之前暂停。检查它们的状态：仍需要的继续等待，不再需要的停止。',
   ].join('\n')
 }
 
@@ -945,7 +1186,7 @@ function runErrorOf(err: unknown): { code: ErrorCode; message: string } {
  * 压缩期间占用该会话，与一轮运行使用同一项占用（`runs.reserve`）：期间发送的消息与回执排入队列，
  * 第二次压缩、设立目标与应用更新被拒绝，停止指令中止摘要请求。释放之后按 `startRun` 收尾的同一规则
  * 处理队列与目标：正常结束时发起队首，被停止或失败时条目留在队列；目标经 `settleGoalAfterRun` 收尾，
- * 占用期间到期而被拒绝的目标自动继续（`fireGoalRound`）由此重新发起。
+ * 占用期间到期而被拒绝的目标自动继续（`fireGoalRound`）由此重新发起。压缩不是一轮执行，其后不评估目标。
  * 返回 `ok: false` 表示该会话已被占用，未执行压缩。
  */
 export async function compactConversation(
@@ -975,7 +1216,9 @@ export async function compactConversation(
       deps,
       interrupted,
       stopReason,
+      code: null,
       detail: null,
+      runId: null,
       skipResume: fired,
     })
   }

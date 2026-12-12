@@ -3,7 +3,7 @@
 import { isAbsolute, resolve } from 'node:path'
 import { provide, runDensity, TodoPort, type ToolContextBase } from '@qywork/agent'
 import type { LlmAdapter } from '@qywork/ai'
-import type { AgentEvent, ConversationId, GoalWriteResult, RunId } from '@qywork/core'
+import type { AgentEvent, ConversationId, RunId } from '@qywork/core'
 import {
   createSchedule,
   currentGoal,
@@ -14,7 +14,6 @@ import {
   listMessages,
   listSchedules,
   recordFileRead,
-  updateGoal,
 } from '@qywork/store'
 import {
   AssignableModelsPort,
@@ -101,19 +100,8 @@ export function makeToolContext(
        * 无法跨轮查询这些会话级事实。
        */
       provide(TodoPort, { read: (runId) => latestTodos(store, conversationId, runId) }),
-      /*
-       * 目标同样绑定到会话：其生命周期与会话相同，只有跨轮保留才有意义。
-       *
-       * 事件在此处发出，不在工具中发出（对比 `TodoBroadcast`）：目标的真源是账本，
-       * 写入与广播是同一操作的两部分，交给工具时可能只完成其中一部分。
-       * 事件不带 runId：目标是会话级的，服务端在 run 之外也会修改它。
-       *
-       * 没有 create：设立目标是用户的操作，经由 `goal.set` 指令，不经过工具。
-       */
-      provide(GoalPort, {
-        read: () => currentGoal(store, conversationId),
-        update: (input) => announce(updateGoal(store, { conversationId, ...input }), emit),
-      }),
+      // 目标同样绑定到会话：其生命周期与会话相同。模型只读，写入方只有用户与服务端（`server/run-control.ts`）。
+      provide(GoalPort, { read: () => currentGoal(store, conversationId) }),
       /*
        * 定时任务绑定到当前工作区：整台机器只有一张任务表，端口在此处固定归属，
        * 工具一侧没有跨项目的入口。写入与调度 tick 使用同一份仓储，不另设落盘路径。
@@ -191,15 +179,4 @@ export function makeToolContext(
     // 路径范围不在此处固定：`decide` 每次调用时读取模式，放行时一并给出。
     requestPermission: (call) => decide(session, conversationId, call),
   }
-}
-
-/**
- * 目标写入成功时广播一次。
- *
- * 失败结果原样返回、不发出事件：失败结果是给模型的拒绝理由（例如 revision 过期），
- * 账本没有任何变化，广播会使界面上的目标无故闪烁。
- */
-function announce(result: GoalWriteResult, emit: (e: AgentEvent) => void): GoalWriteResult {
-  if (result.ok) emit({ type: 'goal', goal: result.goal })
-  return result
 }

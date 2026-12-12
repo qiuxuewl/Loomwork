@@ -218,6 +218,7 @@ export function sampleConfig(): QyConfig {
     compactPercent: { large: 50, medium: 60, small: 70 },
     idleCompaction: false,
     idleCompactionMinTokens: IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
+    goalEvaluator: { provider: `sample-${first}`, model: `chat-${first}-${EFFORT_ORDER[0]}` },
     dataBackup: false,
   } satisfies Required<QyConfig>
   return config
@@ -259,6 +260,7 @@ export function meaningOf(cfg: QyConfig) {
     compactPercent: cfg.compactPercent,
     idleCompaction: cfg.idleCompaction,
     idleCompactionMinTokens: cfg.idleCompactionMinTokens,
+    goalEvaluator: cfg.goalEvaluator,
     dataBackup: cfg.dataBackup,
   }
   const models: Record<string, ReturnType<typeof resolved>> = {}

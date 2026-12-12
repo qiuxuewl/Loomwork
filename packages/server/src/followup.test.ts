@@ -32,6 +32,7 @@ import {
   createGoal,
   currentGoal,
   getConversation,
+  listGoalChecks,
   listMessages,
   listRuns,
   listSteps,
@@ -457,19 +458,23 @@ describe('收尾之后发起下一轮', () => {
     expect(runs.queueOf(cv)[0]?.steer).toBe(false)
   }, 30_000)
 
-  test('队列优先于目标自动继续，但目标的收尾处理照常执行', async () => {
+  /** 跟进消息先发起，被跳过的一轮不评估；评估留给跟进的那一轮结束时，目标照常收尾。 */
+  test('队列优先于目标自动继续，评估在跟进的一轮结束时进行', async () => {
     const cv = conversation()
     const seeded = createGoal(store, { conversationId: cv, objective: '把活干完' })
     if (!seeded.ok) throw new Error(seeded.message)
     const live = seeded.goal
-    runs.arm(cv, { goalId: live.id, revision: live.revision })
+    runs.arm(cv, { goalId: live.id, revision: live.revision, since: 0, idleRounds: 0, failures: 0 })
 
     const held = gate(textTurn('这一轮完了。'))
-    script = [held.turn, ok(textTurn('跟进那一轮也完了。'))]
+    script = [
+      held.turn,
+      ok(textTurn('跟进那一轮也完了。')),
+      ok(textTurn(JSON.stringify({ verdict: 'met', reason: '已完成' }))),
+    ]
     const sock = socket()
     void startRun(cv, '第一句', undefined, deps(), undefined, {
       kind: 'goal',
-      arm: { goalId: live.id, revision: live.revision },
       objective: live.objective,
     })
     await waitFor((e) => e.type === 'run.started')
@@ -488,9 +493,11 @@ describe('收尾之后发起下一轮', () => {
     // 发起的是队列中消息对应的一轮（用户消息优先），而不是目标自动继续的一轮。
     const messages = listMessages(store, cv).map((m) => m.content)
     expect(messages).toEqual(['第一句', '人插的这一句'])
-    // 目标本身不受此次跳过影响：标记由该次 startRun 清除（用户消息优先）。
+    // 只评估了跟进的一轮，结论使目标完成。
+    const runIds = listRuns(store, cv).map((r) => r.id)
+    expect(listGoalChecks(store, live.id).map((c) => c.runId)).toEqual([runIds[1]!])
+    expect(currentGoal(store, cv)?.status).toBe('completed')
     expect(runs.armedOf(cv)).toBeNull()
-    expect(currentGoal(store, cv)?.status).toBe('active')
   }, 30_000)
 })
 
@@ -895,37 +902,32 @@ describe('回执进入同一条队列', () => {
     expect(started?.type === 'run.started' && started.userMessage?.origin).toBe('subagent')
   }, 30_000)
 
-  /**
-   * 回执不是用户的操作：它发起的一轮不能清除目标的自动继续标记，
-   * 否则循环最多再执行一轮就会中途停止。
-   */
-  test('回执发起的一轮不清除目标的自动继续标记', async () => {
+  /** 回执发起的一轮不解除目标的自动继续标记，结束时与其他轮次一样评估目标。 */
+  test('回执发起的一轮不解除目标的自动继续标记，结束时评估', async () => {
     const cv = conversation()
-    // 用 gate 阻塞当前一轮：标记必须在本轮仍在运行时检查，收尾之后由目标自身的收尾逻辑裁决。
+    // 用 gate 阻塞当前一轮：标记必须在本轮仍在运行时检查。
     const held = gate(textTurn('收到回执。'))
-    script = [held.turn]
+    script = [held.turn, ok(textTurn(JSON.stringify({ verdict: 'met', reason: '回执显示已完成' })))]
     const seeded = createGoal(store, { conversationId: cv, objective: '把这件事做完' })
     if (!seeded.ok) throw new Error(seeded.message)
-    runs.arm(cv, { goalId: seeded.goal.id, revision: seeded.goal.revision })
+    runs.arm(cv, {
+      goalId: seeded.goal.id,
+      revision: seeded.goal.revision,
+      since: 0,
+      idleRounds: 0,
+      failures: 0,
+    })
 
     await submitMessage(cv, receipt('rc_3', '[子 agent 回执] 临时 查资料 已返回'), deps())
     await waitFor((e) => e.type === 'run.started')
     expect(runs.armedOf(cv)).not.toBeNull()
 
-    // 改为用户发送消息：用户发言后，已排队的自动继续即作废。
-    await handleCommand(
-      {
-        type: 'message.send',
-        clientRequestId: 'req-human',
-        conversationId: cv,
-        content: '人插的这一句',
-        steer: false,
-      } as never,
-      { ...deps(), ws: socket().ws },
-    )
     held.release()
     await idle(cv)
-    expect(runs.armedOf(cv)).toBeNull()
+    expect(listGoalChecks(store, seeded.goal.id).map((c) => c.runId)).toEqual([
+      listRuns(store, cv)[0]!.id,
+    ])
+    expect(currentGoal(store, cv)?.status).toBe('completed')
   }, 30_000)
 })
 

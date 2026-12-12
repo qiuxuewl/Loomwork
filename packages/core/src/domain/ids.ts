@@ -85,3 +85,5 @@ export const newGoalId = () => `gl_${monotonicId()}` as GoalId
 
 /** 账本条目。不是领域实体，没有品牌类型，只是一行用量记录。 */
 export const newUsageId = () => `ug_${monotonicId()}`
+/** 一次目标评估的记录（`goal_checks`）。按 id 排序即按评估顺序。 */
+export const newGoalCheckId = () => `gc_${monotonicId()}`

@@ -262,7 +262,10 @@ const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
     tool: 'create_schedule',
     line: '- 定时任务：需要按时间重复执行的任务用 create_schedule 创建。',
   },
-  { tool: 'read_goal', line: '- 目标：跨会话的长期目标用 read_goal 读取、update_goal 更新。' },
+  {
+    tool: 'read_goal',
+    line: '- 目标：用户设定的完成条件用 read_goal 读取。每轮结束后由独立的评估模型依据对话中已展示的内容判断是否满足，需要被确认的结果应在对话中展示出来。',
+  },
   {
     tool: 'read_history',
     line: '- 会话内容：本次会话之前的对话用 read_history 检索，工具产出的较长内容用 read_resource 读取。',

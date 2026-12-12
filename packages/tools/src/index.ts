@@ -12,7 +12,7 @@ import { CanvasPort } from './canvas/port.ts'
 import { newConversationTool } from './conversation/new-conversation.ts'
 import { desktopTools } from './desktop/tools.ts'
 import { editFileTool, listDirTool, readFileTool, writeFileTool } from './files.ts'
-import { readGoalTool, updateGoalTool } from './goals.ts'
+import { readGoalTool } from './goals.ts'
 import { enableMcpServerTool, moveMcpServerTool, writeMcpServerTool } from './mcp-config.ts'
 import { deleteMemoryTool, moveMemoryTool, readMemoryTool, writeMemoryTool } from './memory.ts'
 import { commandShell } from './process/command-shell.ts'
@@ -360,7 +360,6 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
     readHistoryTool,
     writeTodosTool,
     readGoalTool,
-    updateGoalTool,
     webFetchTool,
     webSearchTool,
     ...browserTools.map(withDeferredControl),

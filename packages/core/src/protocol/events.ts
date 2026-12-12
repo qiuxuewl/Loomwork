@@ -22,6 +22,7 @@ import type {
   FileChange,
   FollowUp,
   Goal,
+  GoalCheck,
   MessageOrigin,
   NodeState,
   PermissionMode,
@@ -80,6 +81,7 @@ export type AgentEvent =
   | ContextEvent
   | TodosEvent
   | GoalEvent
+  | GoalCheckEvent
   | CompactionEvent
   // ── 工作区实时性 ──
   | FileChangedEvent
@@ -610,16 +612,24 @@ export interface TodosEvent {
 }
 
 /**
- * 目标变更。有两个生产者，都必须发出：模型调用三个目标工具时由端口发出
- * （`runtime/session/tool-context.ts`），服务端自动继续时由 `run-control.ts` 发出。
+ * 目标变更。唯一的生产者是服务端（`run-control.ts`）：用户设定、修改、清除与继续，评估与收尾判定
+ * 改变状态。模型只能读取目标，不写入。
  *
- * 不带 runId。目标是会话级的，修改它的动作有一半发生在任何 run 之外
- * （自动继续前将轮次加 1、用户在界面上点击继续），写入空 runId 只会使
- * 消费方将其归到某一轮上。所属会话由信封上的 `conversationId` 表达。
+ * 不带 runId。目标是会话级的，修改它的动作多数发生在任何 run 之外（用户点击继续、评估），
+ * 写入空 runId 只会使消费方将其归到某一轮上。所属会话由信封上的 `conversationId` 表达。
  */
 export interface GoalEvent {
   type: 'goal'
   goal: Goal
+}
+
+/**
+ * 一轮结束之后的一次目标评估已完成并落库（`goal_checks`）。会话流在被评估轮次的收尾读数之后显示一行；
+ * 刷新后由历史页的 `goalChecks` 重建同一行。评估的花费随之进入账本，运行面板据此重新读取。
+ */
+export interface GoalCheckEvent {
+  type: 'goal.check'
+  check: GoalCheck
 }
 
 /**

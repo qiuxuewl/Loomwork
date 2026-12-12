@@ -675,8 +675,9 @@ export interface UsageTurn {
  * 每一种都是独立于 run 的开销，未列入时该笔费用在界面上不存在。
  * `summary`（压缩时的摘要调用）是典型实例：不记入账本就完全不可见，
  * 压缩越频繁，账单与界面的差额越大。`media` 是轮次中的一次生成，带所属轮次的 run_id。
+ * `goal_check` 是一轮结束之后的目标评估，不计入任何轮次的 usage，run_id 为空。
  */
-export type UsageKind = 'run' | 'summary' | 'media'
+export type UsageKind = 'run' | 'summary' | 'media' | 'goal_check'
 
 export interface UsageTotals {
   entries: number
@@ -859,27 +860,34 @@ export function todoProgress(todos: readonly TodoItem[]): {
 // ─────────────────────────────── 目标 ───────────────────────────────
 
 /**
- * 目标的生命周期，只有四个状态，不再增加。
+ * 目标的生命周期。
  *
- * 「provider 报错」「需要人工输入」「连续无进展」不各占一个状态，全部使用
- * `blocked`，由 `blockedCode` 与 `blockedReason` 区分。状态越多，转移矩阵越大，
- * 而它们对用户的含义相同：已停止，等待用户输入。
+ * 「评估为不可能满足」「需要用户处理的错误」「连续多轮没有调用工具」不各占一个状态，全部使用
+ * `blocked`，由 `blockedCode` 与 `blockedReason` 区分：它们对用户的含义相同，已停止，附原因，
+ * 可以继续。`paused` 只表示用户中断，没有原因。`completed`（评估为已满足）与 `cleared`（用户清除）
+ * 是两个终态：后者不表示条件已满足，二者在界面与记录中都不能合并。
  */
-export type GoalStatus = 'active' | 'paused' | 'completed' | 'blocked'
+export type GoalStatus = 'active' | 'paused' | 'completed' | 'blocked' | 'cleared'
+
+/** 已结束的目标：没有出边，不再显示为当前目标，`/goal` 设定时新建目标。 */
+export function goalEnded(status: GoalStatus): boolean {
+  return status === 'completed' || status === 'cleared'
+}
+
+/** 完成条件的最大长度（字符）。账本在写入前校验，超出时拒绝并说明。 */
+export const GOAL_OBJECTIVE_MAX = 4000
 
 /**
  * 会话的当前目标。同一时间只有一个，不支持并行目标。
  *
- * 待办（`TodoItem`）表示本轮的进度，目标表示跨越多轮要达成的结果：
- * 目标为 `active` 时，每轮 run 结束后自动开始下一轮（`server/run-control.ts`）。
+ * 待办（`TodoItem`）表示本轮的进度，目标表示跨越多轮要达成的结果：目标为 `active` 时，
+ * 每轮结束后由独立的评估模型判定条件是否满足，未满足时自动开始下一轮（`server/run-control.ts`）。
  *
- * 没有轮数上限。循环只有三个出口：模型自检达成 → `complete`、模型无法继续 →
- * `blocked`、用户点击停止 → `paused`。此外，本轮未正常结束时
- * （provider 报错、权限被拒、连续无进展），服务端也会转为 `blocked`：这是异常出口，不是配额。
+ * 是否达成只由评估判定（`GoalCheck`），执行目标的模型没有声明完成的工具：由执行者自己宣布完成，
+ * 等于由被检查的一方给出检查结论。
  *
  * 不设「最多运行 N 轮」：用户没有确定该数值的依据，而它一旦显示在界面上就会成为
- * 循环的主要指标，把「是否达成」替换为「剩余轮数」。是否达成由目标本身判定，
- * 不由计数器判定。
+ * 循环的主要指标，把「是否达成」替换为「剩余轮数」。用户需要上限时写进条件本身。
  */
 export interface Goal {
   id: GoalId
@@ -889,34 +897,79 @@ export interface Goal {
   /**
    * 从 1 开始单调递增，每次变更 +1。
    *
-   * 写入方必须携带自己读取到的 revision，不一致时直接拒绝：模型持有的目标可能
-   * 是几轮之前读取的，静默覆盖会丢失其间发生的暂停或修改。
+   * 写入方必须携带自己读取到的 revision，不一致时直接拒绝：排队中的下一轮、进行中的评估持有的目标
+   * 可能是几秒之前读取的，静默覆盖会丢失其间用户的修改或清除。
    */
   revision: number
   /** `blocked` 专有：机器可读的短代码，供界面分类。其余状态为 null。 */
   blockedCode: string | null
-  /** `blocked` 专有：一句自然语言说明阻塞在何处。必填，否则无从得知停止原因。 */
+  /** `blocked` 专有：一句自然语言说明停止原因。必填，否则无从得知停止原因。 */
   blockedReason: string | null
   createdAt: number
   updatedAt: number
 }
 
 /**
- * 目标上的五个动作，全部由 `update_goal` 一个工具承担：
- * 五个动作共享必填的 `goal_id` 与 `revision`，差异只在两个条件必填字段。
+ * 目标上的动作。写入方只有用户与服务端：`edit` / `resume` / `clear` 来自用户（`/goal` 与目标栏），
+ * `pause` 来自中断，`complete` / `blocked` 来自评估与收尾判定（`server/run-control.ts`）。
  */
-export type GoalAction = 'edit' | 'pause' | 'resume' | 'complete' | 'blocked'
+export type GoalAction = 'edit' | 'pause' | 'resume' | 'complete' | 'blocked' | 'clear'
 
 /**
- * 一次目标变更的结果。
- *
- * 失败以返回值表达，不抛异常：绝大多数调用方是工具，而工具需要把拒绝原因
- * 原样返回给模型（revision 过期、状态不允许、缺少理由）；异常在该路径上会被
- * 注册表统一替换为「工具执行出错」。
+ * 一次目标变更的结果。失败以返回值表达，不抛异常：拒绝原因（revision 过期、状态不允许、
+ * 正文为空或过长）须原样返回给发起方。
  */
 export type GoalWriteResult =
   | { ok: true; goal: Goal }
   | { ok: false; code: string; message: string }
+
+/**
+ * 一次评估的结论。前三种来自评估模型；`failed` 表示评估请求本身失败（鉴权失败、连接失败等），
+ * 没有结论，原因字段写失败原因。
+ */
+export type GoalVerdict = 'not_met' | 'met' | 'impossible' | 'failed'
+
+/**
+ * 一轮结束之后对目标的一次评估：结论、原因、被评估的轮次与评估请求的用量。
+ *
+ * 用量单独记录，不计入被评估轮次的 usage：轮次的用量是执行目标的花费，评估是另一项花费，
+ * 二者合并后无法回答「评估花了多少」。账本中另有一行 `kind='goal_check'` 的账目。
+ */
+export interface GoalCheck {
+  id: string
+  goalId: GoalId
+  conversationId: ConversationId
+  /** 被评估的一轮。评估请求的逐请求记录挂在该轮之下（`purpose='goal_check'`）。 */
+  runId: RunId
+  verdict: GoalVerdict
+  reason: string
+  /** 评估所用的接口与模型。 */
+  provider: string
+  model: string
+  inputTokens: number
+  outputTokens: number
+  /** null 表示 provider 未回报，与实际命中为 0 含义不同。 */
+  cachedTokens: number | null
+  cost: number
+  currency: Currency
+  createdAt: number
+}
+
+/** `/goal` 的清除写法：`/goal clear` 及其别名。 */
+export const GOAL_CLEAR_WORDS = ['clear', 'stop', 'off', 'reset', 'none', 'cancel'] as const
+
+/**
+ * 解析 `/goal` 之后的参数：没有参数时查看状态，清除写法时清除，其余为完成条件。
+ * 输入区与 `qy exec` 共用本函数：两处各自解析时，同一段输入会得到两种结果。
+ */
+export function parseGoalArgument(
+  arg: string,
+): { kind: 'status' } | { kind: 'clear' } | { kind: 'set'; objective: string } {
+  const text = arg.trim()
+  if (!text) return { kind: 'status' }
+  if ((GOAL_CLEAR_WORDS as readonly string[]).includes(text.toLowerCase())) return { kind: 'clear' }
+  return { kind: 'set', objective: text }
+}
 
 // ─────────────────────────────── Step ───────────────────────────────
 
@@ -1517,7 +1570,7 @@ export function envelopeHeadTokens(breakdown: ContextBreakdown): number {
 
 // ─────────────────────────── 逐请求记录 ───────────────────────────
 
-export type ProviderRequestPurpose = 'turn' | 'summary'
+export type ProviderRequestPurpose = 'turn' | 'summary' | 'goal_check'
 export type ProviderRequestContentKind = 'thinking' | 'text' | 'tool_arguments' | 'other'
 
 /** 请求装配时的参数；不含正文、凭证和请求头值，不能用导出时的配置回填旧请求。 */
@@ -1560,8 +1613,9 @@ export interface ProviderRequest {
   /** 同一 turn 的第几次重试，从 0 起。与 turnIndex 一起构成唯一键。 */
   retryIndex: number
   /**
-   * 本次往返的类型：主模型的一轮（turn），或一轮之内压缩时的摘要请求（summary）。
-   * 摘要请求同样占用一个 turn 编号、计入本轮的 usage；但它发送的不是会话上下文，
+   * 本次往返的类型：主模型的一轮（turn）、一轮之内压缩时的摘要请求（summary），或一轮结束之后的
+   * 目标评估（goal_check）。摘要请求同样占用一个 turn 编号、计入本轮的 usage；目标评估挂在被评估的
+   * 一轮之下、占用其后的编号，但不计入该轮的 usage（见 `GoalCheck`）。后两种发送的都不是会话上下文，
    * 上下文锚点与命中率只统计 turn。
    */
   purpose: ProviderRequestPurpose

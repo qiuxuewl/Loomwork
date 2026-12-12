@@ -1,7 +1,7 @@
 /** 停止与压缩：停止会话的执行、停止一条后台命令或一个子 agent、手动压缩。 */
 
 import { getConversation, interruptRunningNodes, listRuns } from '@qywork/store'
-import { compactConversation } from '../run-control.ts'
+import { compactConversation, pauseWaitingGoal } from '../run-control.ts'
 import { handlers } from './handler.ts'
 import { reject } from './reject.ts'
 
@@ -21,7 +21,9 @@ export const controlCommands = handlers({
         deps.subagents.listOf(cmd.conversationId).map((entry) => entry.subagentId),
       )
       const stoppedSubagents = deps.subagents.interruptConversation(cmd.conversationId)
-      if (!stoppedRun && !stoppedSubagents) {
+      // 没有被占用而目标在等待子 agent 或后台命令：停止即停止该目标。被占用时由该轮收尾转为 paused。
+      const stoppedGoal = !stoppedRun && pauseWaitingGoal(cmd.conversationId, deps)
+      if (!stoppedRun && !stoppedSubagents && !stoppedGoal) {
         reject(deps.ws, cmd.type, 'conflict', '本轮已结束')
         return
       }

@@ -16,6 +16,7 @@ import {
   type Step,
 } from '@qywork/core'
 import { readJson, type Store, writeJson } from '../db.ts'
+import { goalChecksOfRuns } from '../goals.ts'
 import type { MessageRow, RunRow, StepRow } from '../rows.ts'
 import { shownTodos } from '../todos.ts'
 import { rowToRun } from './runs.ts'
@@ -279,6 +280,7 @@ export function listConversationHistoryPage(
     todos: shownTodos(store, conversationId) ?? [],
     workflowStarts,
     nextCursor: hasMore ? (oldest as MessageId) : null,
+    goalChecks: goalChecksOfRuns(store, runIds),
   }
 }
 

@@ -23,6 +23,20 @@ import { readJson, type Store, writeJson } from '../db.ts'
 import type { ProviderRequestRow } from '../rows.ts'
 
 /**
+ * 该轮下一个未占用的请求编号。目标评估在该轮结束之后登记请求，编号排在该轮已有的全部请求之后：
+ * 与已有编号相同时违反 `(run_id, turn_index, retry_index)` 的唯一约束。
+ */
+export function nextRequestTurnIndex(store: Store, runId: RunId): number {
+  return (
+    store.db
+      .query<{ next: number }, [string]>(
+        'SELECT COALESCE(MAX(turn_index), -1) + 1 AS next FROM provider_requests WHERE run_id = ?',
+      )
+      .get(runId)?.next ?? 0
+  )
+}
+
+/**
  * 记录一次即将发出的模型请求。
  *
  * 在装配完成之后、实际发出之前调用，因此状态为 `pending`：此时请求内容
@@ -36,7 +50,7 @@ export function openProviderRequest(
     runId: RunId
     turnIndex: number
     retryIndex: number
-    /** 缺省为主请求；摘要请求由主循环标记为 summary。 */
+    /** 缺省为主请求；摘要请求由压缩标记为 summary，目标评估标记为 goal_check。 */
     purpose?: ProviderRequestPurpose
     providerName?: string
     providerKind?: ProviderKind

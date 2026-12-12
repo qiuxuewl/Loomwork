@@ -276,8 +276,8 @@ describe('外部工具的一句用途', () => {
 describe('内置工具分档', () => {
   /**
    * 两类按需：使用率低于 1% 的通用工具（账本 60 天 2,686 次 run），以及领域工具（画布、Office、工作流）：
-   * 是否使用取决于用户的业务领域，本机近 60 天 638 个会话中约九成不使用画布工具。目标的两个工具与 stop_subagent 低于 1% 仍常驻：
-   * 进行中的目标靠 update_goal 推进，子 agent 运行时主会话须能直接停止它。
+   * 是否使用取决于用户的业务领域，本机近 60 天 638 个会话中约九成不使用画布工具。read_goal 与 stop_subagent 低于 1% 仍常驻：
+   * 用户消息发起的一轮中模型只能经 read_goal 取得完成条件，子 agent 运行时主会话须能直接停止它。
    */
   test('按需的内置工具恰为下列各项（低使用率工具、生成工具与画布、Office、工作流领域工具），通用工具与目标、停止子 agent 常驻', () => {
     const registry = new ToolRegistry()
@@ -287,7 +287,7 @@ describe('内置工具分档', () => {
       .filter((s) => s.deferred)
       .map((s) => s.name)
       .sort()
-    expect(registry.schemas()).toHaveLength(70)
+    expect(registry.schemas()).toHaveLength(69)
     expect(deferred).toEqual(
       [
         'browser_act',
@@ -344,7 +344,6 @@ describe('内置工具分档', () => {
     )
     for (const name of [
       'read_goal',
-      'update_goal',
       'stop_subagent',
       'wait_subagents',
       'read_memory',

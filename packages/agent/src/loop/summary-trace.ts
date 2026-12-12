@@ -1,4 +1,9 @@
-/** 自动与手动压缩共用的摘要请求记账。 */
+/**
+ * 一轮之外的单次模型请求的记账：自动与手动压缩的摘要请求，以及一轮结束之后的目标评估请求。
+ *
+ * 摘要请求的用量计入所属轮次（合并后写回该轮的 usage）；目标评估只累计到调用方给出的 `usage`，
+ * 不写回被评估的一轮：评估的花费单独记账（`GoalCheck`），写回后该轮的金额包含评估，二者无法分开。
+ */
 import {
   type ChatRequest,
   estimateRequestForSpec,
@@ -36,6 +41,7 @@ export function createSummaryTrace(
   adapter: LlmAdapter,
   usage: RunUsage,
   providerName?: string,
+  purpose: 'summary' | 'goal_check' = 'summary',
 ): SummaryTrace & { opened: number; merged: boolean } {
   let requestAdapter = adapter
   const requestTurns = new Map<string, number>()
@@ -56,7 +62,7 @@ export function createSummaryTrace(
         runId,
         turnIndex: index,
         retryIndex,
-        purpose: 'summary',
+        purpose,
         ...(providerName ? { providerName } : {}),
         providerKind: actualAdapter.kind,
         model: req.model,
@@ -92,7 +98,7 @@ export function createSummaryTrace(
       requestTurns.delete(requestId)
       if (u) {
         mergeUsage(usage, u, requestAdapter, settledTurn)
-        persist.saveUsage(runId, usage)
+        if (purpose === 'summary') persist.saveUsage(runId, usage)
         trace.merged = true
       }
       persist.settleRequest(

@@ -241,6 +241,7 @@ export type ClientCommand =
   | CompactCommand
   | GoalResumeCommand
   | GoalSetCommand
+  | GoalClearCommand
   | FollowUpSteerCommand
   | FollowUpDropCommand
   | CommandStopCommand
@@ -367,22 +368,27 @@ export interface GoalResumeCommand {
 }
 
 /**
- * 用户使用 `/goal` 设立目标或改写当前目标。这是设立目标的唯一入口。
- *
- * 模型没有 `create_goal`：设立目标需要在第二步就判断该任务是否需要跨轮执行，而模型在该步骤
- * 无法取得这一信息。由模型设立的目标可能在同一个 run 中即被标记为完成，自动继续不会触发，
- * 界面只显示一条未变化的目标条。
+ * 用户使用 `/goal <条件>` 设立目标或改写当前目标。这是设立目标的唯一入口，模型只能读取目标。
  *
  * 设立后立即开始一轮，与「继续」使用同一个排队入口。
  *
- * 只有 `objective` 一个参数：该循环没有轮数上限（见 `Goal` 的注释），
- * 退出条件是模型自检与用户点击停止，因此无需用户填写第二个数值。
+ * 只有 `objective` 一个参数：该循环没有轮数上限（见 `Goal` 的注释），退出条件由每轮之后的评估判定，
+ * 用户需要上限时写进条件本身。
  */
 export interface GoalSetCommand {
   type: 'goal.set'
   conversationId: ConversationId
-  /** 目标内容。空字符串由服务端拒绝，不静默忽略。 */
+  /** 完成条件。空字符串与超过 `GOAL_OBJECTIVE_MAX` 字符的条件由服务端拒绝，不静默截断。 */
   objective: string
+}
+
+/**
+ * 用户使用 `/goal clear`（或其别名）清除当前目标。清除后目标不再显示为当前目标，之后的轮次不再评估；
+ * 正在运行的一轮照常执行完毕，不被中断。
+ */
+export interface GoalClearCommand {
+  type: 'goal.clear'
+  conversationId: ConversationId
 }
 
 // ───────────────────────── 指令回执 ─────────────────────────

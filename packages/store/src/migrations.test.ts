@@ -2142,3 +2142,58 @@ VALUES ('ms_goal', 'cv', 'user', '[自动继续] 本消息由系统发出，不�
     db.close()
   })
 })
+
+describe('迁移 93：请求用途增加目标评估', () => {
+  test('存量请求行的用途逐行保留，可写入 goal_check，其他取值仍被拒绝', () => {
+    const db = dbBefore(93)
+    const insert = (id: string, turn: number, purpose: string) =>
+      db
+        .query(
+          `INSERT INTO provider_requests (id, run_id, turn_index, retry_index, model, status, payload_hash, created_at, purpose)
+           VALUES (?, 'rn', ?, 0, 'm', 'received', 'h', 0, ?)`,
+        )
+        .run(id, turn, purpose)
+    insert('pr_1', 0, 'turn')
+    insert('pr_2', 1, 'summary')
+    expect(() => insert('pr_x', 2, 'goal_check')).toThrow()
+    applyOne(db, 93)
+
+    insert('pr_3', 2, 'goal_check')
+    expect(db.query('SELECT id, purpose FROM provider_requests ORDER BY id').all()).toEqual([
+      { id: 'pr_1', purpose: 'turn' },
+      { id: 'pr_2', purpose: 'summary' },
+      { id: 'pr_3', purpose: 'goal_check' },
+    ])
+    expect(() => insert('pr_4', 3, 'other')).toThrow()
+    db.close()
+  })
+})
+
+describe('迁移 94：账本的种类增加目标评估', () => {
+  test('存量账目逐列保留，可写入 goal_check，同一轮的 run 账目仍只允许一行', () => {
+    const db = dbBefore(94)
+    const insert = (id: string, kind: string, runId: string | null) =>
+      db
+        .query(
+          `INSERT INTO usage_ledger (id, kind, run_id, conversation_id, workspace_id, model, provider, input_tokens, output_tokens, cost, occurred_at, currency)
+           VALUES (?, ?, ?, 'cv', 'ws', 'm', 'p', 10, 5, 0.5, 1, 'CNY')`,
+        )
+        .run(id, kind, runId)
+    insert('ug_1', 'run', 'rn_1')
+    insert('ug_2', 'summary', null)
+    expect(() => insert('ug_x', 'goal_check', null)).toThrow()
+    applyOne(db, 94)
+
+    insert('ug_3', 'goal_check', null)
+    expect(
+      db.query('SELECT id, kind, run_id, cost, currency FROM usage_ledger ORDER BY id').all(),
+    ).toEqual([
+      { id: 'ug_1', kind: 'run', run_id: 'rn_1', cost: 0.5, currency: 'CNY' },
+      { id: 'ug_2', kind: 'summary', run_id: null, cost: 0.5, currency: 'CNY' },
+      { id: 'ug_3', kind: 'goal_check', run_id: null, cost: 0.5, currency: 'CNY' },
+    ])
+    expect(() => insert('ug_4', 'run', 'rn_1')).toThrow()
+    expect(() => insert('ug_5', 'other', null)).toThrow()
+    db.close()
+  })
+})

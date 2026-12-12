@@ -218,6 +218,11 @@ export interface QyConfig {
    */
   idleCompactionMinTokens?: number
   /**
+   * 目标评估使用的「接口 × 模型」：每轮结束之后判定目标的完成条件是否满足（`goal/check.ts`）。
+   * 缺省时使用会话当前的接口与模型。评估每轮执行一次、不带工具，较小较快的模型即可胜任。
+   */
+  goalEvaluator?: ModelRef
+  /**
    * 数据的每日备份。默认开启（缺省或 true）：主账本与正文库每天在没有任务运行时备份一次到全局数据目录的
    * `backups/`，保留最近两份（`server` 的 `data-backup.ts`）。false 时不备份，已有的备份不删除。
    */
@@ -1340,6 +1345,18 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
       )
     } else if (!isMediaKind(stored.kind) || mediaKindOutput(stored.kind) !== output) {
       problems.push(`默认生成模型 "${ref.provider} / ${ref.model}" 不属于 ${output} 类别。`)
+    }
+  }
+
+  if (cfg.goalEvaluator !== undefined) {
+    const ref = cfg.goalEvaluator as Partial<ModelRef> | null
+    if (!ref || typeof ref.provider !== 'string' || typeof ref.model !== 'string') {
+      problems.push('目标评估模型 "goalEvaluator" 必须是 { provider, model }。')
+    } else if (!cfg.providers[ref.provider]?.models?.[ref.model]) {
+      problems.push(
+        `目标评估模型 "${ref.provider} / ${ref.model}" 不在配置中。\n` +
+          `  在设置中重新选择目标评估模型，或修改 ${configPath()} 中的 "goalEvaluator"。`,
+      )
     }
   }
 

@@ -1,23 +1,23 @@
 /**
- * 目标自动继续的端到端回归测试。**使用假 provider，不产生费用、不访问网络。**
+ * 目标循环的端到端回归测试。**使用假 provider，不产生费用、不访问网络。**
  *
- * **覆盖范围**：`run-control.ts` 的自动继续判定（`startRun` 的 finally、排队、
- * 陈旧拒绝、停止的三个出口）、用户设立目标的路径（`setGoal`）、`commands.ts` 的
- * `goal.set` 与 `goal.resume` 分支（含对子会话的拒绝）、`runs.ts` 的自动继续标记，以及 `runtime/session/turn/` 把
- * `run.error` 的正文写入 run 行的步骤（此处已有真实链路与会失败的假 provider）。
+ * **覆盖范围**：`run-control.ts` 的目标部分（每轮之后的评估与按结论停止、连续无工具调用的停止、后台工作时跳过评估
+ * 与检查提醒、出错分类与自动重试、设立 / 继续 / 清除、陈旧拒绝、中断）、`runtime/goal/check.ts` 的评估请求
+ * （输入内容、不带工具、逐请求账与花费记账）、`commands/goals.ts` 与 `commands/control.ts` 中目标相关的指令、
+ * `runs.ts` 的自动继续标记与检查提醒，以及 `runtime/session/turn/` 把 `run.error` 的正文写入 run 行的步骤。
  * 目标本身的生命周期规则由 `store/goals.test.ts` 覆盖，工具层由 `tools/goals.test.ts` 覆盖。
  *
- * **必须使用真实链路的原因。** 该功能的行为是「一轮结束之后**自动**发起下一轮」。把 `startRun`
- * 替换为桩来测试，只能验证「桩被调用」；真正容易出错的是装配：
- * 目标事件能否到达 run-control、finally 中读取的 stopReason 是否正确、
- * 下一轮的用户消息写入了什么。
+ * **必须使用真实链路的原因。** 该功能的行为是「一轮结束之后**由另一个模型评估**，再决定是否发起下一轮」。
+ * 把 `startRun` 或评估替换为桩来测试，只能验证「桩被调用」；真正容易出错的是装配：
+ * 评估请求的内容、finally 中读取的停止原因、结论落库与目标状态的先后、下一轮的用户消息写入了什么。
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { AgentEvent, ConversationId, EventEnvelope } from '@qywork/core'
+import type { AgentEvent, ConversationId, EventEnvelope, GoalCheck } from '@qywork/core'
+import { GOAL_OBJECTIVE_MAX } from '@qywork/core'
 import { until } from '@qywork/core/until.test-helper'
 import type { QyConfig } from '@qywork/runtime'
 import {
@@ -27,14 +27,24 @@ import {
   createGoal,
   currentGoal,
   getConversation,
+  listGoalChecks,
+  listProviderRequests,
   listRuns,
   Store,
   updateGoal,
   upsertWorkspace,
+  usageEntries,
 } from '@qywork/store'
 import { EventBus } from './bus.ts'
 import { handleCommand } from './commands.ts'
-import { resumeGoal, setGoal, startRun } from './run-control.ts'
+import {
+  GOAL_IDLE_LIMIT,
+  GOAL_RETRY_LIMIT,
+  resumeGoal,
+  setGoal,
+  startRun,
+  submitMessage,
+} from './run-control.ts'
 import { RunManager } from './runs.ts'
 import { SubagentRegistry } from './subagents.ts'
 
@@ -69,13 +79,13 @@ function toolTurn(name: string, args: unknown): string {
 }
 
 /** 一轮以纯文本结束的响应。 */
-function textTurn(text: string): string {
+function textTurn(text: string, tokens = usage()): string {
   return sse([
     { type: 'response.created', response: { id: 'resp_text' } },
     { type: 'response.output_text.delta', delta: text },
     {
       type: 'response.completed',
-      response: { id: 'resp_text', status: 'completed', usage: usage() },
+      response: { id: 'resp_text', status: 'completed', usage: tokens },
     },
   ])
 }
@@ -84,28 +94,38 @@ function usage() {
   return { input_tokens: 10, output_tokens: 5, input_tokens_details: { cached_tokens: 0 } }
 }
 
+/** 评估请求的用量：与轮次的用量不同，用于断言二者分开记账。 */
+const EVAL_USAGE = {
+  input_tokens: 300,
+  output_tokens: 20,
+  input_tokens_details: { cached_tokens: 0 },
+}
+
 /** 本次请求的应答方式。 */
 type Turn = (body: string) => Response | Promise<Response>
 
+/** 执行目标的模型的请求按顺序取 `script`，评估请求按顺序取 `verdicts`：两者的顺序互不影响。 */
 let script: Turn[] = []
+let verdicts: Turn[] = []
 let bodies: string[] = []
+let evalBodies: string[] = []
 
 const provider = Bun.serve({
   port: 0,
   async fetch(req) {
     const body = await req.text()
-    bodies.push(body)
-    const next = script.shift()
+    const evaluating = body.includes('你是目标评估器')
+    if (evaluating) evalBodies.push(body)
+    else bodies.push(body)
+    const next = evaluating ? verdicts.shift() : script.shift()
     /*
      * **脚本用完时返回 401，而不是再返回一句无害的文本。**
      *
-     * 循环没有轮数上限，而一条正常结束的文本响应会使服务端继续发起下一轮：脚本耗尽后，
-     * 该会话会在后台持续运行，占用后续用例的脚本，所有断言都变为竞态。
-     * 401 判定为 `auth_failed`，是**立即终止**的应答（不在 `CONTINUABLE` 中）→
-     * 目标转为 blocked → 循环停止。用例需要执行更多轮时，相应增加脚本条目。
+     * 循环没有轮数上限：脚本耗尽后若照常应答，该会话会在后台持续运行，占用后续用例的脚本。
+     * 401 判定为 `auth_failed`：一轮以它结束时目标转为 blocked（需要用户处理的错误，不自动重试）；
+     * 评估以它结束时目标同样转为 blocked。两种情况循环都立即停止。
      *
-     * 不要改为 5xx 或 400：它们归入 `provider_unavailable`，agent 循环会退避后
-     * 自动重发一次，因此脚本用完后还会再发出一次请求，`bodies` 会多出一条。
+     * 不要改为 5xx：它归入 `provider_unavailable`，agent 循环会退避后自动重发，脚本用完后还会多发出请求。
      */
     if (!next) return new Response('脚本已用完', { status: 401 })
     return next(body)
@@ -116,6 +136,13 @@ const ok =
   (payload: string): Turn =>
   () =>
     new Response(payload, { headers: SSE_HEADERS })
+
+/** 评估模型的一次应答。 */
+const verdict = (v: 'not_met' | 'met' | 'impossible', reason: string): Turn =>
+  ok(textTurn(JSON.stringify({ verdict: v, reason }), EVAL_USAGE))
+
+/** 有一次工具调用的一轮：工具调用与收尾两个请求。 */
+const workRound = (text: string): Turn[] => [ok(toolTurn('read_goal', {})), ok(textTurn(text))]
 
 // ───────────────────────── 装配 ─────────────────────────
 
@@ -146,7 +173,7 @@ beforeAll(async () => {
         kind: 'openai_responses',
         apiKey: 'sk-fake',
         baseUrl: `http://127.0.0.1:${provider.port}/v1`,
-        models: { 'deepseek-v4-flash': {} },
+        models: { 'deepseek-v4-flash': {}, 'small-judge': {} },
       },
     },
     mode: 'auto',
@@ -174,8 +201,12 @@ function deps() {
 /** 每个用例使用一条新会话与一份新脚本。 */
 function conversation(): ConversationId {
   script = []
+  verdicts = []
   bodies = []
+  evalBodies = []
   events = []
+  delete config.goalEvaluator
+  runs.goalWaitMs = 30 * 60_000
   return createConversation(store, {
     workspaceId: workspaceId as never,
     provider: 'fake',
@@ -194,10 +225,9 @@ async function waitFor(what: (e: AgentEvent) => boolean, ms = 10_000): Promise<A
 }
 
 /**
- * 等待该会话的这一轮结束，且没有待发起的自动继续。
+ * 等待该会话的这一轮与其后的评估都结束，且没有待发起的自动继续。
  *
- * 自动继续只在标记存在时排队，标记解除之后不会再发起新一轮；用例结束之前必须等待到这一步，
- * 否则本轮余下的请求会进入下一条用例的 `bodies`。
+ * 标记解除之后不会再发起新一轮；用例结束之前必须等待到这一步，否则本轮余下的请求会进入下一条用例的脚本。
  */
 async function idle(cv: ConversationId): Promise<void> {
   await until(
@@ -208,87 +238,77 @@ async function idle(cv: ConversationId): Promise<void> {
 }
 
 /**
- * 只用于确认**没有**启动下一轮。是否自动继续在本轮占位释放、`session.dispose()` 之后判定，
- * 经 setTimeout(0) 发起；判定为不继续时没有任何事件，只能留出几个周期。
+ * 只用于确认**没有**启动下一轮。是否继续在本轮占位释放之后判定，经 setTimeout(0) 发起；
+ * 判定为不继续时没有任何事件，只能留出几个周期。
  */
 async function settle(): Promise<void> {
   await Bun.sleep(120)
 }
 
-/**
- * 直接在账本中设立一个目标并设置自动继续标记，模拟「循环已开启」。
- *
- * 也可以经由真实链路执行到这一步，但每个用例都需要先完成设立目标的两轮对话。
- * 注意循环**没有轮数上限**：用例必须自行结束它（模型 complete / blocked，
- * 或构造一次非正常收尾），否则脚本用完后它会持续自动继续，占用后续用例的脚本。
- */
-function seed(cv: ConversationId) {
-  const r = createGoal(store, { conversationId: cv, objective: '慢慢做这件事' })
+/** 直接在账本中设立一个目标，不登记自动继续标记。 */
+function seed(cv: ConversationId, objective = '慢慢做这件事') {
+  const r = createGoal(store, { conversationId: cv, objective })
   if (!r.ok) throw new Error(r.message)
-  runs.arm(cv, { goalId: r.goal.id, revision: r.goal.revision })
   return r.goal
 }
 
-/**
- * 设立目标并**立即发起第一轮**：对应用户 `/goal` 的路径。
- *
- * 直接写入账本再调用 `resumeGoal`（与 `setGoal` 收尾使用同一个排队入口），
- * 用例因此可以精确控制起点，无需先模拟一次指令分发。
- */
-function startLoop(cv: ConversationId) {
-  const goal = seed(cv)
+/** 设立目标并**立即发起第一轮**：对应用户 `/goal` 的路径。 */
+function startLoop(cv: ConversationId, objective?: string) {
+  const goal = seed(cv, objective)
   const r = resumeGoal(cv, deps())
   if (!r.ok) throw new Error(r.message)
   return goal
 }
 
+function checksOf(cv: ConversationId): GoalCheck[] {
+  const goal = currentGoal(store, cv)
+  return goal ? listGoalChecks(store, goal.id) : []
+}
+
+/** 接收指令的假连接：只记录回执，不打开真实的 socket。 */
+function socket() {
+  const sent: Record<string, unknown>[] = []
+  return {
+    sent,
+    ws: {
+      data: { authed: true, id: 'c1', origin: 'cli' },
+      send: (raw: string) => sent.push(JSON.parse(raw)),
+    } as never,
+  }
+}
+
 // ───────────────────────── 用例 ─────────────────────────
 
-describe('连续执行多轮', () => {
+describe('完成由独立的评估判定', () => {
   /**
-   * 原始缺口：`agent/loop/index.ts` 的 step 循环在 **run 内**，一轮执行完毕即结束，
-   * 没有任何代码会自动发起下一轮。本用例经由**用户 `/goal` 的真实入口**：
-   * 设立目标时立即发起第一轮，第二轮的请求必须由服务端自行发出。
+   * 原始失败形状：完成由执行目标的模型调用 `update_goal(action="complete")` 宣布，判定完成的正是执行工作的同一个模型。
+   * 本用例经由用户 `/goal` 的真实入口：第一轮之后评估为未满足，服务端自行发起第二轮；第二轮之后评估为已满足，目标完成。
    */
-  test('用户设立目标 → 立即发起一轮 → 自动继续下一轮 → 模型宣布完成后停止', async () => {
+  test('每轮之后评估：未满足时自动开始下一轮，已满足时目标完成', async () => {
     const cv = conversation()
-    script = [
-      (body) => {
-        expect(body).toContain('[自动继续]')
-        expect(body).toContain('把 calc 修好')
-        return new Response(textTurn('先看一眼代码。'), { headers: SSE_HEADERS })
-      },
-      // 第二轮：模型此次读取到的 goal_id / revision 是真实值，因此用账本中的值应答。
-      (body) => {
-        const goal = currentGoal(store, cv)
-        expect(body).toContain('[自动继续]')
-        return new Response(
-          toolTurn('update_goal', {
-            goal_id: goal?.id,
-            revision: goal?.revision,
-            action: 'complete',
-          }),
-          { headers: SSE_HEADERS },
-        )
-      },
-      ok(textTurn('修好了，测试全绿。')),
-    ]
+    script = [...workRound('先看了一眼代码。'), ...workRound('测试全部通过：12 passed。')]
+    verdicts = [verdict('not_met', '尚未展示测试结果'), verdict('met', '测试输出显示全部通过')]
 
-    const set = setGoal(cv, '把 calc 修好，跑到测试全绿', deps())
-    expect(set.ok).toBe(true)
-    await waitFor((e) => e.type === 'goal' && e.goal.status === 'active')
-
-    const done = await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
-    expect(done).not.toBeNull()
-
+    expect(setGoal(cv, '把 calc 修好，跑到测试全绿', deps()).ok).toBe(true)
+    expect(await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')).not.toBeNull()
     await idle(cv)
     await settle()
-    const goal = currentGoal(store, cv)
-    expect(goal?.status).toBe('completed')
-    expect(goal?.objective).toContain('把 calc 修好')
-    // 两轮共三个请求（第一轮一个，第二轮为工具调用与收尾）。不应存在第三轮。
-    expect(bodies).toHaveLength(3)
-    expect(runs.armedOf(cv)).toBeNull()
+
+    // 两轮、两次评估，没有第三轮。
+    expect(listRuns(store, cv)).toHaveLength(2)
+    expect(evalBodies).toHaveLength(2)
+    expect(checksOf(cv).map((c) => [c.verdict, c.reason])).toEqual([
+      ['not_met', '尚未展示测试结果'],
+      ['met', '测试输出显示全部通过'],
+    ])
+    // 每次评估都发布一次，会话流据此在该轮之后显示一行。
+    const published = events.filter((e) => e.event.type === 'goal.check')
+    expect(published).toHaveLength(2)
+    // 执行目标的模型收到的提示中不再有声明完成的工具。
+    expect(bodies[0]).toContain('[自动继续]')
+    expect(bodies[0]).toContain('把 calc 修好')
+    expect(bodies[0]).not.toContain('update_goal')
+    expect(bodies[0]).toContain('评估模型')
     // 两轮的消息行都由服务端生成：来源标为 goal，界面不把它们渲染为用户气泡。
     const origins = store.db
       .query<{ origin: string | null }, [string]>(
@@ -299,182 +319,235 @@ describe('连续执行多轮', () => {
     expect(origins).toEqual(['goal', 'goal'])
     // 会话标题取目标正文，而不是系统生成的提示首行。
     expect(getConversation(store, cv)?.title).toBe('把 calc 修好，跑到测试全绿')
+    // 不改变权限模式。
+    expect(getConversation(store, cv)?.mode).toBe('auto')
   }, 20_000)
 
-  /**
-   * 同一条会话再执行一次 `/goal` 即**改写当前目标**，而不是另立第二个。
-   *
-   * 起点是一个由模型宣布受阻的目标：此后循环停止、没有 run 在运行，
-   * 正是用户会再次输入 `/goal` 的时刻。
-   */
-  test('对已停止的目标再执行一次 /goal：改写正文并继续执行，不新建目标', async () => {
+  /** 评估模型只看对话中展示的内容：输入包含条件原文与本轮的工具调用、结果与正文，且请求不带工具。 */
+  test('评估请求带完成条件与对话摘录，不带工具', async () => {
     const cv = conversation()
-    script = [
-      () => {
-        const g = currentGoal(store, cv)
-        return new Response(
-          toolTurn('update_goal', {
-            goal_id: g?.id,
-            revision: g?.revision,
-            action: 'blocked',
-            blocked_reason: '缺依赖',
-          }),
-          { headers: SSE_HEADERS },
-        )
-      },
-      ok(textTurn('先停在这。')),
-    ]
+    script = [...workRound('已运行测试，输出：ALL GREEN。')]
+    verdicts = [verdict('met', '对话中展示了 ALL GREEN')]
 
-    const first = startLoop(cv)
-    await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
+    startLoop(cv, '让测试输出 ALL GREEN')
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
     await idle(cv)
 
-    // 单独检查改写之后那一轮的脚本与请求：验证「新指令确实被执行」。
-    script = [ok(textTurn('换个方向做。'))]
-    bodies = []
-    events = []
-    expect(setGoal(cv, '改成做乙', deps()).ok).toBe(true)
-    // 该轮执行完毕后脚本即用尽，下一轮以 401 结束，循环不会留在后台运行。
-    await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
-    await idle(cv)
-
-    const second = currentGoal(store, cv)
-    // 同一个目标改写了正文，而不是另立第二个：账本中一条会话只有一个目标。
-    expect(second?.id).toBe(first.id)
-    expect(second?.objective).toBe('改成做乙')
-    // 改写之后循环确实继续执行，执行的是新指令。
-    expect(bodies[0]).toContain('改成做乙')
+    const body = JSON.parse(evalBodies[0]!) as { tools?: unknown[]; input?: unknown }
+    expect(body.tools ?? []).toEqual([])
+    const text = JSON.stringify(body.input)
+    expect(text).toContain('让测试输出 ALL GREEN')
+    expect(text).toContain('调用 read_goal')
+    expect(text).toContain('已运行测试，输出：ALL GREEN。')
+    // 执行目标的模型的请求带工具：评估请求与它不是同一种请求。
+    expect((JSON.parse(bodies[0]!) as { tools: unknown[] }).tools.length).toBeGreaterThan(0)
   }, 20_000)
 
-  /** 有一轮在运行时不允许修改目标：否则等于中途替换其正在执行的指令。 */
-  test('运行中拒绝设立目标，并给出原因', async () => {
+  test('评估为不可能满足：目标转为 blocked 并记录原因，不再继续', async () => {
     const cv = conversation()
-    const hang: { release: (() => void) | null } = { release: null }
-    script = [
-      () =>
-        new Promise<Response>((resolve) => {
-          hang.release = () => resolve(new Response(textTurn('迟到'), { headers: SSE_HEADERS }))
-        }),
-    ]
-    try {
-      await startRun(cv, '先干点别的', undefined, deps())
-      await waitFor((e) => e.type === 'run.started')
-      const r = setGoal(cv, '插进来的目标', deps())
-      expect(r.ok).toBe(false)
-      expect(r.ok === false && r.message).toContain('已有任务在执行')
-      expect(currentGoal(store, cv)).toBeNull()
-    } finally {
-      hang.release?.()
-    }
-  }, 20_000)
-
-  /**
-   * **循环不会自行停止。** 没有轮数上限：模型不宣布结束，就会持续执行下一轮。
-   *
-   * 本用例锁定这一设计决定：给循环加入静默的配额时，本用例会立即失败。
-   * 结束依靠中断，而不是等待其自行耗尽。
-   */
-  test('模型不宣布结束就持续自动继续，不存在自动上限', async () => {
-    const cv = conversation()
-    const ROUNDS = 5
-    // 状态在**每一轮内部**读取：执行完毕后再读取会产生竞态，因为脚本耗尽后下一轮立即以 401 转为 blocked。
-    const seen: (string | undefined)[] = []
-    script = Array.from({ length: ROUNDS }, (_, i) => () => {
-      seen.push(currentGoal(store, cv)?.status)
-      return new Response(textTurn(`第 ${i + 1} 次：还没做完。`), { headers: SSE_HEADERS })
-    })
+    script = [...workRound('仓库中没有 calc 模块。')]
+    verdicts = [verdict('impossible', '条件要求修改的模块不存在')]
 
     startLoop(cv)
-    // 结束依靠脚本耗尽（401 → blocked），而不是等待循环自行终止。
     await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
     await idle(cv)
+    await settle()
 
-    // 五轮均在目标 active 的状态下执行完毕，不存在默认 12 轮的上限。
-    expect(seen).toEqual(Array(ROUNDS).fill('active'))
-    expect(runs.armedOf(cv)).toBeNull()
+    const goal = currentGoal(store, cv)
+    expect(goal?.blockedCode).toBe('impossible')
+    expect(goal?.blockedReason).toBe('条件要求修改的模块不存在')
+    expect(listRuns(store, cv)).toHaveLength(1)
+  }, 20_000)
+
+  /** 无法解析的输出按未满足处理并记录原文，循环继续；下一次评估照常生效。 */
+  test('评估结果无法解析时按未满足处理并记录', async () => {
+    const cv = conversation()
+    script = [...workRound('第一轮。'), ...workRound('第二轮。')]
+    verdicts = [ok(textTurn('我觉得还差一点')), verdict('met', '完成')]
+
+    startLoop(cv)
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await idle(cv)
+
+    const [first] = checksOf(cv)
+    expect(first?.verdict).toBe('not_met')
+    expect(first?.reason).toContain('评估结果无法解析')
+    expect(first?.reason).toContain('我觉得还差一点')
+    expect(listRuns(store, cv)).toHaveLength(2)
+  }, 20_000)
+
+  /** 评估的用量单独记账：不计入被评估轮次的 usage，账本中是一行 `goal_check`。 */
+  test('评估的花费与轮次分开记录', async () => {
+    const cv = conversation()
+    script = [ok(textTurn('做完了，结果如上。'))]
+    verdicts = [verdict('met', '完成')]
+
+    startLoop(cv)
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await idle(cv)
+
+    const [run] = listRuns(store, cv)
+    // 轮次的用量只有它自己的一个请求。
+    expect(run?.usage?.inputTokens).toBe(10)
+    // 评估请求挂在被评估的一轮之下，用途为 goal_check，编号排在该轮的请求之后。
+    const requests = listProviderRequests(store, run!.id)
+    expect(requests.map((r) => [r.turnIndex, r.purpose])).toEqual([
+      [0, 'turn'],
+      [1, 'goal_check'],
+    ])
+    expect(requests[1]?.providerInputTokens).toBe(300)
+    const [check] = checksOf(cv)
+    expect([check?.inputTokens, check?.outputTokens]).toEqual([300, 20])
+    const ledger = usageEntries(store, { conversationId: cv })
+    expect(
+      ledger.filter((e) => e.kind === 'goal_check').map((e) => [e.inputTokens, e.runId]),
+    ).toEqual([[300, null]])
+  }, 20_000)
+
+  test('设置中选择的评估模型用于评估，执行的一轮仍用会话的模型', async () => {
+    const cv = conversation()
+    config.goalEvaluator = { provider: 'fake', model: 'small-judge' }
+    script = [ok(textTurn('好了。'))]
+    verdicts = [verdict('met', '完成')]
+
+    startLoop(cv)
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await idle(cv)
+
+    expect((JSON.parse(evalBodies[0]!) as { model: string }).model).toBe('small-judge')
+    expect((JSON.parse(bodies[0]!) as { model: string }).model).toBe('deepseek-v4-flash')
+    expect(checksOf(cv)[0]?.model).toBe('small-judge')
+  }, 20_000)
+
+  /**
+   * 没有固定轮数上限：只要每轮都在推进（有工具调用）且评估为未满足，就持续自动继续。
+   * 给循环加入静默的配额时，本用例会立即失败。
+   */
+  test('有工具调用的轮次评估为未满足时持续继续，不存在轮数上限', async () => {
+    const cv = conversation()
+    const ROUNDS = 5
+    script = Array.from({ length: ROUNDS }, (_, i) => workRound(`第 ${i + 1} 轮。`)).flat()
+    verdicts = Array.from({ length: ROUNDS - 1 }, () => verdict('not_met', '还没做完'))
+    verdicts.push(verdict('met', '做完了'))
+
+    startLoop(cv)
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await idle(cv)
+    expect(listRuns(store, cv)).toHaveLength(ROUNDS)
   }, 20_000)
 })
 
-describe('四条防失控规则', () => {
-  /**
-   * 用户消息优先。原始失败形状：用户插入一条消息，而已排队的自动继续仍被发出，
-   * 模型因此同时持有两条相互冲突的指令。
-   */
-  test('用户发送消息即清除自动继续标记', async () => {
+describe('停止条件', () => {
+  /** 模型不再调用工具、只反复回答时，评估一直是未满足：连续三轮后停止，交还控制权。 */
+  test('连续三轮没有调用工具且未满足：目标转为 blocked', async () => {
     const cv = conversation()
-    // 目标直接写入账本、标记手动设置：本用例验证的是「用户发言后的行为」，
-    // 如何进入循环由其他用例覆盖。
-    expect(seed(cv).status).toBe('active')
-
-    script = [ok(textTurn('收到。'))]
-    await startRun(cv, '先停一下，看看这个', undefined, deps())
-    // 必须同步清除：清除稍晚时，期间已排队的那一次仍会被发出。
-    expect(runs.armedOf(cv)).toBeNull()
-
-    await waitFor((e) => e.type === 'run.finished')
-    await idle(cv)
-    await settle()
-    // 用户发起的那一轮之后没有再自动发起新一轮。
-    expect(bodies).toHaveLength(1)
-    expect(currentGoal(store, cv)?.status).toBe('active')
-  }, 20_000)
-
-  /**
-   * 预留与陈旧拒绝。排队时记录 {goalId, revision}，实际发起前重新读取；
-   * 版本变化即丢弃本次排队。
-   */
-  test('排队期间目标被修改，本次排队作废', async () => {
-    const cv = conversation()
-    const goal = seed(cv)
-
-    // 排队之后、发起之前，目标被修改了一次（由另一端改写，或由模型修改）。
-    expect(resumeGoal(cv, deps())).toEqual({ ok: true })
-    const edited = updateGoal(store, {
-      conversationId: cv,
-      goalId: goal.id,
-      revision: goal.revision,
-      action: 'edit',
-      objective: '改成另一件事',
-    })
-    expect(edited.ok).toBe(true)
-
-    // 排队的那一次到期时比对版本，不一致即解除标记并返回，此后不会再发起。
-    await until(() => runs.armedOf(cv) === null, '排队的自动继续被判定为陈旧')
-    // 未发出任何请求：按数秒前的版本继续执行时，执行的已不是当前的目标。
-    expect(bodies).toHaveLength(0)
-    expect(runs.hasRun(cv)).toBe(false)
-  }, 20_000)
-
-  /**
-   * 不自动重试异常。**provider 的错误不会从 `session.ask` 抛出**，它被就地转换为
-   * `run.finished{stopReason:'provider_error'}`：只识别异常时，一次故障会被
-   * 判定为「正常执行完毕」并继续自动执行，把一次失败放大为一连串失败。
-   */
-  test('provider 报错之后停留在 blocked，不再自动重试', async () => {
-    const cv = conversation()
-    script = [() => new Response('boom', { status: 500 })]
+    script = Array.from({ length: GOAL_IDLE_LIMIT }, (_, i) => ok(textTurn(`说明 ${i + 1}`)))
+    verdicts = Array.from({ length: GOAL_IDLE_LIMIT }, () => verdict('not_met', '没有新进展'))
 
     startLoop(cv)
-    const blocked = await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
-    expect(blocked).not.toBeNull()
-
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
     await idle(cv)
-    const goal = currentGoal(store, cv)
-    expect(goal?.status).toBe('blocked')
-    expect(goal?.blockedCode).toBe('provider_error')
-    expect(goal?.blockedReason).toBeTruthy()
-    expect(runs.armedOf(cv)).toBeNull()
-    // 报错的那一轮之后不应再发出任何请求。
-    const after = bodies.length
     await settle()
-    expect(bodies.length).toBe(after)
+
+    expect(currentGoal(store, cv)?.blockedCode).toBe('no_tool_calls')
+    expect(listRuns(store, cv)).toHaveLength(GOAL_IDLE_LIMIT)
+    expect(checksOf(cv)).toHaveLength(GOAL_IDLE_LIMIT)
   }, 20_000)
 
-  /** 取消之后暂停，不自动重启。 */
-  test('中断本轮时目标转为 paused 并解除标记', async () => {
+  test('中间有一轮调用了工具时重新计数', async () => {
     const cv = conversation()
-    // 存放在对象上而不是独立的 `let` 变量：赋值发生在回调中，TS 的控制流分析无法识别，
-    // 独立变量在 finally 所在行会被收窄为 `never`。
+    script = [
+      ok(textTurn('说明 1')),
+      ok(textTurn('说明 2')),
+      ...workRound('动手做了一步。'),
+      ok(textTurn('说明 3')),
+      ok(textTurn('说明 4')),
+    ]
+    verdicts = [
+      verdict('not_met', '1'),
+      verdict('not_met', '2'),
+      verdict('not_met', '3'),
+      verdict('not_met', '4'),
+      verdict('met', '5'),
+    ]
+
+    startLoop(cv)
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await idle(cv)
+    expect(listRuns(store, cv)).toHaveLength(5)
+  }, 20_000)
+
+  /** 需要用户处理的错误（此处为鉴权失败）：立即停止并写明原因，不自动重试。 */
+  test('鉴权失败：目标转为 blocked，不评估、不重试', async () => {
+    const cv = conversation()
+    script = [() => new Response('bad key', { status: 401 })]
+
+    startLoop(cv)
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
+    await idle(cv)
+    await settle()
+
+    const goal = currentGoal(store, cv)
+    expect(goal?.blockedCode).toBe('auth_failed')
+    expect(goal?.blockedReason).toBeTruthy()
+    expect(bodies).toHaveLength(1)
+    expect(evalBodies).toHaveLength(0)
+  }, 20_000)
+
+  /**
+   * 其余错误保留目标并自动重新发起。原始实现的失败形状相反：任何错误都使目标转为 blocked，一次偶发的上游 400
+   * 也要用户手动继续。此处以 400（不在 agent 循环的重发表中）构造「本轮未正常结束」。
+   */
+  test('其他错误自动重新发起，成功一次后计数清零', async () => {
+    const cv = conversation()
+    const bad = () => new Response('{"error":{"message":"bad"}}', { status: 400 })
+    script = [bad, bad, ...workRound('这次成功了。')]
+    verdicts = [verdict('met', '完成')]
+
+    startLoop(cv)
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await idle(cv)
+    expect(listRuns(store, cv).map((r) => r.stopReason)).toEqual([
+      'provider_error',
+      'provider_error',
+      'completed',
+    ])
+    expect(evalBodies).toHaveLength(1)
+  }, 20_000)
+
+  test(`连续出错超过 ${GOAL_RETRY_LIMIT} 次后转为 blocked`, async () => {
+    const cv = conversation()
+    const bad = () => new Response('{"error":{"message":"bad"}}', { status: 400 })
+    script = Array.from({ length: GOAL_RETRY_LIMIT + 1 }, () => bad)
+
+    startLoop(cv)
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
+    await idle(cv)
+    await settle()
+
+    expect(listRuns(store, cv)).toHaveLength(GOAL_RETRY_LIMIT + 1)
+    expect(currentGoal(store, cv)?.blockedReason).toContain(
+      `连续 ${GOAL_RETRY_LIMIT + 1} 轮未正常结束`,
+    )
+    expect(evalBodies).toHaveLength(0)
+  }, 20_000)
+
+  /** 评估请求本身失败：目标转为 blocked 并写明评估失败，失败也作为一次评估记录。 */
+  test('评估请求失败：目标转为 blocked', async () => {
+    const cv = conversation()
+    script = [ok(textTurn('做了一些。'))]
+    verdicts = [() => new Response('no access', { status: 401 })]
+
+    startLoop(cv)
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
+    await idle(cv)
+
+    expect(currentGoal(store, cv)?.blockedCode).toBe('goal_check_failed')
+    expect(checksOf(cv).map((c) => c.verdict)).toEqual(['failed'])
+  }, 20_000)
+
+  test('中断本轮时目标转为 paused 并解除标记，不评估', async () => {
+    const cv = conversation()
     const hang: { release: (() => void) | null } = { release: null }
     script = [
       () =>
@@ -486,17 +559,12 @@ describe('四条防失控规则', () => {
 
     try {
       startLoop(cv)
-      const started = await waitFor((e) => e.type === 'run.started')
-      expect(started).not.toBeNull()
-      expect(runs.armedOf(cv)).not.toBeNull()
-
+      await waitFor((e) => e.type === 'run.started')
       runs.interruptConversation(cv)
-      const paused = await waitFor((e) => e.type === 'goal' && e.goal.status === 'paused')
-      expect(paused).not.toBeNull()
-      expect(runs.armedOf(cv)).toBeNull()
-
+      await waitFor((e) => e.type === 'goal' && e.goal.status === 'paused')
       await idle(cv)
       expect(currentGoal(store, cv)?.status).toBe('paused')
+      expect(evalBodies).toHaveLength(0)
       expect(listRuns(store, cv).at(-1)?.interruption).toMatchObject({
         source: 'user',
         ambiguousToolExecution: false,
@@ -505,45 +573,314 @@ describe('四条防失控规则', () => {
       hang.release?.()
     }
   }, 20_000)
+
+  /** 评估期间占用该会话：停止指令中止评估请求，目标转为 paused，不记录评估。 */
+  test('评估期间点击停止：目标转为 paused', async () => {
+    const cv = conversation()
+    const hang: { release: (() => void) | null } = { release: null }
+    script = [ok(textTurn('做了。'))]
+    verdicts = [
+      () =>
+        new Promise<Response>((resolve) => {
+          hang.release = () => resolve(new Response(textTurn('{}'), { headers: SSE_HEADERS }))
+        }),
+    ]
+    try {
+      startLoop(cv)
+      await until(() => evalBodies.length === 1, '评估请求已发出')
+      expect(runs.hasRun(cv)).toBe(true)
+      runs.interruptConversation(cv)
+      await waitFor((e) => e.type === 'goal' && e.goal.status === 'paused')
+      await idle(cv)
+      expect(checksOf(cv)).toEqual([])
+    } finally {
+      hang.release?.()
+    }
+  }, 20_000)
 })
 
-/**
- * 指令入口。`handleCommand` 的分支只有一行，但**未实现或被拒绝的分支不得静默 return**：
- * 静默 return 时客户端发送后无法收到任何反馈，
- * 界面上与「服务端正在处理」无法区分。
- */
-describe('goal.set 指令', () => {
-  /** 接收指令的假连接：只记录回执，不打开真实的 socket。 */
-  function socket() {
-    const sent: Record<string, unknown>[] = []
-    return {
-      sent,
-      ws: {
-        data: { authed: true, id: 'c1', origin: 'cli' },
-        send: (raw: string) => sent.push(JSON.parse(raw)),
-      } as never,
-    }
-  }
-
-  test('指令写入账本，并立即发起第一轮', async () => {
+describe('每一轮都评估', () => {
+  /**
+   * 原始失败形状：用户发送消息即解除自动继续标记，用户插话之后目标不再被评估，循环停止。
+   * 现在用户消息发起的一轮结束时同样评估，未满足时自动继续。
+   */
+  test('用户消息发起的一轮结束时评估，并继续自动循环', async () => {
     const cv = conversation()
-    // 第一轮即结束目标：留下一个运行中的循环会占用后续用例的脚本。
-    script = [
-      () => {
-        const goal = currentGoal(store, cv)
-        return new Response(
-          toolTurn('update_goal', {
-            goal_id: goal?.id,
-            revision: goal?.revision,
-            action: 'complete',
-          }),
-          { headers: SSE_HEADERS },
-        )
-      },
-      ok(textTurn('做完了。')),
-    ]
-    const sock = socket()
+    const goal = seed(cv)
+    runs.arm(cv, { goalId: goal.id, revision: goal.revision, since: 0, idleRounds: 0, failures: 0 })
+    script = [...workRound('按你说的改了。'), ...workRound('全部完成。')]
+    verdicts = [verdict('not_met', '还差一步'), verdict('met', '完成')]
 
+    await startRun(cv, '先改一下登录页', undefined, deps())
+    expect(runs.armedOf(cv)).not.toBeNull()
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await idle(cv)
+
+    const [userRound, goalRound] = listRuns(store, cv)
+    expect(checksOf(cv).map((c) => c.runId)).toEqual([userRound!.id, goalRound!.id])
+  }, 20_000)
+
+  /** 评估期间到达的消息排入队列，评估结束后先发起它，自动继续让位；那一轮结束时再评估。 */
+  test('评估期间发送的消息在评估之后发起，优先于自动继续', async () => {
+    const cv = conversation()
+    const hang: { release: (() => void) | null } = { release: null }
+    script = [...workRound('第一轮。'), ...workRound('处理了插话。')]
+    verdicts = [
+      () =>
+        new Promise<Response>((resolve) => {
+          hang.release = () =>
+            resolve(
+              new Response(textTurn(JSON.stringify({ verdict: 'not_met', reason: '未完' })), {
+                headers: SSE_HEADERS,
+              }),
+            )
+        }),
+      verdict('met', '完成'),
+    ]
+    startLoop(cv)
+    await until(() => evalBodies.length === 1, '评估请求已发出')
+    await submitMessage(cv, { id: 'm-mid', content: '顺便看看日志', steer: false }, deps())
+    expect(runs.queueOf(cv)).toHaveLength(1)
+    hang.release?.()
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await idle(cv)
+
+    const messages = store.db
+      .query<{ content: string; origin: string | null }, [string]>(
+        'SELECT content, origin FROM messages WHERE conversation_id = ? ORDER BY id',
+      )
+      .all(cv)
+    expect(messages.map((m) => m.origin)).toEqual(['goal', null])
+    expect(messages[1]?.content).toBe('顺便看看日志')
+    expect(checksOf(cv)).toHaveLength(2)
+  }, 20_000)
+})
+
+describe('后台工作', () => {
+  /**
+   * 子 agent 或后台命令仍在运行时，模型此刻的回答不是最终结果：不评估、不开始新一轮，等待回执发起的一轮。
+   * 等待超过提醒间隔时发起一轮检查；回执到达后发起的一轮结束时照常评估。
+   */
+  test('运行中的子 agent：跳过评估，到期发起检查，回执的一轮结束后评估', async () => {
+    const cv = conversation()
+    runs.goalWaitMs = 150
+    const child = new AbortController()
+    subagents.add(cv, 'sub_1', { name: '查资料', kind: 'temp', controller: child })
+    script = [...workRound('派出了子 agent。'), ok(textTurn('子 agent 还在运行，继续等待。'))]
+    try {
+      startLoop(cv)
+      await until(() => listRuns(store, cv).length === 1 && !runs.hasRun(cv), '第一轮结束')
+      await settle()
+      expect(evalBodies).toHaveLength(0)
+      expect(runs.armedOf(cv)).not.toBeNull()
+
+      // 提醒到期：发起一轮检查，该轮结束时子 agent 仍在运行，同样不评估。
+      await until(() => listRuns(store, cv).length === 2, '检查提醒发起了一轮', 5_000)
+      expect(bodies.at(-1)).toContain('分钟')
+      await until(() => !runs.hasRun(cv), '检查的一轮结束')
+      expect(evalBodies).toHaveLength(0)
+    } finally {
+      subagents.remove(cv, 'sub_1', child)
+    }
+
+    // 子 agent 结束，回执发起一轮；该轮结束时评估。
+    script = [ok(textTurn('子 agent 已返回结果，目标达成。'))]
+    verdicts = [verdict('met', '回执显示已完成')]
+    await submitMessage(
+      cv,
+      { id: 'rc_1', content: '[子 agent 回执] 查资料 已返回', steer: true, origin: 'subagent' },
+      deps(),
+    )
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await idle(cv)
+    expect(evalBodies).toHaveLength(1)
+    expect(checksOf(cv)[0]?.runId).toBe(listRuns(store, cv).at(-1)?.id)
+  }, 20_000)
+
+  /** 等待后台工作期间点击停止：没有可中断的一轮，停止即停止目标。 */
+  test('等待后台工作时停止：目标转为 paused', async () => {
+    const cv = conversation()
+    const child = new AbortController()
+    subagents.add(cv, 'sub_2', { name: '查资料', kind: 'temp', controller: child })
+    script = [...workRound('派出了子 agent。')]
+    try {
+      startLoop(cv)
+      await until(() => listRuns(store, cv).length === 1 && !runs.hasRun(cv), '第一轮结束')
+      await settle()
+      const sock = socket()
+      subagents.remove(cv, 'sub_2', child)
+      await handleCommand({ type: 'conversation.interrupt', conversationId: cv } as never, {
+        ...deps(),
+        ws: sock.ws,
+      })
+      expect(sock.sent).toHaveLength(0)
+      expect(currentGoal(store, cv)?.status).toBe('paused')
+      expect(runs.armedOf(cv)).toBeNull()
+    } finally {
+      subagents.remove(cv, 'sub_2', child)
+    }
+  }, 20_000)
+})
+
+describe('设立、清除与恢复', () => {
+  test('对已停止的目标再执行一次 /goal：改写正文并继续执行，不新建目标', async () => {
+    const cv = conversation()
+    script = [...workRound('做不了。')]
+    verdicts = [verdict('impossible', '缺依赖')]
+    const first = startLoop(cv)
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
+    await idle(cv)
+
+    script = [ok(textTurn('换个方向做完了。'))]
+    verdicts = [verdict('met', '完成')]
+    bodies = []
+    events = []
+    expect(setGoal(cv, '改成做乙', deps()).ok).toBe(true)
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await idle(cv)
+
+    const second = currentGoal(store, cv)
+    expect(second?.id).toBe(first.id)
+    expect(second?.objective).toBe('改成做乙')
+    expect(bodies[0]).toContain('改成做乙')
+  }, 20_000)
+
+  test(`完成条件超过 ${GOAL_OBJECTIVE_MAX} 字符时拒绝并说明，不写入`, async () => {
+    const cv = conversation()
+    const sock = socket()
+    await handleCommand(
+      {
+        type: 'goal.set',
+        conversationId: cv,
+        objective: '长'.repeat(GOAL_OBJECTIVE_MAX + 1),
+      } as never,
+      { ...deps(), ws: sock.ws },
+    )
+    expect(currentGoal(store, cv)).toBeNull()
+    expect(sock.sent[0]?.type).toBe('command.rejected')
+    expect(String(sock.sent[0]?.message)).toContain(String(GOAL_OBJECTIVE_MAX))
+    expect(bodies).toEqual([])
+  })
+
+  /** 清除不中断正在运行的一轮；该轮结束时不评估，也不再发起下一轮。之后的 `/goal` 新建目标。 */
+  test('运行中清除目标：本轮照常结束，不评估、不继续；再设立时新建目标', async () => {
+    const cv = conversation()
+    const hang: { release: (() => void) | null } = { release: null }
+    script = [
+      () =>
+        new Promise<Response>((resolve) => {
+          hang.release = () =>
+            resolve(new Response(textTurn('本轮做完。'), { headers: SSE_HEADERS }))
+        }),
+    ]
+    const first = startLoop(cv)
+    await until(() => hang.release !== null, '本轮的请求已到达')
+    const sock = socket()
+    await handleCommand({ type: 'goal.clear', conversationId: cv } as never, {
+      ...deps(),
+      ws: sock.ws,
+    })
+    expect(sock.sent).toHaveLength(0)
+    expect(currentGoal(store, cv)?.status).toBe('cleared')
+    hang.release?.()
+    await idle(cv)
+    await settle()
+    expect(listRuns(store, cv).at(-1)?.stopReason).toBe('completed')
+    expect(evalBodies).toHaveLength(0)
+    expect(listRuns(store, cv)).toHaveLength(1)
+
+    script = [ok(textTurn('新的目标完成。'))]
+    verdicts = [verdict('met', '完成')]
+    expect(setGoal(cv, '另一件事', deps()).ok).toBe(true)
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await idle(cv)
+    expect(currentGoal(store, cv)?.id).not.toBe(first.id)
+  }, 20_000)
+
+  test('没有目标时清除被拒绝并回复', async () => {
+    const cv = conversation()
+    const sock = socket()
+    await handleCommand({ type: 'goal.clear', conversationId: cv } as never, {
+      ...deps(),
+      ws: sock.ws,
+    })
+    expect(sock.sent.map((f) => [f.type, f.command])).toEqual([['command.rejected', 'goal.clear']])
+  })
+
+  /**
+   * 进程重启后标记为空，账本中的目标仍为 active：不自动开始任何一轮；用户在该会话中发送消息后，
+   * 该轮结束时恢复评估，计数从此刻开始。
+   */
+  test('重启后不自动开始；用户发送消息后恢复评估，计时重新开始', async () => {
+    const cv = conversation()
+    seed(cv)
+    await settle()
+    expect(bodies).toEqual([])
+    expect(runs.armedOf(cv)).toBeNull()
+
+    script = [...workRound('继续做。')]
+    verdicts = [verdict('not_met', '还没完')]
+    const before = Date.now()
+    await startRun(cv, '接着做', undefined, deps())
+    await until(() => evalBodies.length === 1, '用户的一轮结束后评估')
+    // 未满足：自动继续的下一轮按目标发起；脚本用完后以 401 结束，目标转为 blocked。
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
+    await idle(cv)
+    expect(checksOf(cv)).toHaveLength(1)
+    // 用户的一轮是两个请求（工具调用与收尾），其后是自动继续的一轮。
+    expect(bodies[2]).toContain('[自动继续]')
+    // 计时从接管时刻开始：评估之后的标记记录在用户的一轮结束时登记。
+    expect(checksOf(cv)[0]!.createdAt).toBeGreaterThanOrEqual(before)
+  }, 20_000)
+
+  test('运行中拒绝设立目标，并给出原因', async () => {
+    const cv = conversation()
+    const hang: { release: (() => void) | null } = { release: null }
+    script = [
+      () =>
+        new Promise<Response>((resolve) => {
+          hang.release = () => resolve(new Response(textTurn('迟到'), { headers: SSE_HEADERS }))
+        }),
+    ]
+    try {
+      await startRun(cv, '先干点别的', undefined, deps())
+      await until(() => hang.release !== null, '本轮的请求已到达')
+      const r = setGoal(cv, '插进来的目标', deps())
+      expect(r.ok).toBe(false)
+      expect(r.ok === false && r.message).toContain('已有任务在执行')
+      expect(currentGoal(store, cv)).toBeNull()
+    } finally {
+      hang.release?.()
+    }
+    await until(() => !runs.hasRun(cv), '本轮结束')
+  }, 20_000)
+
+  /** 预留与陈旧拒绝：排队时记录版本，实际发起前重新读取，版本变化即丢弃本次排队。 */
+  test('排队期间目标被修改，本次排队作废', async () => {
+    const cv = conversation()
+    const goal = seed(cv)
+    expect(resumeGoal(cv, deps())).toEqual({ ok: true })
+    const edited = updateGoal(store, {
+      conversationId: cv,
+      goalId: goal.id,
+      revision: goal.revision,
+      action: 'edit',
+      objective: '改成另一件事',
+    })
+    expect(edited.ok).toBe(true)
+    await settle()
+    expect(bodies).toHaveLength(0)
+    expect(runs.hasRun(cv)).toBe(false)
+    runs.disarm(cv)
+  }, 20_000)
+})
+
+describe('goal 指令', () => {
+  test('goal.set 写入账本并立即发起第一轮，接受时没有回执', async () => {
+    const cv = conversation()
+    script = [ok(textTurn('做完了。'))]
+    verdicts = [verdict('met', '完成')]
+    const sock = socket()
     await handleCommand(
       { type: 'goal.set', conversationId: cv, objective: '把测试跑绿' } as never,
       {
@@ -552,23 +889,18 @@ describe('goal.set 指令', () => {
       },
     )
     await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
-
     await idle(cv)
     expect(currentGoal(store, cv)?.objective).toBe('把测试跑绿')
-    // 指令被接受时不应有回执：回执只在拒绝时发送。
     expect(sock.sent).toHaveLength(0)
   }, 20_000)
 
-  /** 空正文被账本拒绝，原因必须**返回给客户端**，不能只停留在服务端。 */
   test('空正文被拒绝，且拒绝有回执', async () => {
     const cv = conversation()
     const sock = socket()
-
     await handleCommand({ type: 'goal.set', conversationId: cv, objective: '   ' } as never, {
       ...deps(),
       ws: sock.ws,
     })
-
     expect(currentGoal(store, cv)).toBeNull()
     expect(sock.sent).toHaveLength(1)
     expect(sock.sent[0]?.type).toBe('command.rejected')
@@ -592,10 +924,7 @@ describe('goal.set 指令', () => {
 
     await handleCommand(
       { type: 'goal.set', conversationId: child, objective: '再派发一次' } as never,
-      {
-        ...deps(),
-        ws: sock.ws,
-      },
+      { ...deps(), ws: sock.ws },
     )
     expect(currentGoal(store, child)).toBeNull()
 
@@ -605,7 +934,6 @@ describe('goal.set 指令', () => {
       ...deps(),
       ws: sock.ws,
     })
-    // 拒绝是同步的；被接受的继续会经 setTimeout(0) 发起，留出几个周期确认没有发起。
     await settle()
 
     expect(sock.sent.map((f) => [f.type, f.command, f.reason])).toEqual([
@@ -617,7 +945,8 @@ describe('goal.set 指令', () => {
     expect(bodies).toEqual([])
   })
 
-  test('顶层会话不受该检查影响：经指令继续目标照常发起一轮', async () => {
+  /** resume **自行发起一轮**，不能等待下一次其他 run 收尾。 */
+  test('goal.resume 把目标转回 active 并立即发起一轮', async () => {
     const cv = conversation()
     const goal = seed(cv)
     expect(
@@ -628,18 +957,8 @@ describe('goal.set 指令', () => {
         action: 'pause',
       }).ok,
     ).toBe(true)
-    runs.disarm(cv)
-    // 本轮即结束目标：循环没有上限，不结束时会持续占用后续用例的脚本。
-    script = [
-      () => {
-        const g = currentGoal(store, cv)
-        return new Response(
-          toolTurn('update_goal', { goal_id: g?.id, revision: g?.revision, action: 'complete' }),
-          { headers: SSE_HEADERS },
-        )
-      },
-      ok(textTurn('做完了。')),
-    ]
+    script = [ok(textTurn('做完了。'))]
+    verdicts = [verdict('met', '完成')]
     const sock = socket()
 
     await handleCommand({ type: 'goal.resume', conversationId: cv } as never, {
@@ -649,30 +968,30 @@ describe('goal.set 指令', () => {
     await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
     await idle(cv)
     expect(sock.sent).toHaveLength(0)
+    expect(bodies[0]).toContain('[自动继续]')
     expect(bodies[0]).toContain('慢慢做这件事')
   }, 20_000)
+
+  test('会话正忙时继续被拒绝，不排入第二轮', () => {
+    const cv = conversation()
+    runs.reserve(cv, new AbortController())
+    const r = resumeGoal(cv, deps())
+    expect(r.ok).toBe(false)
+    runs.release(cv)
+  })
+
+  test('没有目标时继续明确说明没有目标', () => {
+    const cv = conversation()
+    expect(resumeGoal(cv, deps())).toEqual({ ok: false, message: '该会话没有目标' })
+  })
 })
 
 /**
- * 停止按钮。
- *
- * 按会话中断返回 `boolean`，指令入口必须把它作为应答返回。丢弃该返回值时问题最难排查：
- * 用户点击停止后按钮无响应、运行状态持续、没有任何日志，
+ * 停止按钮。按会话中断返回 `boolean`，指令入口必须把它作为应答返回：丢弃该返回值时，
  * 「服务端正在处理」与「该指令无人处理」在界面上完全相同。
  */
 describe('conversation.interrupt 指令', () => {
-  function socket() {
-    const sent: Record<string, unknown>[] = []
-    return {
-      sent,
-      ws: {
-        data: { authed: true, id: 'c1', origin: 'cli' },
-        send: (raw: string) => sent.push(JSON.parse(raw)),
-      } as never,
-    }
-  }
-
-  test('会话没有运行中的 run 时必须拒绝，不能静默', async () => {
+  test('会话没有运行中的 run、也没有目标在等待时必须拒绝，不能静默', async () => {
     const sock = socket()
     await handleCommand({ type: 'conversation.interrupt', conversationId: 'cv_idle' } as never, {
       ...deps(),
@@ -700,74 +1019,15 @@ describe('conversation.interrupt 指令', () => {
   })
 })
 
-describe('用户点击继续', () => {
-  /**
-   * resume **自行发起一轮**，不能等待下一次其他 run 收尾：届时用户已等待了
-   * 不确定的时长，而界面上没有任何变化。
-   */
-  test('resume 把目标转回 active 并立即发起一轮', async () => {
-    const cv = conversation()
-    const goal = seed(cv)
-    const paused = updateGoal(store, {
-      conversationId: cv,
-      goalId: goal.id,
-      revision: goal.revision,
-      action: 'pause',
-    })
-    expect(paused.ok).toBe(true)
-    runs.disarm(cv)
-
-    // 本轮即结束目标：循环没有上限，不结束时会持续占用后续用例的脚本。
-    script = [
-      () => {
-        const g = currentGoal(store, cv)
-        return new Response(
-          toolTurn('update_goal', {
-            goal_id: g?.id,
-            revision: g?.revision,
-            action: 'complete',
-          }),
-          { headers: SSE_HEADERS },
-        )
-      },
-      ok(textTurn('做完了。')),
-    ]
-    expect(resumeGoal(cv, deps())).toEqual({ ok: true })
-
-    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
-    await idle(cv)
-    expect(bodies[0]).toContain('[自动继续]')
-    expect(bodies[0]).toContain('慢慢做这件事')
-    expect(runs.armedOf(cv)).toBeNull()
-  }, 20_000)
-
-  test('会话正忙时拒绝，不排入第二轮', () => {
-    const cv = conversation()
-    runs.reserve(cv, new AbortController())
-    const r = resumeGoal(cv, deps())
-    expect(r.ok).toBe(false)
-    runs.release(cv)
-  })
-
-  test('没有目标时明确说明没有目标', () => {
-    const cv = conversation()
-    const r = resumeGoal(cv, deps())
-    expect(r).toEqual({ ok: false, message: '该会话没有目标' })
-  })
-})
-
 /**
  * 报错正文写入账本。覆盖 `runtime/session/turn/drive.ts` 接收 `run.error` 的步骤。
  *
- * **原始失败形状**：一条 `stop_reason = 'provider_error'` 的 run，账本中的
- * `error_message` 为 `null`：两列自建表起即存在、`RunRecord` 也一直输出它们，
- * 但从未有代码写入。刷新之后「停止原因」只显示「模型服务出错」，
- * 连接失败、key 错误、上下文已满三种情形无法区分。
+ * **原始失败形状**：一条 `stop_reason = 'provider_error'` 的 run，账本中的 `error_message` 为 `null`：
+ * 刷新之后「停止原因」只显示「模型服务出错」，连接失败、key 错误、上下文已满三种情形无法区分。
  */
 describe('报错正文写入账本', () => {
   test('provider 报错的那一轮，error_message 与 error_code 都能读取', async () => {
     const cv = conversation()
-    // 脚本为空时假 provider 返回 401，即一次真实的 provider 失败。
     await startRun(cv, '随便说点什么', undefined, deps())
     await waitFor((e) => e.type === 'run.finished')
 

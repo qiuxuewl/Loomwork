@@ -5,26 +5,10 @@
  * 发现：两条路径都能产出摘要，无法判断口径已经不同。
  */
 
-import {
-  concurrencyRejected,
-  type SendOutcome,
-  type Summarizer,
-  sendLane,
-  sendLimiter,
-  transientErrorCode,
-} from '@qywork/agent'
-import {
-  buildAdapter,
-  type ChatRequest,
-  estimateText,
-  failureDiagnostics,
-  ProviderError,
-  type ProviderEvent,
-  type ProviderProfile,
-  type ProviderUsage,
-  providerContentKind,
-} from '@qywork/ai'
-import { type EffortLevel, log, RESEND_LIMIT, resendDelay, waitOrAbort } from '@qywork/core'
+import type { Summarizer } from '@qywork/agent'
+import { buildAdapter, type ChatRequest, estimateText, type ProviderProfile } from '@qywork/ai'
+import type { EffortLevel } from '@qywork/core'
+import { sendPlainRequest } from './plain-request.ts'
 import { summaryReferences } from './summary-references.ts'
 
 export interface SummarizerOptions {
@@ -45,18 +29,14 @@ export interface SummarizerOptions {
  * 思考档位遵循用户选择：用户已选择时原样继承，未选择时省略该字段、沿用模型默认值。
  * 摘要任务不得为提速而在后台降低用户选择的档位，也不得发送关闭思考的参数。
  *
- * 不设时限，与主请求相同：响应结束由传输层判定（`ai` 的 `traceFetch`）。不要另设总时长或静默上限：
- * 慢速或长时间思考的摘要并非无响应，中止它等于作废一次已经计费的正常调用。
- *
- * 发出前取得与主请求同一个在途名额（`sendLimiter`）：第三方接口的并发按请求方计算，
- * 绕过名额的请求在第三方接口饱和时不排队，收到的并发拒绝也不会收紧上限。
+ * 发送、重发与记账规则与目标评估相同，见 `plain-request.ts`。
  *
  * 预算单位是 token，直接作为 `max_tokens` 申报。以 `max_tokens` 结束的调用返回
  * null：不完整的摘要比没有摘要更有害，因为它在形式上是完整的。
  */
 export function makeSummarizer(opts: SummarizerOptions): Summarizer {
   return async (prompt, budgetTokens, trace) => {
-    let preparationStartedAt = Date.now()
+    const preparationStartedAt = Date.now()
     const profile = opts.profile()
     const adapter = buildAdapter(profile)
     const selectedEffort = opts.effort?.()
@@ -90,110 +70,30 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
       ...(opts.signal ? { signal: opts.signal } : {}),
     }
     if (!trace) throw new Error('摘要请求缺少会话记账上下文')
-    /*
-     * 暂时故障（连接失败、空闲超时、上游暂时不可用、限流）按主请求的同一规则重发：同一失败码集合
-     * （`transientErrorCode`）、同一次数上限与退避（`RESEND_LIMIT`、`resendDelay`）。不重发时，一次 503
-     * 即导致手动压缩只完成收纳、摘要未完成，而同一时刻的主请求会自行恢复。
-     */
-    for (let resends = 0; ; resends++) {
-      let text = ''
-      let done: Extract<ProviderEvent, { type: 'done' }> | undefined
-      let usage: ProviderUsage | null = null
-      const requestId = trace.open(req, adapter, resends)
-      // 请求登记晚于提示词处理；按请求号补充准备起点，其余时刻取自逐请求账本。
-      log.info('compaction', '摘要请求准备计时', { requestId, preparationStartedAt })
-      let providerEvents = 0
-      let lastEventAt = Date.now()
-      // 在账本行写入之后、发出之前取得名额，排队时间不计入发出时刻。规则与主请求相同（`attempt.ts`）。
-      let release: ((outcome: SendOutcome) => void) | null = null
-      try {
-        const granted = await sendLimiter.acquire(
-          sendLane(adapter),
-          opts.signal ?? new AbortController().signal,
-        )
-        release = granted
-        for await (const ev of adapter.stream(req)) {
-          // 适配器在请求体装配完成后、调用传输层前报告 request_prepared。
-          if (ev.type === 'request_prepared') {
-            trace.sent(requestId)
-            continue
-          }
-          if (ev.type === 'response_started') {
-            trace.headers(requestId, ev.headersAt, ev.cloudRequestId ?? null)
-            continue
-          }
-          providerEvents++
-          lastEventAt = Date.now()
-          if (providerEvents === 1) trace.firstEvent(requestId)
-          const kind = providerContentKind(ev)
-          if (kind !== null && 'at' in ev) trace.content(requestId, ev.at, kind)
-          if (ev.type === 'text_delta') text += ev.delta
-          else if (ev.type === 'done') done = ev
-          else if (ev.type === 'usage') {
-            usage = ev.usage
-          }
-        }
-        granted('completed')
-      } catch (err) {
-        release?.(concurrencyRejected(err) ? 'concurrency_rejected' : 'failed')
-        const pe = err instanceof ProviderError ? err : null
-        const aborted = opts.signal?.aborted === true
-        // 非 2xx 响应的响应头不经过 `response_started`，其时刻只记录在传输读数中。规则与主请求相同。
-        if (pe?.transport?.headersAt != null) {
-          trace.headers(requestId, pe.transport.headersAt, pe.transport.cloudRequestId ?? null)
-        }
-        // 与主请求使用同一套终态：被拒绝为 rejected，其余情况（流被截断、中断、连接断开）均为 uncertain。
-        trace.settle(
-          requestId,
-          pe?.rejected ? 'rejected' : 'uncertain',
-          pe?.usage ?? usage,
-          aborted ? null : (pe?.code ?? 'internal_error'),
-          done?.rawStopReason,
-          aborted ? null : err instanceof Error ? err.message : String(err),
-        )
-        const transient = !aborted && pe !== null && transientErrorCode(pe.code)
-        const resend = transient && resends < RESEND_LIMIT
-        const backoffMs = resend ? resendDelay(resends, pe.retryAfterMs) : null
-        const at = resend ? Date.now() : null
-        trace.diagnostic(requestId, {
-          ...failureDiagnostics(err),
-          providerEvents,
-          silentMs: Math.max(0, Date.now() - lastEventAt),
-          assistantChars: text.length,
-          toolCallCount: 0,
-          retry: {
-            decision: aborted
-              ? 'interrupted'
-              : resend
-                ? 'resend'
-                : transient
-                  ? 'limit_exhausted'
-                  : 'not_retryable',
-            attempt: resend ? resends + 1 : null,
-            max: RESEND_LIMIT,
-            backoffMs,
-            at,
-          },
-        })
-        if (!resend || backoffMs === null) throw err
-        await (opts.sleep ?? waitOrAbort)(backoffMs, opts.signal ?? new AbortController().signal)
-        if (opts.signal?.aborted) throw err
-        preparationStartedAt = Date.now()
-        continue
-      }
-
-      const completedNormally =
-        !!done && (done.stopReason === 'end_turn' || done.stopReason === 'stop_sequence')
-      const restored = completedNormally ? references.restore(text.trim()) : ''
-      const summaryTextTokens = restored ? estimateText(restored, adapter.spec.density) : null
-      trace.settle(requestId, 'received', usage, null, done?.rawStopReason, null, summaryTextTokens)
-      if (!done || done.stopReason === 'max_tokens') return null
-      if (done.stopReason !== 'end_turn' && done.stopReason !== 'stop_sequence') {
-        throw new Error(
-          done.refusal?.explanation || `摘要未完成：${done.rawStopReason || done.stopReason}`,
-        )
-      }
-      return restored || null
+    // 复原与估算只取正常结束的摘要：被截断或中途失败的正文不写入摘要长度统计。
+    const restoredOf = (text: string, done: { stopReason: string } | undefined) =>
+      done && (done.stopReason === 'end_turn' || done.stopReason === 'stop_sequence')
+        ? references.restore(text.trim())
+        : ''
+    const { text, done } = await sendPlainRequest({
+      adapter,
+      req,
+      trace,
+      ...(opts.signal ? { signal: opts.signal } : {}),
+      ...(opts.sleep ? { sleep: opts.sleep } : {}),
+      log: { scope: 'compaction', preparation: '摘要请求准备计时' },
+      preparationStartedAt,
+      textTokens: (body, end) => {
+        const restored = restoredOf(body, end)
+        return restored ? estimateText(restored, adapter.spec.density) : null
+      },
+    })
+    if (!done || done.stopReason === 'max_tokens') return null
+    if (done.stopReason !== 'end_turn' && done.stopReason !== 'stop_sequence') {
+      throw new Error(
+        done.refusal?.explanation || `摘要未完成：${done.rawStopReason || done.stopReason}`,
+      )
     }
+    return restoredOf(text, done) || null
   }
 }

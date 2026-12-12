@@ -605,7 +605,7 @@ describe('工具说明不另写收尾方式', () => {
       'desktop_windows',
       'desktop_act',
       'write_todos',
-      'update_goal',
+      'read_goal',
     ]) {
       expect(specs.some((s) => s.name === name)).toBe(true)
     }

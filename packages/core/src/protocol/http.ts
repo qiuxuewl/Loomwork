@@ -19,6 +19,8 @@ import type {
   ContextOmitted,
   Currency,
   FileChange,
+  Goal,
+  GoalCheck,
   Message,
   MessageOrigin,
   ProviderRequestContentKind,
@@ -105,6 +107,21 @@ export interface ConversationHistoryPage {
    */
   earlierTurns: ConversationTurnRef[]
   nextCursor: MessageId | null
+  /** 本页轮次的目标评估，按评估顺序。会话流在被评估轮次的收尾读数之后各显示一行。 */
+  goalChecks: GoalCheck[]
+}
+
+/**
+ * 会话的当前目标与评估记录（`GET /api/conversations/:id/goal`）。
+ *
+ * `checks` 是当前目标的全部评估，按评估顺序；没有目标时为空。`runningSince` 是本进程中该目标本次
+ * 运行的开始时刻（设定、继续，或重启后用户在该会话中发送消息的时刻），未在运行时为 null。
+ * 不带参数的 `/goal` 据此显示已运行时长、评估次数与评估用量：运行中只统计该时刻之后的评估。
+ */
+export interface ConversationGoalResponse {
+  goal: Goal | null
+  checks: GoalCheck[]
+  runningSince: number | null
 }
 
 export interface ConversationHistoryPageResponse extends ConversationHistoryPage {

@@ -133,6 +133,22 @@ test('保存的默认权限原样读取，非法权限值不能通过校验', as
   }
 })
 
+/** 目标评估模型指向配置中不存在的模型时拒绝保存：评估在每轮之后才发出，到那时才报错时目标已停在评估失败。 */
+test('目标评估模型须指向配置中已有的接口与模型', () => {
+  expect(
+    diagnoseConfig(cfg({ goalEvaluator: { provider: 'ds', model: 'deepseek-v4-flash' } })),
+  ).toEqual([])
+  expect(diagnoseConfig(cfg({ goalEvaluator: { provider: 'ds', model: 'gone' } }))[0]).toContain(
+    '目标评估模型 "ds / gone" 不在配置中',
+  )
+  expect(
+    diagnoseConfig(cfg({ goalEvaluator: { provider: 'none', model: 'deepseek-v4-flash' } })),
+  ).toHaveLength(1)
+  expect(diagnoseConfig(cfg({ goalEvaluator: 'ds/deepseek-v4-flash' as never }))[0]).toContain(
+    '必须是 { provider, model }',
+  )
+})
+
 test('生成型号只能保存对应型号或云端规格，协议须为有效值', () => {
   const bad = (spec: unknown, kind = 'openai_videos') =>
     diagnoseConfig(

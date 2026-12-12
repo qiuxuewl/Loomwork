@@ -1,16 +1,33 @@
 /**
- * 目标账本的行为回归。覆盖范围：`goals.ts`（生命周期、乐观锁、回放校验），
- * 以及迁移 22 创建的 `goal_events` 表。
+ * 目标账本的行为回归。覆盖范围：`goals.ts`（生命周期、乐观锁、回放校验、完成条件的校验、评估记录），
+ * 以及迁移 22 创建的 `goal_events` 表与迁移 92 创建的 `goal_checks` 表。
  *
  * 此处锁定的是行为：谁能修改、修改后的状态、数据损坏时是否报错。
  * 自动继续循环一侧（何时由谁调用这些函数）的测试位于 `server/goal-loop.test.ts`。
  */
 
 import { describe, expect, test } from 'bun:test'
+import { GOAL_OBJECTIVE_MAX, type RunId } from '@qywork/core'
 import { Store } from './db.ts'
-import { createGoal, currentGoal, updateGoal } from './goals.ts'
+import {
+  createGoal,
+  currentGoal,
+  goalChecksOfRuns,
+  listGoalChecks,
+  recordGoalCheck,
+  updateGoal,
+} from './goals.ts'
 import { createConversation } from './repos/conversations.ts'
+import { createRun, finishRun } from './repos/runs.ts'
 import { upsertWorkspace } from './repos/workspaces.ts'
+
+function getWorkspaceId(store: Store, conversationId: string) {
+  return store.db
+    .query<{ workspace_id: string }, [string]>(
+      'SELECT workspace_id FROM conversations WHERE id = ?',
+    )
+    .get(conversationId)!.workspace_id as never
+}
 
 function fresh() {
   const store = new Store({ path: ':memory:' })
@@ -76,7 +93,7 @@ describe('创建目标', () => {
 
 describe('修改目标', () => {
   /**
-   * 原始失败形状：模型持有的 revision 是几轮之前读取的，按它提交会静默覆盖
+   * 原始失败形状：写入方持有的 revision 是此前读取的，按它提交会静默覆盖
    * 中间的暂停：用户点击了停止，循环却继续运行。
    */
   test('以旧 revision 提交时直接拒绝，账本不发生任何改动', () => {
@@ -202,6 +219,130 @@ describe('修改目标', () => {
     expect(resumed.goal.status).toBe('active')
     expect(resumed.goal.blockedReason).toBeNull()
     expect(resumed.goal.blockedCode).toBeNull()
+    store.close()
+  })
+})
+
+describe('清除与完成条件的校验', () => {
+  /** 清除与完成都是终态，二者含义不同：清除不表示条件已满足。清除之后可以设立新目标。 */
+  test('cleared 是终态：清除后无法恢复，可以新建目标', () => {
+    const { store, conversationId } = fresh()
+    const goal = seed(store, conversationId)
+    const cleared = updateGoal(store, {
+      conversationId,
+      goalId: goal.id,
+      revision: goal.revision,
+      action: 'clear',
+    })
+    expect(cleared.ok && cleared.goal.status).toBe('cleared')
+    if (!cleared.ok) return
+    const back = updateGoal(store, {
+      conversationId,
+      goalId: goal.id,
+      revision: cleared.goal.revision,
+      action: 'resume',
+    })
+    expect(back.ok).toBe(false)
+    if (!back.ok) expect(back.code).toBe('illegal_transition')
+
+    const next = createGoal(store, { conversationId, objective: '另一件事' })
+    expect(next.ok && next.goal.id).not.toBe(goal.id)
+    store.close()
+  })
+
+  test(`完成条件超过 ${GOAL_OBJECTIVE_MAX} 字符时创建与改写都拒绝，并写明上限`, () => {
+    const { store, conversationId } = fresh()
+    const long = 'x'.repeat(GOAL_OBJECTIVE_MAX + 1)
+    const created = createGoal(store, { conversationId, objective: long })
+    expect(created.ok).toBe(false)
+    if (!created.ok) {
+      expect(created.code).toBe('objective_too_long')
+      expect(created.message).toContain(String(GOAL_OBJECTIVE_MAX))
+    }
+    expect(currentGoal(store, conversationId)).toBeNull()
+
+    // 正好等于上限时接受；按字符计，不按 UTF-16 码元计。
+    const goal = seed(store, conversationId)
+    const edited = updateGoal(store, {
+      conversationId,
+      goalId: goal.id,
+      revision: goal.revision,
+      action: 'edit',
+      objective: '😀'.repeat(GOAL_OBJECTIVE_MAX),
+    })
+    expect(edited.ok).toBe(true)
+    if (!edited.ok) return
+    const tooLong = updateGoal(store, {
+      conversationId,
+      goalId: goal.id,
+      revision: edited.goal.revision,
+      action: 'edit',
+      objective: long,
+    })
+    expect(tooLong.ok).toBe(false)
+    store.close()
+  })
+})
+
+describe('评估记录', () => {
+  /** 评估记录不写入 `goal_events`：未满足的评估每轮一次，写入时 revision 每轮递增，排队的下一轮会被判为陈旧。 */
+  test('记录评估不改变目标的 revision；按目标与按轮次读取都按评估顺序', () => {
+    const { store, conversationId } = fresh()
+    const goal = seed(store, conversationId)
+    const run = (n: number) => {
+      const id = createRun(store, {
+        conversationId,
+        workspaceId: getWorkspaceId(store, conversationId),
+        provider: 'p',
+        model: 'm',
+        clientRequestId: `r${n}`,
+        userMessageId: null,
+        messageIdUpperBound: null,
+        contextSnapshot: [],
+      }).id
+      finishRun(store, id, { status: 'done', stopReason: 'completed' })
+      return id
+    }
+    const [r1, r2] = [run(1), run(2)]
+    const record = (runId: RunId, verdict: 'not_met' | 'met', reason: string) =>
+      recordGoalCheck(store, {
+        goalId: goal.id,
+        conversationId,
+        runId,
+        verdict,
+        reason,
+        provider: 'p',
+        model: 'judge',
+        inputTokens: 100,
+        outputTokens: 10,
+        cachedTokens: null,
+        cost: 0.01,
+        currency: 'USD',
+      })
+    record(r1, 'not_met', '还差测试')
+    record(r2, 'met', '测试通过')
+
+    expect(currentGoal(store, conversationId)?.revision).toBe(goal.revision)
+    expect(listGoalChecks(store, goal.id).map((c) => [c.runId, c.verdict, c.reason])).toEqual([
+      [r1, 'not_met', '还差测试'],
+      [r2, 'met', '测试通过'],
+    ])
+    expect(goalChecksOfRuns(store, [r2]).map((c) => c.reason)).toEqual(['测试通过'])
+    expect(goalChecksOfRuns(store, [])).toEqual([])
+    store.close()
+  })
+
+  test('评估结论只允许四种取值', () => {
+    const { store, conversationId } = fresh()
+    const goal = seed(store, conversationId)
+    expect(() =>
+      store.db
+        .query(
+          `INSERT INTO goal_checks (id, goal_id, conversation_id, run_id, verdict, reason, provider, model, created_at)
+           VALUES ('gc_x', ?, ?, 'rn_x', 'maybe', 'r', 'p', 'm', 0)`,
+        )
+        .run(goal.id, conversationId),
+    ).toThrow()
     store.close()
   })
 })

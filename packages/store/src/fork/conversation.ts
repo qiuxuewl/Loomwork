@@ -13,7 +13,7 @@ import {
 } from '@qywork/core'
 import type { ContentStore } from '../content.ts'
 import { readJson, type Store, writeJson } from '../db.ts'
-import { forkGoalEvents } from '../goals.ts'
+import { forkGoalChecks, forkGoalEvents } from '../goals.ts'
 import {
   createConversation,
   getConversation,
@@ -107,6 +107,7 @@ export function forkConversation(
     for (const m of messages) copyMessage(store, refs, m, mapPath)
     const root = pairs[0]!.target
     for (const r of runs) copyRun(store, refs, r, root.createdAt)
+    for (const { source, target } of pairs) forkGoalChecks(store, source.id, target.id, refs.ids)
     // 文件变更按步骤的写入顺序折叠，父子轮次可能交错；勿按轮次分组写入。
     const stepOf = db.query<StepRow, [string]>('SELECT * FROM steps WHERE id=?')
     for (const { id } of stepRows)
