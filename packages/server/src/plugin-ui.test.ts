@@ -1,6 +1,6 @@
 /**
  * 覆盖 `plugin-ui.ts`：已安装工作台的列出（只列能打开的页面）与页面文件服务（随机段、越界路径、沙箱响应头），
- * 以及 `api/plugins.ts` 中工作台调用接口在插件未加载、未声明工具、参数不合法时的结果。
+ * 以及 `api/plugins.ts` 中工作台调用接口在插件加载失败、未声明工具、参数不合法时的结果。
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
@@ -104,25 +104,28 @@ describe('工作台', () => {
     }
   })
 
-  test('调用接口：参数不合法 422，插件不存在或未声明该工具 404，安装晚于扩展加载时 409', async () => {
+  test('调用接口：参数不合法 422，插件不存在或未声明该工具 404，已安装而加载失败时 409', async () => {
     const call = async (path: string, body: unknown) => {
       const url = new URL(`http://x${path}`)
       const req = new Request(url.href, { method: 'POST', body: JSON.stringify(body) })
       return handlePluginsApi(url, req, { workspaceRoot: plugins } as unknown as ApiRequestDeps)
     }
-    // 先持有一份扩展：服务端对启动项目常驻持有，此后安装的插件不在这份扩展中。
+    // 先持有一份扩展：服务端对启动项目常驻持有，此后安装的插件在下一次取得扩展时加载。
     const lease = await acquireExtensions(plugins)
     try {
       await install('dev.demo', [], {})
       expect((await call('/api/plugins/dev.demo/call', { args: {} }))?.status).toBe(422)
       expect((await call('/api/plugins/dev.demo/call', { tool: 'x', args: [] }))?.status).toBe(422)
       expect((await call('/api/plugins/dev.none/call', { tool: 'x' }))?.status).toBe(404)
-      const notLoaded = await call('/api/plugins/dev.demo/call', { tool: 'x' })
-      expect(notLoaded?.status).toBe(409)
+      // 插件已加载，但它没有声明该工具。
+      expect((await call('/api/plugins/dev.demo/call', { tool: 'x' }))?.status).toBe(404)
+      await mkdir(join(plugins, 'dev.broken'), { recursive: true })
+      await writeFile(join(plugins, 'dev.broken', 'qywork.plugin.json'), '{ 坏的')
+      const broken = await call('/api/plugins/dev.broken/call', { tool: 'x' })
+      expect(broken?.status).toBe(409)
+      expect(((await broken!.json()) as { error: string }).error).toStartWith('插件加载失败：')
     } finally {
       await releaseExtensions(lease)
     }
-    // 重新加载后插件在扩展中，但它没有声明该工具。
-    expect((await call('/api/plugins/dev.demo/call', { tool: 'x' }))?.status).toBe(404)
   })
 })
