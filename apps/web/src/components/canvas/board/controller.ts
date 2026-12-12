@@ -283,6 +283,17 @@ export function createCanvasController(props: { path: string; active: boolean })
       { defer: true },
     ),
   )
+  // 断开期间的画布事件可能无法补发（服务端已重启或放弃补发）：重新连接后读取一次。
+  // 服务不可达时失败的读取只能经由这次读取恢复：画布文件未变，不会有文件变动触发重新读取。
+  createEffect(
+    on(
+      () => state.connection === 'ready',
+      (ready, was) => {
+        if (ready && was === false) schedule()
+      },
+      { defer: true },
+    ),
+  )
 
   /**
    * 写操作的响应体：发出时占用序号，返回时按 `show` 的规则采纳。
@@ -351,10 +362,14 @@ export function createCanvasController(props: { path: string; active: boolean })
     }
   }
 
+  /** 运行请求已发出、尚未返回的卡片：服务端在卡片标为运行中之后才返回，其间重复发送以 409 拒绝。 */
+  const [sending, setSending] = createSignal<ReadonlySet<string>>(new Set())
   const run = (nodeId: string, ops: CanvasOp[]) => {
-    write(runCard(props.path, nodeId, ops)).catch((e: unknown) =>
-      setFault(explainApiError(e, '无法开始生成')),
-    )
+    if (sending().has(nodeId)) return
+    setSending((s) => new Set(s).add(nodeId))
+    write(runCard(props.path, nodeId, ops))
+      .catch((e: unknown) => setFault(explainApiError(e, '无法开始生成')))
+      .finally(() => setSending((s) => new Set([...s].filter((id) => id !== nodeId))))
   }
 
   const retrieve = (nodeId: string, version?: string) => {
@@ -522,6 +537,23 @@ export function createCanvasController(props: { path: string; active: boolean })
     })
   })
 
+  /**
+   * 画布更新后，选区、选中的连线与全屏中的时间线指向已不存在的对象时复位：撤销、其他界面与大模型都会删除对象。
+   * 删除操作中含不存在的 id 时整批被拒绝；全屏 id 不复位时按键只按全屏处理，而全屏层已不显示。
+   */
+  createEffect(
+    on(view, (v) => {
+      if (!v) return
+      const ids = [...selected()]
+      if (ids.some((id) => !index().has(id)))
+        setSelected(new Set(ids.filter((id) => index().has(id))))
+      const edge = edgeSelected()
+      if (edge && !links(v).some((e) => e.id === edge)) setEdgeSelected(null)
+      const full = fullscreen()
+      if (full && index().get(full)?.type !== 'timeline') setFullscreen(null)
+    }),
+  )
+
   const excerptOfNode = (id: string): CanvasExcerpt | undefined => {
     const node = byId(id)
     return node?.type === 'file' ? node.excerpt : undefined
@@ -683,6 +715,7 @@ export function createCanvasController(props: { path: string; active: boolean })
     travel,
     depth,
     run,
+    sending,
     retrieve,
     nodes,
     byId,

@@ -7,7 +7,15 @@ import { mediaOf } from '../GeneratePanel.tsx'
 import { OUTPUT_LABEL } from '../kinds.tsx'
 import { insertClips, sessionOf, splitAt, withoutClip } from '../timeline.ts'
 import { addGenerate, addTimeline } from './create.ts'
-import { clipboard, copySelection, cutLink, pasteNodes, removeSelected } from './keyboard.ts'
+import {
+  clipboard,
+  copySelection,
+  cutLink,
+  cutSelection,
+  pasteNodes,
+  removableSelection,
+  removeSelected,
+} from './keyboard.ts'
 
 /** 右键按下处的对象：节点、连线或空白。确定弹出菜单（松开时未拖动）后再修改选区，右键拖动平移不改变选区。 */
 export const contextOf = (target: HTMLElement): ContextTarget => {
@@ -146,15 +154,12 @@ const CONTEXT_ITEMS: {
       single?.type === 'generate' && single.current
         ? canvas.taskInfo(single.id, single.current)
         : null
+    const removable = removableSelection(canvas).length > 0
     return [
       { label: '复制', keys: `${MOD}C`, run: () => void copySelection(canvas) },
-      {
-        label: '剪切',
-        keys: `${MOD}X`,
-        run: () => {
-          if (copySelection(canvas)) removeSelected(canvas)
-        },
-      },
+      ...(removable
+        ? [{ label: '剪切', keys: `${MOD}X`, run: () => void cutSelection(canvas) }]
+        : []),
       ...paste,
       {
         label: '创建副本',
@@ -188,7 +193,7 @@ const CONTEXT_ITEMS: {
           ]
         : []),
       ...(single ? [{ label: '重命名', run: () => canvas.setRenaming(single.id) }] : []),
-      { label: '删除', keys: 'Delete', run: () => removeSelected(canvas) },
+      ...(removable ? [{ label: '删除', keys: 'Delete', run: () => removeSelected(canvas) }] : []),
     ]
   },
 }

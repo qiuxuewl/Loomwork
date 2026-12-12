@@ -324,6 +324,8 @@ export function GeneratePanel(props: {
   onTall: (tall: boolean) => void
   apply: (ops: CanvasOp[]) => Promise<boolean>
   run: (ops: CanvasOp[]) => void
+  /** 运行请求已发出、尚未返回：生成键与快捷键不可用。 */
+  sending: boolean
   /** 远端无法取消时仍暂停本地等待，任务留在记录中供取回。 */
   cancel: () => ReturnType<typeof cancelCard>
   /** 把工作区文件或本机文件添加到画布（位于该卡片附近），返回新节点的 id；添加失败时返回 `null`。 */
@@ -368,15 +370,19 @@ export function GeneratePanel(props: {
   const running = () => props.state?.state === 'running'
   /** 停止请求尚未返回：停止键禁用，避免重复撤销。 */
   const [stopping, setStopping] = createSignal(false)
-  const [stopNotice, setStopNotice] = createSignal<string | null>(null)
+  /** 停止的结果或失败原文；`failed` 为真时只在生成仍在进行时有效。 */
+  const [stopNotice, setStopNotice] = createSignal<{ text: string; failed: boolean } | null>(null)
   const runStartedAt = createMemo(() =>
     props.state?.state === 'running' ? props.state.startedAt : undefined,
   )
   let stopSequence = 0
-  // 结束事件可能先于停止响应到达。保留本次反馈，只有新任务才使旧响应失效。
+  // 结束事件可能先于停止响应到达。保留本次的停止结果，只有新任务才使旧响应失效；停止失败的原文在生成结束时清除。
   createEffect(
     on(runStartedAt, (startedAt) => {
-      if (startedAt === undefined) return
+      if (startedAt === undefined) {
+        if (stopNotice()?.failed) setStopNotice(null)
+        return
+      }
       stopSequence++
       setStopping(false)
       setStopNotice(null)
@@ -401,9 +407,11 @@ export function GeneratePanel(props: {
         stopped: '已停止等待，远端可能继续计费',
         ended: '任务已结束',
       }
-      setStopNotice(messages[outcome])
+      setStopNotice({ text: messages[outcome], failed: false })
     } catch (err) {
-      if (current()) setStopNotice(explainApiError(err, '暂停失败'))
+      // 生成已结束时停止失败（包括服务端答复该卡片未在生成）不再有意义，不显示。
+      if (current())
+        setStopNotice(running() ? { text: explainApiError(err, '暂停失败'), failed: true } : null)
     } finally {
       if (current()) setStopping(false)
     }
@@ -770,7 +778,8 @@ export function GeneratePanel(props: {
         !composing(e) &&
         draft().trim() &&
         model() &&
-        !running()
+        !running() &&
+        !props.sending
       ) {
         e.preventDefault()
         send()
@@ -1285,7 +1294,7 @@ export function GeneratePanel(props: {
 
       <Show when={stopping() || stopNotice()}>
         <output class="canvas-stop-notice" id={`canvas-stop-${nodeId}`}>
-          {stopping() ? '正在停止…' : stopNotice()}
+          {stopping() ? '正在停止…' : stopNotice()?.text}
         </output>
       </Show>
 
@@ -1373,7 +1382,7 @@ export function GeneratePanel(props: {
               classList={{ 'has-content': !!draft().trim() }}
               type="button"
               aria-label="生成"
-              disabled={!draft().trim() || !model()}
+              disabled={!draft().trim() || !model() || props.sending}
               onClick={send}
             >
               <IconSend size={16} />
@@ -1386,7 +1395,7 @@ export function GeneratePanel(props: {
             aria-label={stopping() ? '正在请求停止' : '停止'}
             aria-busy={stopping()}
             aria-describedby={stopping() || stopNotice() ? `canvas-stop-${nodeId}` : undefined}
-            data-tip={stopNotice() ?? '暂停等待；支持取消时撤销任务'}
+            data-tip={stopNotice()?.text ?? '暂停等待；支持取消时撤销任务'}
             disabled={stopping()}
             onClick={() => void stop()}
           >

@@ -87,6 +87,8 @@ export interface TimelineProps {
   onCancelExport: () => void
   /** 节点中为「全屏编辑」，全屏中为「退出全屏」。 */
   onFullscreen: () => void
+  /** 画布最近一次操作失败的原文，只在全屏中显示：全屏层遮挡画布区中的报错条。 */
+  fault?: string | null
 }
 
 /** 拖动中的状态：裁剪修改该段的入点或出点；换位记录指针相对段左端的偏移。 */
@@ -338,6 +340,13 @@ export function Timeline(props: TimelineProps) {
       <Show when={props.mode === 'full'}>
         <div class="canvas-tl-head">
           <span class="truncate">{props.node.name}</span>
+          <Show when={props.fault}>
+            {(f) => (
+              <output class="canvas-tl-fault truncate" data-tip={f()}>
+                {f()}
+              </output>
+            )}
+          </Show>
           {exportButton()}
           <button type="button" class="canvas-tl-close" onClick={() => props.onFullscreen()}>
             <IconX size={14} />

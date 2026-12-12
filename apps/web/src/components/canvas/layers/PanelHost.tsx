@@ -46,6 +46,7 @@ export function PanelHost() {
             onTall={canvas.setTall}
             apply={(ops) => canvas.apply(ops).then((r) => r !== null)}
             run={(ops) => canvas.run(id, ops)}
+            sending={canvas.sending().has(id)}
             cancel={() => cancelCard(canvas.props.path, id)}
             place={(source) => placeInput(canvas, at().node, source)}
           />

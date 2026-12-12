@@ -155,6 +155,8 @@ interface Server {
   doc: () => CanvasDoc
   setView(next: Partial<CanvasView>): void
   broken: boolean
+  /** 为真时读取画布没有响应（状态 0）：服务暂时不可达。 */
+  unreachable: boolean
   quote: MediaQuote | null
   /** 上传请求的查询字符串，按请求顺序记录。 */
   uploads: URLSearchParams[]
@@ -244,6 +246,7 @@ async function mount(
       if (next.revisions) extraRevisions = next.revisions
     },
     broken: false,
+    unreachable: false,
     quote: null,
     uploads: [],
     restores: [],
@@ -259,6 +262,10 @@ async function mount(
     if (path.startsWith('/api/models')) return catalog
     if (path.startsWith('/api/canvas?')) {
       server.reads += 1
+      if (server.unreachable) {
+        const { ApiError } = await import('../../lib/client.ts')
+        throw new ApiError(0, path, '')
+      }
       if (server.broken) {
         const { ApiError } = await import('../../lib/client.ts')
         throw new ApiError(
@@ -1305,6 +1312,29 @@ describe('画布：节点操作', () => {
     await nextTurn()
     expect(server.ops).toHaveLength(0)
   })
+
+  test('重新读取时服务不可达：重新连接后再次读取，画布恢复', async () => {
+    const { host, server } = await mount(FILES)
+    const store = await import('../../lib/store/index.ts')
+    const connection = store.state.connection
+    try {
+      server.unreachable = true
+      store.setState('fileVersion', 1)
+      await waitFor(
+        () => host.querySelectorAll('[data-node]').length === 0,
+        () => host.textContent ?? '',
+      )
+      store.setState('connection', 'reconnecting')
+      server.unreachable = false
+      store.setState('connection', 'ready')
+      await waitFor(
+        () => host.querySelectorAll('[data-node]').length === 2,
+        () => host.textContent ?? '',
+      )
+    } finally {
+      store.setState('connection', connection)
+    }
+  })
 })
 
 describe('画布：生成卡与生成面板', () => {
@@ -1997,6 +2027,57 @@ describe('画布：生成卡与生成面板', () => {
     expect(server.cancels).toHaveLength(2)
   })
 
+  test('停止失败的原文在生成结束时清除；生成结束后才返回的停止失败不显示', async () => {
+    const { host, server, refs } = await mount(CARD, {
+      n2: { state: 'running', startedAt: Date.now() },
+    })
+    const { ApiError } = await import('../../lib/client.ts')
+    const store = await import('../../lib/store/index.ts')
+    const notice = () => host.querySelector('.canvas-stop-notice')?.textContent ?? ''
+    const end = async () => {
+      server.setView({ states: { n2: { state: 'normal' } } })
+      store.setState('canvasVersion', (v) => v + 1)
+      await waitFor(
+        () => host.querySelector('.canvas-panel .send-btn')?.getAttribute('aria-label') === '生成',
+        () => host.querySelector('.canvas-panel')?.textContent ?? '',
+      )
+    }
+    server.cancelError = new ApiError(
+      502,
+      '/api/canvas/cancel',
+      JSON.stringify({ message: '上游连接失败' }),
+    )
+    await select(host, refs.$v!)
+    host.querySelector<HTMLButtonElement>('.canvas-panel .send-btn')!.click()
+    await waitFor(() => notice().includes('上游连接失败'), notice)
+    await end()
+    expect(host.querySelector('.canvas-stop-notice')).toBeNull()
+
+    server.setView({ states: { n2: { state: 'running', startedAt: Date.now() + 1000 } } })
+    store.setState('canvasVersion', (v) => v + 1)
+    await waitFor(
+      () => host.querySelector('.canvas-panel .send-btn')?.getAttribute('aria-label') === '停止',
+      () => host.querySelector('.canvas-panel')?.textContent ?? '',
+    )
+    let release = () => {}
+    server.cancelHold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.cancelError = new ApiError(
+      409,
+      '/api/canvas/cancel',
+      JSON.stringify({ error: 'conflict', message: '该卡片未在生成' }),
+    )
+    host.querySelector<HTMLButtonElement>('.canvas-panel .send-btn')!.click()
+    try {
+      await end()
+    } finally {
+      release()
+    }
+    await nextTurn()
+    expect(host.querySelector('.canvas-stop-notice')).toBeNull()
+  })
+
   test('上次任务的停止响应晚于新任务到达时，不覆盖新任务的按钮与提示', async () => {
     const startedAt = Date.now() - 60_000
     const { host, server, refs } = await mount(CARD, { n2: { state: 'running', startedAt } })
@@ -2243,7 +2324,9 @@ describe('画布：生成卡与生成面板', () => {
     if (!shown.ok) throw new Error(shown.error)
     server.setView({
       doc: shown.doc,
-      states: { [id]: { state: 'running', startedAt: Date.now(), version: 'now' } },
+      states: {
+        [id]: { state: 'running', startedAt: Date.now(), version: 'now', taskId: 'task-now' },
+      },
     })
     store.setState('canvasVersion', (v) => v + 1)
     const button = () =>
@@ -2262,6 +2345,47 @@ describe('画布：生成卡与生成面板', () => {
     )
     expect(server.retrievals).toEqual([{ nodeId: id, version: 'old' }])
     expect(server.cancels).toEqual([])
+  })
+
+  test('另一版本的生成尚未取得任务号时，待取回版本的「取回」不可用', async () => {
+    const { host, server, refs } = await mount(CARD)
+    const core = await import('@qywork/core')
+    const store = await import('../../lib/store/index.ts')
+    const id = refs.$v!
+    const made = {
+      prompt: '视频',
+      provider: 'qwen',
+      model: 'wan3.0-video',
+      params: {},
+      inputs: [],
+      at: '2026-10-12T10:00:00Z',
+    }
+    const added = core.addVersions(server.doc(), id, [
+      { id: 'old', path: 'generated/old.task.json', made },
+      { id: 'now', path: 'generated/now.task.json', made },
+    ])
+    if (!added.ok) throw new Error(added.error)
+    const shown = core.applyCanvasOps(added.doc, [{ op: 'update', id, current: 'old' }])
+    if (!shown.ok) throw new Error(shown.error)
+    server.setView({
+      doc: shown.doc,
+      states: {
+        [id]: { state: 'running', startedAt: Date.now(), version: 'now', stage: 'submitting' },
+      },
+    })
+    store.setState('canvasVersion', (v) => v + 1)
+    const button = () =>
+      [...node(host, id).querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === '取回',
+      )
+    await waitFor(
+      () => !!button(),
+      () => node(host, id).textContent ?? '',
+    )
+    expect(button()!.disabled).toBe(true)
+    button()!.click()
+    await nextTurn()
+    expect(server.retrievals).toEqual([])
   })
 
   test('待取回原因来自当前版本最新记录；重新生成和取回完成后不残留旧原因', async () => {
@@ -4069,6 +4193,36 @@ describe('画布：生成卡与生成面板', () => {
     })
   })
 
+  test('运行请求返回之前生成键禁用，连续点击与 Ctrl+Enter 只发送一次', async () => {
+    const { host, server, refs } = await mount([
+      ...CARD,
+      { op: 'update', id: '$v', prompt: '雨夜校门口' },
+    ])
+    let release = () => {}
+    server.runHold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await select(host, refs.$v!)
+    const send = host.querySelector<HTMLButtonElement>('.canvas-panel .send-btn')!
+    try {
+      send.click()
+      send.click()
+      host
+        .querySelector('.canvas-prompt')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true }))
+      await nextTurn()
+      expect(server.runs).toHaveLength(1)
+      expect(send.disabled).toBe(true)
+    } finally {
+      release()
+    }
+    await waitFor(
+      () => !host.querySelector<HTMLButtonElement>('.canvas-panel .send-btn')!.disabled,
+      () => host.querySelector('.canvas-panel .send-btn')?.outerHTML ?? '',
+    )
+    expect(server.runs).toHaveLength(1)
+  })
+
   test('可以推算花费时显示本次金额', async () => {
     const { host, server, refs } = await mount(CARD)
     server.quote = { cost: 3, currency: 'CNY' }
@@ -4679,6 +4833,40 @@ describe('画布：右键菜单', () => {
     expect(menu()).toBeNull()
   })
 
+  test('正在生成的卡片不参与删除与剪切：菜单不提供这两项，Delete 只删除选区中的其余节点', async () => {
+    const { host, server, refs } = await mount(CARD, {
+      n2: { state: 'running', startedAt: Date.now() },
+    })
+    rightClick(host, node(host, refs.$v!), 10, 10)
+    await waitFor(
+      () => !!menu(),
+      () => '',
+    )
+    expect(items()).toContain('复制')
+    expect(items()).not.toContain('删除')
+    expect(items()).not.toContain('剪切')
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    pointer(stageOf(host), 'pointermove', 10, 10)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', ctrlKey: true }))
+    await nextTurn()
+    expect(server.ops).toHaveLength(0)
+    pointer(stageOf(host), 'pointerdown', -5000, -5000, { shiftKey: true })
+    pointer(stageOf(host), 'pointermove', 5000, 5000, { shiftKey: true })
+    pointer(stageOf(host), 'pointerup', 5000, 5000)
+    await waitFor(
+      () => host.querySelectorAll('.canvas-node.selected').length === 2,
+      () => '',
+    )
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }))
+    await waitFor(
+      () => server.ops.length === 1,
+      () => JSON.stringify(server.ops),
+    )
+    expect(server.ops[0]).toEqual([{ op: 'remove', id: refs.$a! }])
+    expect(host.querySelector('.canvas-fault')).toBeNull()
+  })
+
   test('右键拖动只平移，不弹出菜单，不改变选区', async () => {
     const { host, refs } = await mount(FILES)
     const before = offset(host).x
@@ -4902,6 +5090,49 @@ describe('画布：撤销与重做', () => {
     key('z')
     await nextTurn()
     expect(server.restores).toHaveLength(1)
+  })
+
+  test('撤销移除了选中的节点：选区随之清除，随后按 Delete 不发送请求', async () => {
+    const { host, server } = await mount(FILES)
+    host.querySelector<HTMLButtonElement>('.canvas-rail > button')!.click()
+    await waitFor(
+      () => host.querySelectorAll('.canvas-node.selected').length === 1,
+      () => JSON.stringify(server.ops),
+    )
+    pointer(host.querySelector('.canvas-stage')!, 'pointermove', 10, 10)
+    key('z')
+    await waitFor(
+      () => host.querySelectorAll('[data-node]').length === 2,
+      () => JSON.stringify(server.restores),
+    )
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }))
+    await nextTurn()
+    expect(server.ops).toHaveLength(1)
+    expect(host.querySelector('.canvas-fault')).toBeNull()
+  })
+
+  test('选中的连线被其他位置删除：选中随之清除，随后按 Delete 不发送请求', async () => {
+    const { host, server } = await mount([
+      ...CARD,
+      { op: 'connect', from: '$a', to: '$v', role: 'reference' },
+    ])
+    const store = await import('../../lib/store/index.ts')
+    pointer(host.querySelector('.canvas-stage')!, 'pointermove', 10, 10)
+    pointer(host.querySelector('.canvas-edge-hit')!, 'pointerdown', 10, 10)
+    await waitFor(
+      () => !!host.querySelector('.canvas-edges path.selected'),
+      () => host.querySelector('.canvas-edges')!.innerHTML,
+    )
+    server.setView({ doc: { ...server.doc(), edges: [] } })
+    store.setState('canvasVersion', (v) => v + 1)
+    await waitFor(
+      () => !host.querySelector('.canvas-edge-hit'),
+      () => host.querySelector('.canvas-edges')!.innerHTML,
+    )
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }))
+    await nextTurn()
+    expect(server.ops).toHaveLength(0)
+    expect(host.querySelector('.canvas-fault')).toBeNull()
   })
 })
 
@@ -6054,6 +6285,64 @@ describe('画布：时间线', () => {
       () => !document.querySelector('.canvas-tl-layer') && !!tl.querySelector('.canvas-tl-screen'),
       () => document.body.innerHTML.slice(-300),
     )
+  })
+
+  test('全屏编辑中操作失败：原因显示在全屏层中，退出全屏后显示在画布区', async () => {
+    const renderer = await import('./render.ts')
+    const render = spyOn(renderer, 'renderTimeline').mockRejectedValue(new Error('视频解码失败'))
+    try {
+      const { host, refs } = await mount(TIMELINE)
+      node(host, refs.$t!).querySelector<HTMLButtonElement>('.canvas-tl-full-btn')!.click()
+      await waitFor(
+        () => !!document.querySelector('.canvas-tl-layer .canvas-tl-export'),
+        () => document.body.innerHTML.slice(-300),
+      )
+      document.querySelector<HTMLButtonElement>('.canvas-tl-layer .canvas-tl-export')!.click()
+      await waitFor(
+        () => document.querySelector('.canvas-tl-layer')!.textContent!.includes('视频解码失败'),
+        () => document.querySelector('.canvas-tl-layer')!.textContent ?? '',
+      )
+      expect(host.querySelector('.canvas-fault')).toBeNull()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await waitFor(
+        () => host.querySelector('.canvas-fault')?.textContent === '视频解码失败',
+        () => host.querySelector('.canvas-fault')?.textContent ?? '',
+      )
+    } finally {
+      render.mockRestore()
+    }
+  })
+
+  test('全屏编辑中撤销移除了该时间线：退出全屏，画布的快捷键恢复', async () => {
+    const { host, server, refs } = await mount(FILES)
+    ;[...host.querySelectorAll<HTMLButtonElement>('.canvas-rail > button')]
+      .find((b) => b.textContent === '时间线')!
+      .click()
+    await waitFor(
+      () => !!host.querySelector('.canvas-node.selected .canvas-tl-full-btn'),
+      () => JSON.stringify(server.ops),
+    )
+    host.querySelector<HTMLButtonElement>('.canvas-node.selected .canvas-tl-full-btn')!.click()
+    await waitFor(
+      () => !!document.querySelector('.canvas-tl-layer'),
+      () => document.body.innerHTML.slice(-300),
+    )
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
+    await waitFor(
+      () => host.querySelectorAll('[data-node]').length === 2,
+      () => JSON.stringify(server.restores),
+    )
+    expect(document.querySelector('.canvas-tl-layer')).toBeNull()
+    const stage = host.querySelector('.canvas-stage')!
+    pointer(stage, 'pointermove', 10, 10)
+    pointer(node(host, refs.$a!), 'pointerdown', 10, 10)
+    pointer(stage, 'pointerup', 10, 10)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }))
+    await waitFor(
+      () => server.ops.length === 2,
+      () => JSON.stringify(server.ops),
+    )
+    expect(server.ops[1]).toEqual([{ op: 'remove', id: refs.$a! }])
   })
 
   test('导出失败：显示原因，通知服务端放弃本次导出，按钮恢复为可再次导出，不保留进度', async () => {

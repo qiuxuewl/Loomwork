@@ -36,6 +36,11 @@ export function GenerateBody(p: { node: CanvasGenerateNode; selected: boolean })
     const v = currentOf(p.node)
     return v?.path.endsWith('.task.json') ? { version: v.id } : null
   }
+  /** 本卡正在生成另一版本且尚未取得任务号：服务端拒绝取回其他版本（409），结束那次等待会中止提交。 */
+  const submitting = () => {
+    const s = st()
+    return s?.state === 'running' && !s.taskId
+  }
   const failed = () => {
     const s = st()
     return (s?.state === 'failed' || s?.state === 'unknown') && !p.node.versions.length ? s : null
@@ -112,6 +117,7 @@ export function GenerateBody(p: { node: CanvasGenerateNode; selected: boolean })
                 <button
                   class="canvas-ghost"
                   type="button"
+                  disabled={submitting()}
                   data-tip={canvas.taskInfo(p.node.id, s().version).details}
                   onClick={() => canvas.retrieve(p.node.id, s().version)}
                 >

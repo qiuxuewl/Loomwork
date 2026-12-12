@@ -77,10 +77,7 @@ const SHORTCUTS: {
   {
     when: (_e, mod, key) => mod && key === 'x',
     run: (canvas, e) => {
-      if (copySelection(canvas)) {
-        e.preventDefault()
-        removeSelected(canvas)
-      }
+      if (cutSelection(canvas)) e.preventDefault()
     },
   },
   {
@@ -196,19 +193,32 @@ export const cutLink = async (canvas: CanvasController, id: string): Promise<boo
   return r !== null
 }
 
+/**
+ * 选区中可删除的节点。正在生成的卡片不参与删除与剪切：服务端拒绝删除（409），且一批操作整批生效，
+ * 其余节点随之无法删除。删除后的选区由控制器按画布修剪。
+ */
+export const removableSelection = (canvas: CanvasController): string[] =>
+  [...canvas.selected()].filter((id) => canvas.view()?.states[id]?.state !== 'running')
+
 export const removeSelected = (canvas: CanvasController) => {
-  const ids = [...canvas.selected()]
-  if (!ids.length) return
-  void canvas
-    .apply(ids.map((id) => ({ op: 'remove', id })))
-    .then((r) => r && canvas.setSelected(new Set<string>()))
+  const ids = removableSelection(canvas)
+  if (ids.length) void canvas.apply(ids.map((id) => ({ op: 'remove', id })))
 }
 
-export const copySelection = (canvas: CanvasController): boolean => {
+export const copySelection = (
+  canvas: CanvasController,
+  ids: string[] = [...canvas.selected()],
+): boolean => {
   const v = canvas.view()
-  const ids = [...canvas.selected()]
   if (!v || !ids.length) return false
   clipboard = { source: structuredClone(v.doc), ids }
+  return true
+}
+
+/** 剪切选区中可删除的节点。没有可删除的节点时不复制，返回 false。 */
+export const cutSelection = (canvas: CanvasController): boolean => {
+  if (!copySelection(canvas, removableSelection(canvas))) return false
+  removeSelected(canvas)
   return true
 }
 

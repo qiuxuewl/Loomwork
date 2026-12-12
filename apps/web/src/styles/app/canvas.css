@@ -1084,6 +1084,13 @@
   flex: 1;
   min-width: 0;
 }
+.canvas-tl-fault {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 50%;
+  color: var(--danger);
+  font-size: var(--fs-sm);
+}
 .canvas-tl.full .canvas-tl-bar {
   order: 0;
   height: 44px;

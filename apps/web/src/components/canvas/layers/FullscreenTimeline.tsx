@@ -36,6 +36,7 @@ export function FullscreenTimeline() {
               onExport={() => void exportTimeline(canvas, n().id)}
               onCancelExport={() => canvas.exportAborts.get(n().id)?.abort()}
               onFullscreen={() => canvas.setFullscreen(null)}
+              fault={canvas.fault()}
             />
           </div>
         </Portal>

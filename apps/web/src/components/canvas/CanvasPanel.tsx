@@ -188,7 +188,10 @@ export default function CanvasPanel(props: { path: string; active: boolean }) {
           )}
         </Show>
 
-        <Show when={canvas.fault()}>{(f) => <div class="canvas-fault">{f()}</div>}</Show>
+        {/* 全屏编辑中报错显示在全屏层的标题行（`Timeline` 的 `fault`）：全屏层覆盖画布区。 */}
+        <Show when={!canvas.fullscreen() && canvas.fault()}>
+          {(f) => <div class="canvas-fault">{f()}</div>}
+        </Show>
 
         <Rail
           outputs={[...GENERATE_OUTPUTS]}
