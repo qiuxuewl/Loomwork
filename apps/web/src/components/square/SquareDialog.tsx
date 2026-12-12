@@ -138,13 +138,17 @@ export default function SquareDialog() {
     })
   }
 
-  const openPublish = () => {
+  /**
+   * 标题行的「发布」与发布记录的「发布新版本」共用：同一时刻只有一个发布任务，后台任务进行中时打开该任务，
+   * 不打开新的表单，否则新表单的提交被忽略。
+   */
+  const openPublish = (target: Publishing) => {
     if (bgPublish()?.phase === 'running') {
       openBgPublish()
       return
     }
     dismissSquarePublish()
-    setPublishing({ kind: kind() })
+    setPublishing(target)
   }
 
   return (
@@ -290,7 +294,7 @@ export default function SquareDialog() {
                   <button
                     class="btn-primary square-publish-button"
                     type="button"
-                    onClick={openPublish}
+                    onClick={() => openPublish({ kind: kind() })}
                   >
                     发布
                   </button>
@@ -316,7 +320,7 @@ export default function SquareDialog() {
                       <MineList
                         revision={mineRevision()}
                         onRevise={(itemId, k, title) =>
-                          setPublishing({ kind: k, itemId, initialTitle: title })
+                          openPublish({ kind: k, itemId, initialTitle: title })
                         }
                       />
                     )

@@ -1038,6 +1038,50 @@ test('上传中关闭发布窗口即转入后台，底栏只有「取消上传�
   view.close()
 })
 
+/** 原始失败形状：后台发布进行中时从发布记录点「发布新版本」，窗口显示表单，填写后点击「发布」没有任何反应。 */
+test('后台发布进行中时从发布记录点「发布新版本」，打开的是进行中的任务', async () => {
+  let releaseStream!: () => void
+  publishHandler = (signal) =>
+    new Response(
+      new ReadableStream({
+        async start(controller) {
+          const enc = new TextEncoder()
+          controller.enqueue(enc.encode(`${JSON.stringify({ type: 'stage', stage: 'upload' })}\n`))
+          controller.enqueue(
+            enc.encode(`${JSON.stringify({ type: 'progress', loaded: 500, total: 1000 })}\n`),
+          )
+          await new Promise<void>((resolve) => {
+            releaseStream = resolve
+            signal?.addEventListener('abort', () => resolve(), { once: true })
+          })
+          controller.close()
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'application/x-ndjson' } },
+    )
+  const { default: SquareDialog } = await import('./SquareDialog.tsx')
+  const view = await mount(() => <SquareDialog />)
+  try {
+    const dialog = await openPublish(view.host, '皮肤')
+    fill(control(dialog, '标题'), '极光皮肤')
+    submit(dialog)
+    await until(() => dialog.querySelector('.square-progress-pct')?.textContent === '50%')
+    dialog.querySelector<HTMLButtonElement>('.square-publish-close')!.click()
+    await until(() => view.host.querySelector('.square-publish-dialog') === null)
+
+    navItem(view.host, '发布记录').click()
+    await until(() => view.button('发布新版本') !== undefined)
+    view.button('发布新版本')!.click()
+    await until(() => view.host.querySelector('.square-publish-dialog') !== null)
+    const reopened = view.host.querySelector<HTMLDialogElement>('.square-publish-dialog')!
+    expect(reopened.querySelector('.square-progress-view')).not.toBeNull()
+    expect(reopened.querySelector('.square-publish-title')?.textContent).toBe('正在发布皮肤')
+  } finally {
+    releaseStream?.()
+    view.close()
+  }
+})
+
 test('后台发布在创作广场打开期间完成：结果只显示在左栏任务卡，不另发通知；点击进入发布记录后任务卡消失', async () => {
   let releaseStream!: () => void
   publishHandler = () =>
