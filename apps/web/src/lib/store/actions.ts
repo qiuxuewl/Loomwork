@@ -263,7 +263,25 @@ export function setGoal(objective: string): boolean {
   const id = state.activeConversation
   const text = objective.trim()
   if (!id || !text) return false
-  return client.send({ type: 'goal.set', conversationId: id as never, objective: text })
+  return command({ type: 'goal.set', conversationId: id as never, objective: text })
+}
+
+/** 清除当前目标（`/goal clear` 及其别名）。返回指令是否已发出，含义同 `setGoal`。 */
+export function clearGoal(): boolean {
+  const id = state.activeConversation
+  if (!id) return false
+  return command({ type: 'goal.clear', conversationId: id as never })
+}
+
+/** 查看当前目标（不带参数的 `/goal`）：有目标时展开目标栏上的状态卡片，没有时提示。 */
+export function showGoalStatus(): boolean {
+  const goal = state.goal
+  if (!goal || goalEnded(goal.status)) {
+    setState('notice', { reason: 'no_goal', message: '该会话没有目标' })
+    return true
+  }
+  setGoalStatusOpen(true)
+  return true
 }
 
 /**
@@ -278,29 +296,11 @@ export function setGoal(objective: string): boolean {
  * 会把目标置回 `paused` 并解除标记。另设一条「暂停目标」指令等于为同一操作
  * 提供第二个入口。
  */
-/** 清除当前目标（`/goal clear` 及其别名）。返回指令是否已发出，含义同 `setGoal`。 */
-export function clearGoal(): boolean {
-  const id = state.activeConversation
-  if (!id) return false
-  return client.send({ type: 'goal.clear', conversationId: id as never })
-}
-
-/** 查看当前目标（不带参数的 `/goal`）：有目标时展开目标栏上的状态卡片，没有时提示。 */
-export function showGoalStatus(): boolean {
-  const goal = state.goal
-  if (!goal || goalEnded(goal.status)) {
-    setState('notice', { reason: 'no_goal', message: '该会话没有目标' })
-    return true
-  }
-  setGoalStatusOpen(true)
-  return true
-}
-
 export function resumeGoal(): void {
   const id = state.activeConversation
   // 运行中服务端会返回 conflict，前端此处的判断只用于避免无效点击。
   if (!id || isRunning()) return
-  client.send({ type: 'goal.resume', conversationId: id as never })
+  command({ type: 'goal.resume', conversationId: id as never })
 }
 
 /**

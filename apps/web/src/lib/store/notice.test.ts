@@ -69,6 +69,9 @@ test.each([
   ['停止后台命令', () => store.stopBackgroundCommand('cmd_1')],
   ['停止子 agent', () => store.stopSubagent('sa_1')],
   ['发送消息', () => store.sendMessage('继续')],
+  ['设定目标', () => store.setGoal('让测试全部通过')],
+  ['清除目标', () => store.clearGoal()],
+  ['继续目标', () => store.resumeGoal()],
 ] as const)('%s：发出指令时清除上一次操作的回执', (_name, act) => {
   store.setState({
     activeConversation: 'cv_1',
