@@ -11,7 +11,8 @@
  * 形状规则处理位于其他位置的凭证，例如项目中的 `.env`：它是项目文件，读取不拦截，其中的值不原样进入上下文。
  *
  * 命令一侧不判定的写法：花括号展开（`{config,mcp}.json`）；递归读取目录的其他程序（`grep -r`、`tar`、`zip`、
- * `robocopy`）以凭证文件所在目录或其上级为参数；解释器代码中的路径。文件工具一侧没有这些写法。
+ * `robocopy`）以凭证文件所在目录或其上级为参数；家目录与全局数据目录之外的凭证文件，其所在目录或上级作为复制来源
+ * （`cp -r <项目>/.aws backup`，见 `reachesCredentialFile`）；解释器代码中的路径。文件工具一侧没有这些写法。
  *
  * 全局数据目录（`globalScopeRoot`）中的 `config.json` 是本程序的全局配置（明文 apiKey、权限模式、额外根目录），
  * `mcp.json` 是全局 MCP 配置（server 的凭证写在 `env` 与 `headers` 中）。工作区中的 `.qy/` 与 `.agents/`
@@ -209,9 +210,11 @@ function denotes(
  * 目录名（`.qywork`、`.ssh` 等）之下的多段名称，与名称规则一样不限位置。单段名称（`.npmrc`、`id_rsa`）只按前一类比较：
  * 不限位置时 `ls *` 中的 `*` 即可匹配。
  *
- * `contents` 表示该路径之下的全部内容都会被读取（复制的来源），此时它是凭证文件位置的上级同样计入：
- * 复制到别处后，路径中不再有按名称识别所依据的目录名（`~/.qywork` 复制为 `backup` 后，其中的 `config.json`
+ * `contents` 表示该路径之下的全部内容都会被读取（复制的来源），此时它是家目录或全局数据目录中凭证文件位置的上级
+ * 同样计入：复制到别处后，路径中不再有按名称识别所依据的目录名（`~/.qywork` 复制为 `backup` 后，其中的 `config.json`
  * 不再位于 `.qywork` 中）。只是上级而不读取全部内容的路径（`ls ~`、`cd ~/.ssh`）不计入。
+ * 按目录名推出的位置不计上级，不要改为计入：这类位置不核对是否就是用户的凭证目录，计入时工作区中的 `.config`
+ * （.NET 的 `dotnet-tools.json`）、`.docker` 等同名目录的复制被拒绝。
  */
 export function reachesCredentialFile(path: string, contents: boolean): boolean {
   const real = realPrefix(path)
@@ -223,8 +226,6 @@ export function reachesCredentialFile(path: string, contents: boolean): boolean 
   )
   return (
     credentialLocations().some((want) => denotes(have, want, contents)) ||
-    have.some((part, j) =>
-      nested.some((want) => want[0] === part && denotes(have, want, contents, j)),
-    )
+    have.some((part, j) => nested.some((want) => want[0] === part && denotes(have, want, false, j)))
   )
 }
