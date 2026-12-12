@@ -12,7 +12,7 @@
  * - 对文件执行「在资源管理器中显示」失败时，提示写作「无法打开目录」。
  */
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 
 beforeAll(async () => {
@@ -447,4 +447,44 @@ test('对文件执行「在资源管理器中显示」失败时，提示写明�
   )
   expect(alert(host)).toContain('无法在资源管理器中显示')
   expect(alert(host)).not.toContain('无法打开目录')
+})
+
+describe('复制路径', () => {
+  /** 原始失败形状：点击「复制路径」后菜单关闭，没有任何反馈；无法写入剪贴板时同样没有提示。 */
+  test('复制成功后该项短暂显示「已复制」再关闭菜单；无法写入剪贴板时显示原因', async () => {
+    const { host } = await mount({ tree: () => ({ nodes: [file('a.txt')] }) })
+    await waitFor(
+      () => !!host.querySelector('[data-path="a.txt"]'),
+      () => tree(host),
+    )
+    const written: string[] = []
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (text: string) => void written.push(text) },
+    })
+    // 显示时长由模拟计时器推进；写入剪贴板只经微任务完成。
+    jest.useFakeTimers()
+    try {
+      menu(host, row(host, 'a.txt'), '复制相对路径')
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(written).toEqual(['a.txt'])
+      expect(host.querySelector('.tree-menu')?.textContent).toContain('已复制')
+      jest.advanceTimersByTime(799)
+      expect(host.querySelector('.tree-menu')).not.toBeNull()
+      jest.advanceTimersByTime(1)
+      expect(host.querySelector('.tree-menu')).toBeNull()
+      jest.useRealTimers()
+
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+      menu(host, row(host, 'a.txt'), '复制路径')
+      expect(host.querySelector('.tree-menu')).toBeNull()
+      expect(alert(host)).toBe('无法复制：无法写入剪贴板')
+    } finally {
+      jest.useRealTimers()
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
 })

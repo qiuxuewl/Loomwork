@@ -1,4 +1,4 @@
-import { createEffect, onCleanup, onMount, Show } from 'solid-js'
+import { createEffect, createSignal, onCleanup, onMount, Show } from 'solid-js'
 import { absPath, isDesktopShell, revealFile, revealWorkspace } from '../../lib/store/index.ts'
 import type { FileNode } from './FileTree.tsx'
 
@@ -11,12 +11,17 @@ import type { FileNode } from './FileTree.tsx'
  * 只列出**实际可用**的项，不提供剪切 / 复制 / 粘贴：文件级剪贴板
  * 需要一套待粘贴条目的状态，没有该状态时这三项点击后没有任何效果（B5）。
  * 「在资源管理器中显示」只在桌面外壳中提供，其他端不渲染该项。
+ * 复制成功后该项短暂显示「已复制」再关闭菜单；无法写入剪贴板时关闭菜单并报告原因。
  */
+
+/** 复制成功后「已复制」显示的时长（毫秒），之后关闭菜单。 */
+const COPIED_MS = 800
 export function TreeMenu(props: {
   node: FileNode
   x: number
   y: number
   onClose: () => void
+  /** 菜单项执行失败的说明（含操作名），显示在文件树顶部。 */
   onError: (message: string) => void
   onRename: () => void
   onDelete: () => void
@@ -46,6 +51,20 @@ export function TreeMenu(props: {
   const run = (fn: () => void) => {
     fn()
     props.onClose()
+  }
+  /** 已复制的一项：`abs` 为路径，`rel` 为相对路径。 */
+  const [copied, setCopied] = createSignal<'abs' | 'rel' | null>(null)
+  let closing: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => clearTimeout(closing))
+  const copy = (which: 'abs' | 'rel', text: string) => {
+    const failed = () => run(() => props.onError('无法复制：无法写入剪贴板'))
+    // 非安全上下文（经 http 远程访问）中没有 `navigator.clipboard`。
+    if (!navigator.clipboard) return failed()
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(which)
+      clearTimeout(closing)
+      closing = setTimeout(props.onClose, COPIED_MS)
+    }, failed)
   }
 
   /*
@@ -81,7 +100,9 @@ export function TreeMenu(props: {
               // 文件必须保留完整路径交给系统选中；目录则打开自身。
               const reveal = props.node.kind === 'dir' ? revealWorkspace : revealFile
               void reveal(abs()).catch((err) =>
-                props.onError(err instanceof Error ? err.message : String(err)),
+                props.onError(
+                  `无法在资源管理器中显示：${err instanceof Error ? err.message : String(err)}`,
+                ),
               )
             })
           }
@@ -93,17 +114,17 @@ export function TreeMenu(props: {
         class="tree-menu-item"
         type="button"
         role="menuitem"
-        onClick={() => run(() => void navigator.clipboard?.writeText(abs()))}
+        onClick={() => copy('abs', abs())}
       >
-        复制路径
+        {copied() === 'abs' ? '已复制' : '复制路径'}
       </button>
       <button
         class="tree-menu-item"
         type="button"
         role="menuitem"
-        onClick={() => run(() => void navigator.clipboard?.writeText(props.node.path))}
+        onClick={() => copy('rel', props.node.path)}
       >
-        复制相对路径
+        {copied() === 'rel' ? '已复制' : '复制相对路径'}
       </button>
       <div class="tree-menu-sep" />
       <button

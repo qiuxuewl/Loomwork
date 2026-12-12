@@ -507,7 +507,7 @@ export function FileBrowser() {
             x={at().x}
             y={at().y}
             onClose={() => setMenuAt(null)}
-            onError={(msg) => setActionError(`无法在资源管理器中显示：${msg}`)}
+            onError={setActionError}
             onRename={() => {
               const node = at().node
               expandTo(parentDir(node.path))
