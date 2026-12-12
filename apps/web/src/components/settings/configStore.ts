@@ -33,7 +33,7 @@ import {
 
 const [payload, setPayload] = createSignal<ConfigPayload | null>(null)
 const [error, setError] = createSignal<unknown>(null)
-/** 最近一次写入失败的原因。写入成功即清空：它只描述最近一次写入。 */
+/** 最近一次写入失败的原因。发起下一次写入时清空：它只描述最近一次写入。 */
 const [writeError, setWriteError] = createSignal<string | null>(null)
 const [busy, setBusy] = createSignal(false)
 
@@ -49,14 +49,6 @@ export const configError = error
 export const configSettled = () => payload() !== null || error() !== null
 export const configWriteError = writeError
 export const configBusy = busy
-
-/**
- * 把一次本地校验失败显示在写入错误的同一位置（如添加已存在的模型 id）。
- * 不要由各控件各自渲染错误：失败提示只应有一处，下一次写入成功时自动清空。
- */
-export function reportConfigWriteError(message: string): void {
-  setWriteError(message)
-}
 
 /**
  * 首次有页面使用时才请求。重复调用无副作用。
@@ -87,7 +79,7 @@ export async function reloadConfig(): Promise<void> {
  * 使用 `replaceConfig`：分两次 patch 会使中间状态的配置不一致，
  * 而每一次 patch 都会实际写入磁盘。
  */
-export function patchConfig(p: Partial<RedactedConfig>): Promise<void> {
+export function patchConfig(p: Partial<RedactedConfig>): Promise<string | null> {
   return replaceConfig((cur) => ({ ...cur, ...p }))
 }
 
@@ -97,8 +89,12 @@ export function patchConfig(p: Partial<RedactedConfig>): Promise<void> {
  * Base URL 时丢失 Key）。串行化保证每次写入读取的均为前一次落盘后的结果；队列内
  * 单次失败不阻断后续写入。
  */
-type ConfigEdit = (cur: RedactedConfig) => RedactedConfig | null
-const writeQueue: { edit: ConfigEdit; renameProvider?: ProviderRename; resolve: () => void }[] = []
+export type ConfigEdit = (cur: RedactedConfig) => RedactedConfig | null
+const writeQueue: {
+  edit: ConfigEdit
+  renameProvider?: ProviderRename
+  resolve: (failure: string | null) => void
+}[] = []
 
 /** 在保存回执上叠加尚未完成的编辑，避免前一次回执使后一次操作短暂显示为旧值。 */
 function publishConfig(fresh: ConfigPayload): void {
@@ -122,25 +118,29 @@ function publishConfig(fresh: ConfigPayload): void {
  *
  * 传入编辑函数时，可以在写入前重新读取服务端真值，并在其上重新计算。
  * 返回 `null` 表示放弃本次写入（前提在新数据上不再成立）。
+ *
+ * 结果为本次写入的失败原因；已保存或无需写入时为 null。需要按结果处理输入（失败时保留用户的输入）的调用方据此判断。
  */
 export async function replaceConfig(
   edit: ConfigEdit,
   renameProvider?: ProviderRename,
-): Promise<void> {
+): Promise<string | null> {
   const prev = payload()
-  if (!prev) return
+  if (!prev) return null
   let optimistic: RedactedConfig | null
   try {
     optimistic = edit(prev.config)
   } catch (e) {
-    setWriteError(explainApiError(e, '保存失败'))
-    return
+    const failure = explainApiError(e, '保存失败')
+    setWriteError(failure)
+    return failure
   }
-  if (!optimistic) return
+  if (!optimistic) return null
+  setWriteError(null)
   // 乐观更新立即执行，不进入队列：控件须立即反映操作。此时 payload 已包含前一次的乐观值，
   // 因此连续修改两个字段时叠加正确；需要串行的只有下方读取服务端配置与 PUT 的部分。
   setPayload({ ...prev, config: optimistic })
-  return new Promise<void>((resolve) => {
+  return new Promise<string | null>((resolve) => {
     writeQueue.push({ edit, ...(renameProvider ? { renameProvider } : {}), resolve })
     if (!busy()) void flushWrites()
   })
@@ -151,10 +151,10 @@ async function flushWrites(): Promise<void> {
   try {
     while (writeQueue.length) {
       const pending = writeQueue[0]!
-      const fresh = await flushWrite(pending.edit, pending.renameProvider)
+      const { fresh, failure } = await flushWrite(pending.edit, pending.renameProvider)
       writeQueue.shift()
       if (fresh) publishConfig(fresh)
-      pending.resolve()
+      pending.resolve(failure)
     }
   } finally {
     setBusy(false)
@@ -172,18 +172,18 @@ function isConflict(e: unknown): boolean {
 async function flushWrite(
   edit: ConfigEdit,
   renameProvider?: ProviderRename,
-): Promise<ConfigPayload | null> {
+): Promise<{ fresh: ConfigPayload | null; failure: string | null }> {
   try {
     // 409 表示配置已被其他客户端修改。重新读取完整配置、在其上重放本次编辑后再次提交；
     // 有界重试以避免两端反复冲突。同一客户端的写入已由队列串行，不会与自身冲突。
     for (let attempt = 0; ; attempt++) {
       const fresh = await loadServerConfig()
       const next = edit(fresh.config)
-      if (!next) return fresh
+      if (!next) return { fresh, failure: null }
       try {
         const saved = await saveServerConfig(next, fresh.version, renameProvider)
         setWriteError(null)
-        return saved
+        return { fresh: saved, failure: null }
       } catch (e) {
         if (isConflict(e) && attempt < 5) continue
         throw e
@@ -191,14 +191,15 @@ async function flushWrite(
     }
   } catch (e) {
     // 失败时必须回滚到服务端真值，否则界面显示从未落盘的值。
-    setWriteError(explainApiError(e, '保存失败'))
+    const failure = explainApiError(e, '保存失败')
+    setWriteError(failure)
     try {
       const fresh = await loadServerConfig()
       setError(null)
-      return fresh
+      return { fresh, failure }
     } catch (reloadError) {
       setError(reloadError)
-      return null
+      return { fresh: null, failure }
     }
   }
 }

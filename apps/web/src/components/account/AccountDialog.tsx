@@ -37,7 +37,13 @@ import {
 import { openSupport, supportOpen, supportUnread } from '../../lib/store/support.ts'
 import { IconBell, IconHeadset, IconHome, IconLogOut, IconX } from '../Icons.tsx'
 import PairPanel from '../PairPanel.tsx'
-import { config, configBusy, ensureConfig, replaceConfig } from '../settings/configStore.ts'
+import {
+  type ConfigEdit,
+  config,
+  configBusy,
+  ensureConfig,
+  replaceConfig,
+} from '../settings/configStore.ts'
 import { DefaultToggle, withoutActive, withoutMediaDefault } from '../settings/DefaultToggle.tsx'
 import { LoadState, Skeleton } from '../settings/LoadState.tsx'
 import { referenceLimits } from '../settings/pulled.ts'
@@ -173,6 +179,14 @@ function AccountView(props: { signed: SignedIn; retryMs: number }) {
     } finally {
       setBusy(false)
     }
+  }
+
+  /** 「设为默认」与「取消默认」的写入。失败原因显示在本窗口：设置页的保存状态不在这里显示。 */
+  const saveDefault = (edit: ConfigEdit) => {
+    setError(null)
+    void replaceConfig(edit).then((failure) => {
+      if (failure) setError(failure)
+    })
   }
 
   const pickAvatar = async (input: HTMLInputElement) => {
@@ -357,7 +371,9 @@ function AccountView(props: { signed: SignedIn; retryMs: number }) {
             对话<span class="account-unit">积分 / 百万 token</span>
           </h3>
           <Show when={cloudOverview()?.models} fallback={<Skeleton lines={4} />}>
-            {(all) => <ModelTable provider={props.signed.provider} models={all()} />}
+            {(all) => (
+              <ModelTable provider={props.signed.provider} models={all()} save={saveDefault} />
+            )}
           </Show>
         </Show>
 
@@ -429,6 +445,7 @@ function unitPriceText(p: UnitPrice): string {
 function MediaTables(props: {
   provider: string
   models: readonly Extract<CloudModel, { output: MediaOutput }>[]
+  save: (edit: ConfigEdit) => void
 }) {
   const isDefault = (output: MediaOutput, id: string) => {
     const ref = config()?.mediaDefaults?.[output]
@@ -468,7 +485,7 @@ function MediaTables(props: {
                             on={isDefault(output, m.id)}
                             disabled={!listed(m.id) || configBusy()}
                             onSet={() =>
-                              void replaceConfig((cur) => ({
+                              props.save((cur) => ({
                                 ...cur,
                                 mediaDefaults: {
                                   ...cur.mediaDefaults,
@@ -476,9 +493,7 @@ function MediaTables(props: {
                                 },
                               }))
                             }
-                            onUnset={() =>
-                              void replaceConfig((cur) => withoutMediaDefault(cur, output))
-                            }
+                            onUnset={() => props.save((cur) => withoutMediaDefault(cur, output))}
                           />
                         </td>
                       </tr>
@@ -524,7 +539,11 @@ function SkillTable(props: { skills: readonly CloudSkill[] }) {
   )
 }
 
-function ModelTable(props: { provider: string; models: readonly CloudModel[] }) {
+function ModelTable(props: {
+  provider: string
+  models: readonly CloudModel[]
+  save: (edit: ConfigEdit) => void
+}) {
   // 默认值与模型设置页写入同一处（配置的默认对话模型）；云端接口不在模型设置页列出，两处不会同时显示同一型号。
   const isDefault = (id: string) =>
     config()?.active?.provider === props.provider && config()?.active?.model === id
@@ -563,12 +582,12 @@ function ModelTable(props: { provider: string; models: readonly CloudModel[] }) 
                         on={isDefault(m.id)}
                         disabled={!listed(m.id) || configBusy()}
                         onSet={() =>
-                          void replaceConfig((cur) => ({
+                          props.save((cur) => ({
                             ...cur,
                             active: { provider: props.provider, model: m.id },
                           }))
                         }
-                        onUnset={() => void replaceConfig(withoutActive)}
+                        onUnset={() => props.save(withoutActive)}
                       />
                     </td>
                   </tr>
@@ -578,7 +597,7 @@ function ModelTable(props: { provider: string; models: readonly CloudModel[] }) 
           </table>
         </div>
       </section>
-      <MediaTables provider={props.provider} models={media()} />
+      <MediaTables provider={props.provider} models={media()} save={props.save} />
     </>
   )
 }

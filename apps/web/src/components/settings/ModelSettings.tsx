@@ -12,7 +12,7 @@ import {
   TURN_COMPACTION_EVERY_MIN,
   TURN_COMPACTION_EVERY_STEP,
 } from '@qywork/core'
-import { createSignal, For, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, on, Show } from 'solid-js'
 import { composing } from '../../lib/input/composing.ts'
 import { suspendUntil } from '../../lib/resource.ts'
 import { sessionSignal } from '../../lib/session.ts'
@@ -40,7 +40,6 @@ import {
   ensureConfig,
   reloadConfig,
   replaceConfig,
-  reportConfigWriteError,
 } from './configStore.ts'
 import { DefaultToggle, withoutActive, withoutMediaDefault } from './DefaultToggle.tsx'
 import { LoadState } from './LoadState.tsx'
@@ -134,10 +133,18 @@ export function ModelSettings() {
     return names().includes(name) ? name : (names()[0] ?? null)
   }
 
+  /**
+   * 名称、模型 id、请求头的本地校验失败。输入框随即恢复，提示只属于当前接口，切换接口时清除。
+   * 不要写入 `configWriteError`：它是全局的保存状态，其他设置页同样显示，且要到下一次写入才清除。
+   */
+  const [inputError, setInputError] = createSignal<string | null>(null)
+  // 经 `createMemo` 按名称比较：`current` 的依赖（配置、云端账号状态）在接口不变时也会更新。
+  createEffect(on(createMemo(current), () => setInputError(null), { defer: true }))
+
   // 协议与地址改变时的连带修改（检测结论、对应型号）见 `withProviderPatch`。
   const patchProvider = (name: string, p: Partial<RedactedProvider>) => {
     setProbes({})
-    void replaceConfig((cur) => withProviderPatch(cur, name, p))
+    return replaceConfig((cur) => withProviderPatch(cur, name, p))
   }
 
   const addProvider = () => {
@@ -194,7 +201,7 @@ export function ModelSettings() {
     const p = base?.providers[from]
     if (!base || !p || to === from) return false
     if (!to || to in base.providers) {
-      reportConfigWriteError(!to ? '接口名称不能为空' : `接口名称「${to}」已存在`)
+      setInputError(!to ? '接口名称不能为空' : `接口名称「${to}」已存在`)
       return false
     }
     setPicked(to)
@@ -236,19 +243,22 @@ export function ModelSettings() {
    * 按名称识别为生成模型时（`identifyMediaModel`）添加为生成模型，此后以保存的接入方式为准；
    * 该类别尚无默认模型时，它成为默认模型。其余 id 添加为对话模型；不在模型库中而以内置型号 id 为前缀时
    * （`catalogPrefixOf`），该 id 写入模型库覆盖的对应型号，与拉取模型的预选相同。
+   *
+   * 结果为真表示已添加并保存，调用方据此清空输入框；重复或保存失败时保留输入。
    */
-  const addModel = (provider: string, id: string) => {
+  const addModel = async (provider: string, id: string): Promise<boolean> => {
     const base = config()
     const p = base?.providers[provider]
-    if (!base || !p || !id) return
+    if (!base || !p || !id) return false
     // id 已存在时必须报错：静默返回会使回车后没有任何反馈。
     if (id in p.models || id in (p.media ?? {})) {
-      reportConfigWriteError(`模型 ${id} 已存在于接口 ${provider} 下`)
-      return
+      setInputError(`模型 ${id} 已存在于接口 ${provider} 下`)
+      return false
     }
+    setInputError(null)
     const library = modelCatalog()?.mediaLibrary ?? []
     if (identifyMediaModel(id, library, p.baseUrl)) {
-      void replaceConfig((cur) => {
+      const failure = await replaceConfig((cur) => {
         const owner = cur.providers[provider]
         if (!owner || id in owner.models || id in (owner.media ?? {})) return null
         const generator = identifyMediaModel(id, library, owner.baseUrl)
@@ -271,13 +281,13 @@ export function ModelSettings() {
             : { mediaDefaults: { ...cur.mediaDefaults, [output]: { provider, model: id } } }),
         }
       })
-      return
+      return failure === null
     }
     const builtin = (modelCatalog()?.library ?? []).flatMap((v) =>
       v.models.flatMap((m) => (m.builtin ? [m.id] : [])),
     )
     const prefix = builtin.includes(id) ? undefined : catalogPrefixOf(id, builtin)
-    void replaceConfig((cur) => {
+    const failure = await replaceConfig((cur) => {
       const owner = cur.providers[provider]
       if (!owner || id in owner.models) return null
       const key = `${id}|${owner.kind}`
@@ -294,6 +304,7 @@ export function ModelSettings() {
         ...(cur.active ? {} : { active: { provider, model: id } }),
       }
     })
+    return failure === null
   }
 
   const removeMediaModel = (provider: string, id: string) => {
@@ -472,7 +483,9 @@ export function ModelSettings() {
                       <Row label="对话协议">
                         <select
                           value={p().kind}
-                          onChange={(e) => patchProvider(name(), { kind: e.currentTarget.value })}
+                          onChange={(e) =>
+                            void patchProvider(name(), { kind: e.currentTarget.value })
+                          }
                         >
                           <For each={PROVIDER_KINDS}>
                             {(k) => <option value={k}>{KIND_LABEL[k]}</option>}
@@ -485,7 +498,9 @@ export function ModelSettings() {
                           type="text"
                           placeholder={baseUrlPlaceholder(defaultUrls())}
                           value={p().baseUrl ?? ''}
-                          onBlur={(e) => patchProvider(name(), { baseUrl: e.currentTarget.value })}
+                          onBlur={(e) =>
+                            void patchProvider(name(), { baseUrl: e.currentTarget.value })
+                          }
                         />
                       </Field>
 
@@ -512,12 +527,13 @@ export function ModelSettings() {
                           onBlur={(e) => {
                             const parsed = parseHeaders(e.currentTarget.value)
                             if ('error' in parsed) {
-                              // 解析失败时不提交，恢复为已保存的内容，错误显示在设置页的保存状态处。
-                              reportConfigWriteError(parsed.error)
+                              // 解析失败时不提交，恢复为已保存的内容。
+                              setInputError(parsed.error)
                               e.currentTarget.value = formatHeaders(p().headers)
                               return
                             }
-                            patchProvider(name(), { headers: parsed.headers })
+                            setInputError(null)
+                            void patchProvider(name(), { headers: parsed.headers })
                           }}
                         />
                       </Field>
@@ -735,8 +751,11 @@ export function ModelSettings() {
                           placeholder="模型 ID，回车添加"
                           onKeyDown={(e) => {
                             if (e.key !== 'Enter' || composing(e)) return
-                            addModel(name(), e.currentTarget.value.trim())
-                            e.currentTarget.value = ''
+                            const input = e.currentTarget
+                            const id = input.value.trim()
+                            void addModel(name(), id).then((added) => {
+                              if (added && input.value.trim() === id) input.value = ''
+                            })
                           }}
                         />
                       </div>
@@ -757,6 +776,7 @@ export function ModelSettings() {
             />
           </Show>
 
+          <Show when={inputError()}>{(m) => <div class="settings-error">{m()}</div>}</Show>
           <ConfigStatus />
 
           <Show when={pulling()}>

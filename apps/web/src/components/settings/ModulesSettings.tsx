@@ -1,5 +1,5 @@
 import { TOOL_CATEGORY_HEADS, type ToolCategory } from '@qywork/core'
-import { createResource, For, Show } from 'solid-js'
+import { createResource, createSignal, For, Show } from 'solid-js'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
 import {
   client,
@@ -42,7 +42,7 @@ interface Module {
    * 提供开关时不再提供 `consoles`：两者占用同一位置，且「本组是否启用」与「前往设置页」
    * 回答的是同一个问题，并列显示时用户无法判断应点击哪一个。
    */
-  toggle?: { on: () => boolean; onPick: (on: boolean) => void }
+  toggle?: { on: () => boolean; onPick: (on: boolean) => Promise<string | null> }
   /** 分组标题旁的运行环境状态，与模块启用开关独立。 */
   /** `text` 为 null 表示尚未读取到（界面显示占位）。 */
   environment?: () => { text: string | null; missing: boolean }
@@ -111,7 +111,7 @@ function category(id: ToolCategory): Pick<Module, 'id' | 'label'> {
 
 const MEDIA_TOGGLE: NonNullable<Module['toggle']> = {
   on: () => mediaSwitchOn(config()),
-  onPick: (on) => void patchConfig({ mediaEnabled: on }),
+  onPick: (on) => patchConfig({ mediaEnabled: on }),
 }
 
 const MODULES: Module[] = [
@@ -183,7 +183,7 @@ const MODULES: Module[] = [
     ...category('browser'),
     toggle: {
       on: () => browserSwitchOn(config()),
-      onPick: (on) => void patchConfig({ browserEnabled: on }),
+      onPick: (on) => patchConfig({ browserEnabled: on }),
     },
   },
   /*
@@ -197,7 +197,7 @@ const MODULES: Module[] = [
     ...category('desktop'),
     toggle: {
       on: () => desktopSwitchOn(config()),
-      onPick: (on) => void patchConfig({ desktopEnabled: on }),
+      onPick: (on) => patchConfig({ desktopEnabled: on }),
     },
   },
   /*
@@ -209,7 +209,7 @@ const MODULES: Module[] = [
     environment: officeState,
     toggle: {
       on: () => officeSwitchOn(config()),
-      onPick: (on) => void patchConfig({ officeEnabled: on }),
+      onPick: (on) => patchConfig({ officeEnabled: on }),
     },
     notes: [
       {
@@ -370,6 +370,16 @@ export function ModulesSettings() {
     client.api<{ tools: ToolRow[] }>('/api/tools'),
   )
   suspendUntil(() => !data.loading && configSettled())
+  /** 最近一次分组开关写入失败的分组与原因，显示在该分组中；再次切换任一开关时清除。 */
+  const [toggleFailure, setToggleFailure] = createSignal<{ id: string; message: string } | null>(
+    null,
+  )
+  const pick = (mod: Module, on: boolean) => {
+    setToggleFailure(null)
+    void mod.toggle?.onPick(on).then((message) => {
+      if (message) setToggleFailure({ id: mod.id, message })
+    })
+  }
 
   /** 后端已按类目排序，此处只分组，不重新排序；只有说明行、没有工具的模块追加在末尾。 */
   const groups = () => {
@@ -429,7 +439,7 @@ export function ModulesSettings() {
               <Show when={g.mod.toggle}>
                 {(t) => (
                   <Show when={config()}>
-                    <OnOff label={g.mod.label} on={t().on()} onPick={t().onPick} />
+                    <OnOff label={g.mod.label} on={t().on()} onPick={(on) => pick(g.mod, on)} />
                   </Show>
                 )}
               </Show>
@@ -452,6 +462,9 @@ export function ModulesSettings() {
                 )}
               </Show>
             </div>
+            <Show when={toggleFailure()?.id === g.mod.id && toggleFailure()?.message}>
+              {(m) => <p class="settings-notices bad">{m()}</p>}
+            </Show>
             <div class="setting-rows">
               <For each={g.rows}>
                 {(r) => (

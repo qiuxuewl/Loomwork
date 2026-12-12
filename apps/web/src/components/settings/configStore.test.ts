@@ -252,6 +252,24 @@ describe('配置写串行化与乐观并发', () => {
     expect(configStore.configBusy()).toBe(false)
   })
 
+  /** 原始失败形状：一次保存失败后，提示一直显示到之后某次保存成功为止，期间发起的写入与它无关。 */
+  test('上一次保存失败后发起新的写入，失败提示随即清除；每次写入返回自身的失败原因', async () => {
+    beforePut.push(async () => {
+      throw new Error('无法保存自动检查设置')
+    })
+    const failed = await configStore.replaceConfig(setUpdate('autoCheck', false))
+    expect(configStore.configWriteError()).toBe('无法保存自动检查设置')
+    const next = pause()
+    beforePut.push(() => next.promise)
+    const write = configStore.replaceConfig(setUpdate('autoDownload', false))
+    try {
+      expect(configStore.configWriteError()).toBeNull()
+    } finally {
+      next.resume()
+    }
+    expect([failed, await write]).toEqual(['无法保存自动检查设置', null])
+  })
+
   test('其他客户端并发修改配置引发 409：重新读取并重放，两处修改均保留', async () => {
     // 本次填写 key。保存时模拟另一个窗口刚写入 baseUrl（版本随之改变）。
     injectConflictOnce = () => {

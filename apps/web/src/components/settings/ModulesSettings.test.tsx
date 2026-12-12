@@ -202,6 +202,54 @@ test('分组标题开关：缺省视为启用，单击后写入 desktopEnabled',
   }
 })
 
+/** 原始失败形状：分组开关写入失败时开关回到原状态，本页没有任何说明，原因只在其他设置页底部出现。 */
+test('分组开关写入失败时在该分组显示原因，下一次切换开关时清除', async () => {
+  const { render } = await import('solid-js/web')
+  const store = await import('../../lib/store/index.ts')
+  const { ApiError } = await import('../../lib/client.ts')
+  const { reloadConfig } = await import('./configStore.ts')
+  const { ModulesSettings } = await import('./ModulesSettings.tsx')
+
+  let stored: Record<string, unknown> = { providers: {} }
+  let refuse = true
+  store.client.api = async <T,>(path: string, init?: RequestInit) => {
+    if (path === '/api/tools') return TOOLS as T
+    if (path === '/api/config' && init?.method === 'PUT') {
+      if (refuse) throw new ApiError(422, path, JSON.stringify({ error: '配置文件只读' }))
+      stored = (JSON.parse(String(init.body)) as { config: Record<string, unknown> }).config
+      return { ok: true } as T
+    }
+    if (path === '/api/config') {
+      return { path: '', config: stored, notices: [], problems: [], defaultEnvAllowList: [] } as T
+    }
+    throw new Error(`unexpected ${path}`)
+  }
+  await reloadConfig()
+
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <ModulesSettings />, host as unknown as HTMLElement)
+  const groupText = (title: string) =>
+    Array.from(host.querySelectorAll<HTMLElement>('.settings-block')).find(
+      (b) => b.querySelector('h3')?.textContent === title,
+    )?.textContent ?? ''
+  try {
+    expect(await until(() => switchOf(host) !== null)).toBe(true)
+    click(switchOf(host) as HTMLInputElement)
+    expect(await until(() => groupText('电脑控制').includes('配置文件只读'))).toBe(true)
+    expect(isOn(host)).toBe(true)
+    expect(groupText('网页控制')).not.toContain('配置文件只读')
+
+    refuse = false
+    click(switchOf(host) as HTMLInputElement)
+    expect(await until(() => stored.desktopEnabled === false)).toBe(true)
+    expect(groupText('电脑控制')).not.toContain('配置文件只读')
+  } finally {
+    dispose()
+    host.remove()
+  }
+})
+
 test('会话读取分组只提供「去配置」跳转通用页，不重复渲染压缩比例与闲时压缩控件', async () => {
   const { render } = await import('solid-js/web')
   const store = await import('../../lib/store/index.ts')

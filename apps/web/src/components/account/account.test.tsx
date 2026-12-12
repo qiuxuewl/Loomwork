@@ -43,6 +43,8 @@ let redeemCodes: string[]
 let cloudDown: boolean
 /** 服务端配置：云端接口下有两个型号，默认对话模型是本地接口的型号。 */
 let stored: Record<string, unknown> = {}
+/** 非空时保存配置以该原因失败。 */
+let configRefusal: string | null = null
 const STORED = {
   providers: {
     local: { kind: 'openai_chat_completions', hasApiKey: true, models: { mine: {} } },
@@ -183,6 +185,7 @@ beforeAll(async () => {
     }
     if (path === '/api/config') {
       if (init?.method === 'PUT') {
+        if (configRefusal) throw new ApiError(422, path, JSON.stringify({ error: configRefusal }))
         stored = JSON.parse(String(init.body)).config
         return { ok: true } as T
       }
@@ -294,6 +297,7 @@ beforeEach(async () => {
   supportThread = []
   supportSent = []
   supportRefusal = null
+  configRefusal = null
   stored = structuredClone(STORED)
   store.setAccountOpen(false)
 })
@@ -1277,6 +1281,23 @@ test('可用模型可设为默认对话模型，写入与模型设置页同一�
     r.textContent?.includes('relay-model'),
   )
   await until(() => relay?.querySelector('.model-pick')?.hasAttribute('disabled') === true)
+  view.close()
+})
+
+/** 原始失败形状：「设为默认」写入失败时按钮回到原状态，账号窗口中没有任何说明。 */
+test('设为默认写入失败时账号窗口显示原因', async () => {
+  cloud = SIGNED_IN
+  await cloudStore.refreshCloudState()
+  const { reloadConfig, configBusy } = await import('../settings/configStore.ts')
+  await reloadConfig()
+  configRefusal = '配置文件只读'
+  const view = await dialog()
+  const row = () =>
+    [...view.host.querySelectorAll('tr')].find((r) => r.textContent?.includes('claude-opus-5-5'))
+  await until(() => row()?.querySelector('.model-pick')?.hasAttribute('disabled') === false)
+  row()?.querySelector<HTMLButtonElement>('.model-pick')?.click()
+  await until(() => !configBusy() && view.text().includes('配置文件只读'))
+  expect(row()?.querySelector('.model-pick')?.classList.contains('on')).toBe(false)
   view.close()
 })
 

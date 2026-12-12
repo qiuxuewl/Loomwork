@@ -222,6 +222,132 @@ test('重名和空名称恢复原名并显示错误，不留下看似已经保�
   })
 })
 
+/** 新建一个只渲染保存状态的挂载点，代表其他设置页（通用、权限）底部的同一组件。 */
+async function otherPageStatus() {
+  const { render } = await import('solid-js/web')
+  const { ConfigStatus } = await import('./ConfigStatus.tsx')
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <ConfigStatus />, host)
+  return {
+    error: () => host.querySelector('.settings-error')?.textContent ?? null,
+    close: () => {
+      dispose()
+      host.remove()
+    },
+  }
+}
+
+const pickTab = (host: HTMLElement, name: string) =>
+  [...host.querySelectorAll<HTMLButtonElement>('.tab-chip')].find((b) => b.textContent === name)!
+
+/**
+ * 原始失败形状：名称校验失败后输入框已恢复原名，提示却记在全局的保存失败上，
+ * 切换接口、切换到通用或权限页、关闭再打开设置都仍显示，直到之后某次保存成功。
+ */
+test('名称校验失败的提示只在本页显示，切换接口后清除', async () => {
+  await settingsFixture(async ({ host, idle }) => {
+    const other = await otherPageStatus()
+    try {
+      const input = host.querySelector<HTMLInputElement>('.setting-row-control input')!
+      input.value = ''
+      input.dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+      await idle()
+      expect(input.value).toBe('first')
+      expect(host.querySelector('.settings-error')?.textContent).toBe('接口名称不能为空')
+      expect(other.error()).toBeNull()
+      pickTab(host, 'second').click()
+      await idle()
+      expect(host.querySelector('.settings-error')).toBeNull()
+    } finally {
+      other.close()
+    }
+  })
+})
+
+/** 原始失败形状：「显示」取回失败的提示记在全局的保存失败上，切换到另一个接口后仍显示。 */
+test('API Key 取回失败的提示只属于当前接口，切换接口后清除', async () => {
+  await settingsFixture(async ({ host, idle }) => {
+    const store = await import('../../lib/store/index.ts')
+    const served = store.client.api
+    store.client.api = async <T,>(path: string, init?: RequestInit) => {
+      if (path === '/api/config/provider-key') throw new Error('该接口没有保存 API Key')
+      return served<T>(path, init)
+    }
+    const other = await otherPageStatus()
+    try {
+      ;[...host.querySelectorAll<HTMLButtonElement>('.key-field button')]
+        .find((b) => b.textContent?.trim() === '显示')!
+        .click()
+      await new Promise((r) => setTimeout(r, 10))
+      expect(host.textContent).toContain('该接口没有保存 API Key')
+      expect(other.error()).toBeNull()
+      pickTab(host, 'second').click()
+      await idle()
+      expect(host.textContent).not.toContain('该接口没有保存 API Key')
+    } finally {
+      other.close()
+      store.client.api = served
+    }
+  })
+})
+
+/** 使下一次 `PUT /api/config` 以 422 失败。 */
+async function refuseNextSave() {
+  const store = await import('../../lib/store/index.ts')
+  const { ApiError } = await import('../../lib/client.ts')
+  const served = store.client.api
+  store.client.api = async <T,>(path: string, init?: RequestInit) => {
+    if (path === '/api/config' && init?.method === 'PUT') {
+      store.client.api = served
+      throw new ApiError(422, path, JSON.stringify({ error: '配置不合法' }))
+    }
+    return served<T>(path, init)
+  }
+}
+
+/** 原始失败形状：API Key 失焦后输入框立即清空，保存失败时需要重新粘贴。 */
+test('API Key 保存失败时保留输入，保存成功后清空', async () => {
+  await settingsFixture(async ({ host, stored, idle }) => {
+    const input = () => host.querySelector<HTMLInputElement>('input[aria-label="API Key"]')!
+    await refuseNextSave()
+    input().value = 'sk-new'
+    input().dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+    await idle()
+    expect(stored().providers.first?.apiKey).toBeUndefined()
+    expect(input().value).toBe('sk-new')
+    input().dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+    await idle()
+    expect(stored().providers.first?.apiKey).toBe('sk-new')
+    expect(input().value).toBe('')
+  })
+})
+
+/** 原始失败形状：回车添加模型时不论是否被接受都清空输入框，重复的 id 或保存失败后需要重新输入。 */
+test('模型 ID 重复或保存失败时保留输入，添加成功后清空', async () => {
+  await settingsFixture(async ({ host, stored, idle }) => {
+    const input = host.querySelector<HTMLInputElement>('.model-row.add input')!
+    const enter = async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await idle()
+    }
+    input.value = 'chat'
+    await enter()
+    expect(input.value).toBe('chat')
+    expect(host.querySelector('.settings-error')?.textContent).toContain('已存在')
+
+    input.value = 'gpt-x'
+    await refuseNextSave()
+    await enter()
+    expect(stored().providers.first?.models['gpt-x']).toBeUndefined()
+    expect(input.value).toBe('gpt-x')
+
+    await enter()
+    expect(stored().providers.first?.models['gpt-x']).toEqual({})
+    expect(input.value).toBe('')
+  })
+})
+
 test('接口请求头：编辑后保存，解析失败时不提交，清空后提交空对象', async () => {
   await settingsFixture(async ({ host, stored, idle }) => {
     const area = () =>
