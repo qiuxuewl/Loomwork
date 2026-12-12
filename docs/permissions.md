@@ -140,7 +140,7 @@ shell 这条没有。
    白名单也豁免不了它。太短的值（少于 8 个字符）不参与按值匹配：
    一个写成 `"1"` 的 key 会让整份环境全部命中，而命令失败时没有任何指向脱敏的线索。
 2. **名字像凭证**——`*_KEY` / `*_TOKEN` / `*_SECRET` / `*_PASS` / `*_PAT` / `*_DSN`、连接串，
-   以及 `…APIKEY` / `…SECRETKEY` 这类复合词；值为带密码的 URL（含带密码的代理地址）同样剥离。误伤率最高，所以有白名单出口。
+   以及 `…APIKEY` / `…SECRETKEY` 这类复合词；值为带密码的 URL 同样剥离；代理变量（`HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`）除外，剥离后命令无法联网。误伤率最高，所以有白名单出口。
 
 ```json
 { "envAllowList": ["GITHUB_TOKEN"] }
