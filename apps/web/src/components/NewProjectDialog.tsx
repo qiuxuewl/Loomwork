@@ -36,9 +36,12 @@ export function NewProjectDialog(props: {
   )
 
   let nameInput: HTMLInputElement | undefined
+  /** 打开次数。创建进行中可以关闭弹窗；返回时已重新打开过，结果属于上一次，不关闭也不写入本次的弹窗。 */
+  let opened = 0
   // 每次打开都使用空白表单：保留上一次的输入会被误认为弹窗记住了某些设置。焦点移到名称输入框。
   createEffect(() => {
     if (props.open) {
+      opened++
       setName('')
       setFolder(null)
       setError(null)
@@ -75,6 +78,7 @@ export function NewProjectDialog(props: {
   }
 
   const create = async () => {
+    const current = opened
     setError(null)
     setBusy(true)
     try {
@@ -82,11 +86,11 @@ export function NewProjectDialog(props: {
         ...(folder() ? { path: folder() as string } : {}),
         ...(name().trim() ? { name: name().trim() } : {}),
       })
-      props.onClose()
+      if (current === opened) props.onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      if (current === opened) setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setBusy(false)
+      if (current === opened) setBusy(false)
     }
   }
 
