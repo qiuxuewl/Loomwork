@@ -26,6 +26,7 @@ import {
   probeModel,
   type RedactedConfig,
   type RedactedProvider,
+  reloadModelCatalog,
 } from '../../lib/store/index.ts'
 import { ConfirmDialog } from '../ConfirmDialog.tsx'
 import { createConfirm } from '../confirm-target.tsx'
@@ -773,6 +774,7 @@ export function ModelSettings() {
               media={modelCatalog()?.mediaLibrary ?? []}
               loading={modelCatalogLoading() && !modelCatalog()}
               error={modelCatalogError()}
+              onRetry={() => void reloadModelCatalog()}
             />
           </Show>
 

@@ -1,14 +1,9 @@
 import { type Currency, MEDIA_OUTPUTS, type MediaKind, type MediaOutput } from '@qywork/core'
 import { createSignal, For, Show } from 'solid-js'
 import { sessionSignal } from '../../lib/session.ts'
-import {
-  explainApiError,
-  type LibraryVendor,
-  type MediaLibraryModel,
-  type MediaOperationName,
-} from '../../lib/store/index.ts'
+import type { LibraryVendor, MediaLibraryModel, MediaOperationName } from '../../lib/store/index.ts'
 import { IconChevron } from '../Icons.tsx'
-import { Skeleton } from './LoadState.tsx'
+import { LoadState } from './LoadState.tsx'
 
 type Category = 'chat' | MediaOutput
 
@@ -93,6 +88,8 @@ export function ModelLibrary(props: {
   loading: boolean
   /** 获取失败时的原因。不显示原因时本节为空白，与内置库中没有任何模型无法区分。 */
   error: unknown
+  /** 获取失败后的「重试」。 */
+  onRetry: () => void
 }) {
   const [category, setCategory] = sessionSignal<Category>(
     'qywork.settings.library.category',
@@ -107,11 +104,7 @@ export function ModelLibrary(props: {
       when={!props.loading && !props.error}
       fallback={
         <div class="lib-state">
-          {props.error ? (
-            explainApiError(props.error, '无法读取内置模型库')
-          ) : (
-            <Skeleton lines={6} />
-          )}
+          <LoadState error={props.error} onRetry={props.onRetry} busy={props.loading} lines={6} />
         </div>
       }
     >

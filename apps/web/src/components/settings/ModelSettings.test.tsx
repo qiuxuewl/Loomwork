@@ -1,4 +1,4 @@
-/** 覆盖接口改名、名称冲突、默认模型的设置与取消（`DefaultToggle.tsx`）、检测结果显示、Base URL 的官方地址占位符，以及已登录时云端接口不在本页列出。 */
+/** 覆盖接口改名、名称冲突、默认模型的设置与取消（`DefaultToggle.tsx`）、检测结果显示、Base URL 的官方地址占位符、已登录时云端接口不在本页列出，以及模型库读取失败后的重试（`ModelLibrary.tsx`）。 */
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type { ProbeResult, ProviderRename, RedactedConfig } from '../../lib/store/index.ts'
@@ -641,5 +641,57 @@ test('思考已观察但参数未确认时分别显示；未观察不显示为�
   } finally {
     dispose()
     host.remove()
+  }
+})
+
+/** 原始失败形状：模型库读取失败后只显示原因，没有重试入口，只能重新打开设置或重新加载整个页面。 */
+test('模型库读取失败后显示原因与「重试」，重试成功后显示模型库', async () => {
+  const { render } = await import('solid-js/web')
+  const store = await import('../../lib/store/index.ts')
+  const { ApiError } = await import('../../lib/client.ts')
+  const { writeSession } = await import('../../lib/session.ts')
+  const { reloadConfig } = await import('./configStore.ts')
+  const { ModelSettings } = await import('./ModelSettings.tsx')
+  const originalApi = store.client.api
+  let failing = true
+  store.client.api = async <T,>(path: string) => {
+    if (path === '/api/models') {
+      if (failing) throw new ApiError(500, path, '{"error":"内置模型库损坏"}')
+      return { providers: [], library: [], media: [], mediaLibrary: [] } as T
+    }
+    if (path === '/api/cloud/state') return { state: 'unavailable' } as T
+    return {
+      config: { providers: {} },
+      path: '',
+      version: 'v',
+      notices: [],
+      problems: [],
+      defaultEnvAllowList: [],
+    } as T
+  }
+  writeSession('qywork.settings.models.library', true)
+  await reloadConfig()
+  await store.reloadModelCatalog()
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <ModelSettings />, host)
+  try {
+    const retry = () =>
+      [...host.querySelectorAll<HTMLButtonElement>('.lib-state button')].find(
+        (b) => b.textContent === '重试',
+      )
+    expect(host.querySelector('.lib-state')?.textContent).toContain('内置模型库损坏')
+    failing = false
+    retry()!.click()
+    const deadline = Date.now() + 3000
+    while (!host.querySelector('.lib-tabs') && Date.now() < deadline)
+      await new Promise((r) => setTimeout(r, 10))
+    expect(host.querySelector('.lib-state')).toBeNull()
+    expect(host.querySelector('.lib-tabs')).not.toBeNull()
+  } finally {
+    dispose()
+    host.remove()
+    writeSession('qywork.settings.models.library', false)
+    store.client.api = originalApi
   }
 })
