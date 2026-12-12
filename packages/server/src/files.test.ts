@@ -520,6 +520,19 @@ describe('文件接口的路径解析', () => {
     expect(await readFile(join(dir, 'src', 'main.ts'), 'utf8')).toBe('export const b = 2\n')
   })
 
+  /** 原始失败形状：删除或重命名一个已被删除的条目时返回 422「不在当前项目中」，提示读作路径越界。 */
+  test('删除与重命名不存在的路径返回 404「已不存在」', async () => {
+    const dir = await workspace()
+    for (const res of [
+      await call(dir, '/api/files/delete', { path: 'gone.txt' }),
+      await call(dir, '/api/files/rename', { path: 'gone.txt', name: 'b.txt' }),
+    ]) {
+      expect(res.status).toBe(404)
+      expect(await res.json()).toMatchObject({ error: 'not_found', message: 'gone.txt 已不存在' })
+    }
+    expect((await call(dir, '/api/files/delete', { path: '../outside.txt' })).status).toBe(422)
+  })
+
   test('路径解析为项目根目录时，删除与重命名都返回 422，项目内容保留', async () => {
     const dir = await workspace()
     for (const path of ['.', './', 'src/..']) {

@@ -4,7 +4,8 @@
  *
  * 写入磁盘的是 create / rename / delete 三个接口，它们使用同一套口径：
  * 入参不合法返回 422 且不落盘，目标已存在返回 409 且不覆盖，路径越界转换为 422
- * （这是入参问题，不应以 500 的形式出现在界面上）。各接口的特殊之处写在各自的注释中。
+ * （这是入参问题，不应以 500 的形式出现在界面上），要重命名或删除的条目不存在返回 404。
+ * 各接口的特殊之处写在各自的注释中。
  *
  * 路径一律按 `literal` 解析，并把解析结果交给 `files.ts` 读写：查询参数已由
  * `URLSearchParams` 解码一次，请求体中的路径是字面值，再解码一次会把文件名中的
@@ -46,6 +47,17 @@ async function isWorkspaceRoot(root: string, abs: string): Promise<boolean> {
   const literal = resolve(root)
   const parent = await realpath(dirname(literal)).catch(() => dirname(literal))
   return relative(resolve(parent, basename(literal)), abs) === ''
+}
+
+/**
+ * 重命名与删除的目标无法解析时的应答。不存在为 404：界面的文件树已过期，不是越界；其余为越界，返回 422。
+ * 按 `errorKind` 判定：`@qywork/tools` 不导出 `PathNotFoundError`。
+ */
+function unresolved(rel: string, err: unknown): Response {
+  if ((err as { errorKind?: unknown } | null)?.errorKind === 'path_not_found') {
+    return json({ error: 'not_found', message: `${rel} 已不存在` }, 404)
+  }
+  return json({ error: 'invalid', message: `${rel} 不在当前项目中` }, 422)
 }
 
 export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
@@ -140,8 +152,8 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
         literal: true,
         followFinalSymlink: false,
       })
-    } catch {
-      return json({ error: 'invalid', message: `${rel} 不在当前项目中` }, 422)
+    } catch (err) {
+      return unresolved(rel, err)
     }
     // 根目录改名即把整个项目文件夹移到别处。
     if (await isWorkspaceRoot(d.workspaceRoot, abs)) {
@@ -171,8 +183,8 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
         literal: true,
         followFinalSymlink: false,
       })
-    } catch {
-      return json({ error: 'invalid', message: `${rel} 不在当前项目中` }, 422)
+    } catch (err) {
+      return unresolved(rel, err)
     }
     if (await isWorkspaceRoot(d.workspaceRoot, abs)) {
       return json({ error: 'invalid', message: '不能删除项目根目录' }, 422)
