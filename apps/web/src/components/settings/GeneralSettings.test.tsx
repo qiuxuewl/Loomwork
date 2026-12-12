@@ -18,6 +18,8 @@ let failNext = false
 let pendingSave: Promise<void> | undefined
 let commands: unknown[] = []
 let personalCalls: string[] = []
+/** 为真时保存个性化（PUT）失败。 */
+let failPersonal = false
 let preferenceCalls: unknown[] = []
 
 const payload = (): ConfigPayload => ({
@@ -57,6 +59,7 @@ beforeAll(async () => {
     }
     if (path === '/api/personalization') {
       personalCalls.push(init?.method ?? 'GET')
+      if (init?.method === 'PUT' && failPersonal) throw new Error('磁盘空间不足')
       const body = init?.method === 'PUT' ? JSON.parse(String(init.body)) : DEFAULT_PERSONALIZATION
       return { personalization: body, updatedAt: 1 } as T
     }
@@ -382,6 +385,38 @@ test('个性化一行打开弹窗：雾面可选颜色与「无」，修改后�
     await until(() => view.host.querySelector('dialog.personal-dialog') === null)
   } finally {
     store.paintPersonalization(null)
+    view.close()
+  }
+})
+
+/** 原始失败形状：修改后立即点「完成」，停顿后的保存在弹窗关闭之后失败，界面上没有任何提示。 */
+test('个性化弹窗关闭之后保存失败：「个性化」一行下显示失败原因', async () => {
+  personalCalls = []
+  failPersonal = true
+  const view = await mount()
+  try {
+    ;[...view.host.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent === '默认')!
+      .click()
+    await until(() => view.host.querySelector('dialog.personal-dialog') !== null)
+    const dialog = view.host.querySelector('dialog.personal-dialog')!
+    const slider = dialog.querySelector<HTMLInputElement>('input[aria-label="界面不透明度"]')!
+    slider.value = '0.8'
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+    ;[...dialog.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent === '完成')!
+      .click()
+    await until(() => view.host.querySelector('dialog.personal-dialog') === null)
+    expect(personalCalls).not.toContain('PUT')
+    await until(() => view.host.querySelector('.settings-error') !== null)
+    expect(view.host.querySelector('.settings-error')?.textContent).toBe('磁盘空间不足')
+  } finally {
+    failPersonal = false
+    store.paintPersonalization(null)
+    const { setPersonalizationError } = await import(
+      '../../lib/store/appearance/personalization.ts'
+    )
+    setPersonalizationError(null)
     view.close()
   }
 })

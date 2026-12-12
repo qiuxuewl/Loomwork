@@ -23,6 +23,7 @@ import {
   fontScale,
   isDesktopShell,
   modelName,
+  personalizationError,
   petPrefs,
   preferencesError,
   refreshPetLibrary,
@@ -365,6 +366,10 @@ export function GeneralSettings() {
               {isDefaultPersonalization(currentPersonalization()) ? '默认' : '自定义'}
             </button>
           </Row>
+          {/* 编辑在停顿后保存：弹窗关闭之后才失败的保存在此显示，弹窗打开时由弹窗显示。 */}
+          <Show when={!personalOpen() && personalizationError()}>
+            {(e) => <div class="settings-error">{e()}</div>}
+          </Show>
           {/* 宠物只显示在桌面外壳的透明窗口中，其他端没有可承载它的窗口，不显示这两行（B5）。 */}
           <Show when={isDesktopShell()}>
             <Row label="桌面宠物">
