@@ -46,6 +46,7 @@ export async function refreshLatestChangeTurn(id: string): Promise<void> {
         const c = s.views[id]?.changes
         if (!c) return
         c.totals = page.totals
+        c.error = null
         for (const turn of page.turns) {
           const at = c.turns.findIndex((t) => t.userMessageId === turn.userMessageId)
           if (at >= 0) c.turns[at] = turn

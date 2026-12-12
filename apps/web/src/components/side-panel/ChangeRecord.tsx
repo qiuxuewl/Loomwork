@@ -211,6 +211,11 @@ function ChangeList(props: { changes: ChangesView; conversationId: string | null
     io?.unobserve(sentinel)
     io?.observe(sentinel)
   }
+  /** 末尾的重试：有更早的分页时继续读取；没有时失败的是首页或最新一轮的重新读取，从首页重新读取。 */
+  const retry = () => {
+    if (props.changes.nextCursor) void loadOlder()
+    else if (props.conversationId) void loadConversationChanges(props.conversationId)
+  }
   onMount(() => {
     io = new IntersectionObserver(
       (entries) => {
@@ -367,7 +372,7 @@ function ChangeList(props: { changes: ChangesView; conversationId: string | null
             {(error) => (
               <>
                 <span role="alert">历史记录加载失败：{error()}</span>
-                <button class="btn-ghost sm" type="button" onClick={() => void loadOlder()}>
+                <button class="btn-ghost sm" type="button" onClick={retry}>
                   重试
                 </button>
               </>
