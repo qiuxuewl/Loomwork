@@ -615,7 +615,11 @@ sidecar 这一步拦截的是只在打包时才暴露的失败（例如 Bun 升�
   `pathAccess`，两处都从 `workspaceRoot + additionalDirectories` 读取，都调用 `placePath`
   （`packages/agent/src/paths/place.ts`）。相对路径、`..` 与 `cd` 按解析后的绝对路径判定。
   盘符的管理共享（`\\<主机>\C$\…`、`\\?\UNC\…`）与 Win32 命名空间前缀（`\\?\C:\…`）先换为盘符写法（`driveForm`）。
+  Windows 上命令一侧另把 Git Bash 的 `/c/…`、`/c` 按盘符写法判定（`policy.ts` 的 `msysDrive`）；文件工具一侧由 Bun
+  解析为当前盘的 `\c\…`，按解析结果判定，不换算。
   shell 一侧的命令名先按别名换算（`Remove-Item` 的别名 `del`、`ri` 等与全名结论相同），`cmd /c` 后的内容按命令解析。
+  `cmd /c` 后的内容按 cmd 的语法判定：`/q` 等是开关，`cd /d <目录>` 的目录是开关之后的整行，不带目录的 `cd` 不切换；
+  `/c` 可连写，也可写为 `//c`。
   写入只拒绝位于家目录、全局数据目录或系统目录中、且不在根目录内的位置，目标包含家目录或全局数据目录时
   同样拒绝；这两个目录取绝对路径与真实路径（`guardedDirs`），经目录联接以任一种写法给出结论相同。
   shell 一侧按写入目标判定，只读取工作区外文件、写入工作区内的命令不拒绝。
@@ -623,7 +627,8 @@ sidecar 这一步拦截的是只在打包时才暴露的失败（例如 Bun 升�
   （画布文件、界面中的文件操作、插件）读写仍限于根目录。
   读取两侧都不限于根目录，凭证文件除外：两侧调用同一个 `mentionsCredentialFile`
   （`packages/agent/src/paths/credentials.ts`），shell 按命令全文判定，并把各路径词按当前目录解析、展开为真实路径后再判定，
-  含通配符的路径词与复制命令的来源另与凭证文件的位置逐段比较（`reachesCredentialFile`）；文件工具按解析出的真实路径判定，
+  含通配符的路径词与复制命令的来源另与凭证文件的位置逐段比较（`reachesCredentialFile`，按目录名推出的位置
+  须实际存在）；文件工具按解析出的真实路径判定，
   经符号链接或目录联接指向凭证文件的路径同样拒绝，`grep` 遍历目录时逐个文件判定。
   全局数据目录中的 `config.json` 与 `mcp.json` 按该目录的实际位置判定（`globalScopeRoot`，含 `QYWORK_HOME`
   与其真实路径），命令中以 `$QYWORK_HOME` 等环境变量写法引用时同样拒绝。

@@ -219,7 +219,9 @@ shell 这条没有。
 1. **往工作区之外写或删。** 家目录、全局数据目录（`~/.qywork`，或 `QYWORK_HOME` 指定的目录）与系统目录，
    **符号写法和字面绝对路径都认**：`~/`、`$HOME`、`%USERPROFILE%`、`$env:APPDATA`、`$PROFILE`、
    `$QYWORK_HOME`、`C:\Users\你\…`、`/etc`、`C:\Windows`、盘符根。相对路径以命令的工作目录为基准解析，`..` 与 `cd` 一并计入。
-   盘符的管理共享写法（`\\localhost\C$\…`）按盘符路径判定；PowerShell 别名与 `cmd /c` 中的内部命令与 cmdlet 全名结论相同。
+   盘符的管理共享写法（`\\localhost\C$\…`）与 Git Bash 的盘符写法（`/c/Users/…`）按盘符路径判定；PowerShell 别名与
+   `cmd /c` 中的内部命令与 cmdlet 全名结论相同，`cmd /c` 中的 `cd /d <目录>` 按 cmd 的语法解析。
+   `\\localhost\ADMIN$\…`、`\\?\Volume{…}\…` 与 `powershell -EncodedCommand` 不判定。
    读不拦——读不改变状态，而「把凭证读进上下文」由第 3 条管。
    这是三条里**唯一**能被 `additionalDirectories` 放开的：它判的是位置，
    而位置正是额外目录要改的那一维。
