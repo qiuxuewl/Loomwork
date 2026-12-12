@@ -29,7 +29,7 @@ import type {
 } from '@qywork/core'
 import { createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-js'
 import { attachLongPress } from '../../lib/long-press.ts'
-import { client, state as app } from '../../lib/store/index.ts'
+import { state as app, client } from '../../lib/store/index.ts'
 import RemotePrompt, { type PromptArea } from './RemotePrompt.tsx'
 import { nearestZoom, ZOOM_MAX, ZOOM_MIN } from './zoom.ts'
 
