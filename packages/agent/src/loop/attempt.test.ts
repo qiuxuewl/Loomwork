@@ -13,7 +13,7 @@ import {
   startFaultServer,
 } from '@qywork/ai/fault-server.test-helper'
 import type { AgentEvent, ProviderRequestDiagnostic } from '@qywork/core'
-import { RECOVERY_WAITS_MS, RESEND_LIMIT } from '@qywork/core'
+import { RESEND_LIMIT } from '@qywork/core'
 import { AgentLoop, type LoopPersistence } from '../index.ts'
 import { ToolRegistry } from '../registry.ts'
 import { sendLane, sendLimiter } from '../send-limit.ts'
@@ -25,8 +25,16 @@ import {
   noopPersistence,
 } from './fixtures.test-helper.ts'
 
-/** 顶层会话一轮之内的全部重发：快速重发 `RESEND_LIMIT` 次，用尽后等待服务恢复期间再重发 `RECOVERY_WAITS_MS` 的长度次。 */
-const ALL_RESENDS = RESEND_LIMIT + RECOVERY_WAITS_MS.length
+/**
+ * 持续失败的发送次数：快速重发 `RESEND_LIMIT` 次之后另有 8 次等待服务恢复，覆盖按 8 分钟重复的等待。
+ * 暂时故障不设重发次数上限，持续失败的用例在这些次数之后恢复，或由用例停止。
+ */
+const OUTAGE = RESEND_LIMIT + 8
+
+/** 快速重发之后前 `count` 次等待服务恢复的最长等待：2、4、8 分钟，之后每次 8 分钟。数值独立列出，不从 `core` 导入。 */
+function recoveryWaits(count: number): number[] {
+  return Array.from({ length: count }, (_, i) => [2, 4, 8][Math.min(i, 2)]! * 60_000)
+}
 
 test('Responses 密文随现有思考步骤落盘，下一轮工具结果仍携带原样历史', async () => {
   const reasoning = {
@@ -289,15 +297,16 @@ describe('流式通道的顺序', () => {
 })
 
 /**
- * 响应头之后连接被重置是可重发的连接失败（`network_error`）：每次重发都实际发出，
- * 额度用尽后本轮以 run.error 与 run.finished 结束，账本中不留下始终为 running 的记录。
+ * 响应头之后连接被重置是可重发的连接失败（`network_error`）：每次重发都实际发出，不设次数上限；
+ * 用户停止后本轮以 run.finished 结束，账本中不留下始终为 running 的记录。
  */
-describe('响应头之后连接被重置：原样重发，额度用尽后有终态', () => {
-  test('每次重置都原样重发，额度用尽后以 network_error 结束', async () => {
+describe('响应头之后连接被重置：原样重发，停止后有终态', () => {
+  test('每次重置都原样重发，快速重发用尽后继续重发，停止时以 user_interrupt 结束', async () => {
     const fault = startFaultServer('headers_then_reset')
+    const controller = new AbortController()
     const types: string[] = []
-    let code = ''
-    let message = ''
+    let retries = 0
+    let stopReason = ''
     try {
       const loop = new AgentLoop({
         adapter: buildAdapter({
@@ -310,31 +319,27 @@ describe('响应头之后连接被重置：原样重发，额度用尽后有终�
         systemPrompt: 's',
         makeToolContext: baseCtx,
         persist: noopPersistence(),
-        // 本组检查重发次数与终态，退避时长由 `resend-policy.test.ts` 锁定。
-        sleep: async () => {},
+        // 本组检查重发次数与终态，退避时长由 `resend-policy.test.ts` 锁定。等待立即结束，但按信号裁决停止。
+        sleep: async (_ms, signal) => signal.throwIfAborted(),
       })
       for await (const ev of loop.run({
         compactPercent: 80,
         runId: 'rn_reset' as never,
         history: [],
-        signal: new AbortController().signal,
+        signal: controller.signal,
       })) {
         types.push(ev.type)
-        if (ev.type === 'run.error') {
-          code = ev.code
-          message = ev.message
-        }
+        if (ev.type === 'run.retrying' && ++retries === OUTAGE) controller.abort()
+        if (ev.type === 'run.finished') stopReason = ev.stopReason
       }
     } finally {
       await fault.stop()
     }
-    expect(code).toBe('network_error')
-    expect(types.filter((t) => t === 'run.retrying')).toHaveLength(ALL_RESENDS)
-    // 连接错误不是按时间判定的失败，不附带静默读数。
-    expect(message).toBe(`连接被断开，已重发 ${ALL_RESENDS} 次`)
-    // 每次尝试都已实际发出：服务端的接收次数等于首发次数加重发次数。
-    expect(fault.receipts.length).toBe(ALL_RESENDS + 1)
-    expect(types).toContain('run.finished')
+    expect(retries).toBe(OUTAGE)
+    expect(types).not.toContain('run.error')
+    // 每次尝试都已实际发出，停止之后不再发出：服务端的接收次数等于重发事件数。
+    expect(fault.receipts.length).toBe(OUTAGE)
+    expect(stopReason).toBe('user_interrupt')
   }, 20_000)
 })
 
@@ -859,6 +864,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
       | 'break-after-thinking'
       | 'protocol-failure'
       | 'reject'
+      | 'bad-gateway'
       | 'reject-relay'
       | 'reject-upstream-forbidden'
       | 'reject-opaque-invalid'
@@ -919,6 +925,13 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
             provider: 'anthropic_messages',
             status: 503,
           })
+        }
+        if (act === 'bad-gateway') {
+          // 第三方接口的上游连接失败。经过真实的分类器：502 归入哪个码决定是否重发。
+          throw classifyProviderError(
+            'openai_responses',
+            Object.assign(new Error('Upstream HTTP/2 stream failed'), { status: 502 }),
+          )
         }
         if (act === 'reject-relay') {
           // 第三方接口不返回 5xx，而是把「后端暂时不可用」放入 400 响应。本条必须经过真实的分类器：
@@ -1074,7 +1087,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
       ],
       retry: { decision: 'resend', attempt: 1, max: RESEND_LIMIT },
     })
-    // 传输失败同样先等待：立即重发不能加快恢复，只会在数毫秒内耗尽五次额度。
+    // 传输失败同样先等待：立即重发不能加快恢复，只会在数毫秒内用完五次快速重发。
     expectBackoff(rec.diagnostics[0]?.retry?.backoffMs, 0)
     expect(backoffs).toEqual([rec.diagnostics[0]!.retry!.backoffMs!])
     expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
@@ -1199,17 +1212,20 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
   })
 
-  test('无参数细节的 400 连续失败：重发与等待恢复用尽后保留上游原文', async () => {
+  test('无参数细节的 400 持续失败：快速重发用尽后继续重发，各次请求行保留上游原文，恢复后本轮完成', async () => {
     const { rec, events } = await collect(
-      scriptedAdapter(Array(ALL_RESENDS + 1).fill('reject-opaque-invalid')),
+      scriptedAdapter([...Array(OUTAGE).fill('reject-opaque-invalid'), 'ok']),
     )
 
-    expect(rec.opened).toEqual([...Array(ALL_RESENDS + 1).keys()])
-    const err = events.find((e) => e.type === 'run.error')
-    expect(err?.type === 'run.error' && err.code).toBe('provider_unavailable')
-    expect(err?.type === 'run.error' && err.message).toBe(
-      `HTTP 400 请求无效：Request contains an invalid argument，已重发 ${ALL_RESENDS} 次`,
+    expect(rec.opened).toEqual([...Array(OUTAGE + 1).keys()])
+    expect(rec.settled.slice(0, OUTAGE)).toEqual(
+      Array(OUTAGE).fill({
+        status: 'rejected',
+        errorCode: 'provider_unavailable',
+        errorMessage: 'HTTP 400 请求无效：Request contains an invalid argument.',
+      }),
     )
+    expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
   })
 
   test('429 按 Retry-After 等待后原样重发', async () => {
@@ -1270,17 +1286,16 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     expect(finished?.type === 'run.finished' && finished.stopReason).toBe('user_interrupt')
   })
 
-  /** 请求行与轮次是同一次失败的两层，正文须一致；轮次只追加重发次数。 */
-  test('429 重发耗尽后轮次与请求行使用同一段正文', async () => {
+  /** 请求行与重发事件是同一次失败的两层，正文须一致。 */
+  test('429 持续重发：每次的重发事件与请求行使用同一段正文，恢复后本轮完成', async () => {
     const { rec, events } = await collect(
-      scriptedAdapter(Array(ALL_RESENDS + 1).fill('rate-limit')),
+      scriptedAdapter([...Array(OUTAGE).fill('rate-limit'), 'ok']),
     )
 
-    const err = events.find((e) => e.type === 'run.error')
-    expect(err?.type === 'run.error' && err.message).toBe(
-      `HTTP 429 请求过多：Rate limit reached，已重发 ${ALL_RESENDS} 次`,
-    )
-    expect(rec.settled.at(-1)?.errorMessage).toBe('HTTP 429 请求过多：Rate limit reached')
+    const reasons = events.flatMap((e) => (e.type === 'run.retrying' ? [e.reason] : []))
+    expect(reasons).toEqual(Array(OUTAGE).fill('HTTP 429 请求过多：Rate limit reached'))
+    expect(rec.settled.slice(0, OUTAGE).map((s) => s.errorMessage)).toEqual(reasons)
+    expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
   })
 
   /**
@@ -1307,26 +1322,19 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     })
   })
 
-  test('重发后仍不可用：正文不得附带传输读数，上游已明确答复，请求已送达', async () => {
-    const { events } = await collect(scriptedAdapter(Array(ALL_RESENDS + 1).fill('reject')))
-
-    const err = events.find((e) => e.type === 'run.error')
-    const message = err?.type === 'run.error' ? err.message : ''
-    expect(message).toContain('HTTP 503 服务不可用：No available accounts')
-    expect(message).toContain(`已重发 ${ALL_RESENDS} 次`)
-    // 「N 秒未收到响应」是传输层的读数，附加该读数等于告知用户请求未发出。
-    expect(message).not.toMatch(/秒未收到响应/)
-  })
-
-  /** 子 agent 的轮次（`transientResend`）按 30 秒、2 分钟、5 分钟重发 3 次，用尽即失败；事件与诊断中的上限为 3。 */
-  test('按暂时故障的间隔重发：依次等待 30 秒、2 分钟、5 分钟，重发 3 次后失败', async () => {
+  /**
+   * 子 agent 的轮次（`transientResend`）按 30 秒、2 分钟、5 分钟快速重发 3 次，之后与顶层会话相同，等待服务恢复且不设次数上限；
+   * 事件与诊断中快速重发的上限为 3，等待服务恢复期间为 0。
+   * 原始失败形状：子 agent 的一轮在 3 次重发后以失败回执结束，而对端断续不可用的时段长于这 3 次的等待。
+   */
+  test('子 agent 的轮次：依次等待 30 秒、2 分钟、5 分钟重发 3 次，之后持续等待服务恢复，恢复后本轮完成', async () => {
     const { rec, events } = await collect(
-      scriptedAdapter(Array(RESEND_LIMIT + 1).fill('reject')),
+      scriptedAdapter([...Array(OUTAGE).fill('reject'), 'ok']),
       true,
     )
 
-    expect(rec.opened).toEqual([0, 1, 2, 3])
-    expect(backoffs).toHaveLength(3)
+    expect(rec.opened).toEqual([...Array(OUTAGE + 1).keys()])
+    expect(backoffs).toHaveLength(OUTAGE)
     const [first, second, third] = backoffs as [number, number, number]
     expect(first).toBeGreaterThanOrEqual(30_000)
     expect(first).toBeLessThanOrEqual(33_000)
@@ -1334,10 +1342,17 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     expect(second).toBeLessThanOrEqual(132_000)
     expect(third).toBeGreaterThanOrEqual(300_000)
     expect(third).toBeLessThanOrEqual(330_000)
-    expect(events.flatMap((e) => (e.type === 'run.retrying' ? [e.max] : []))).toEqual([3, 3, 3])
-    expect(rec.diagnostics.at(-1)?.retry).toMatchObject({ decision: 'limit_exhausted', max: 3 })
-    const err = events.find((e) => e.type === 'run.error')
-    expect(err?.type === 'run.error' && err.message).toContain('已重发 3 次')
+    expect(backoffs.slice(3)).toEqual(recoveryWaits(OUTAGE - 3))
+    expect(
+      events.flatMap((e) => (e.type === 'run.retrying' ? [[e.max, e.recovery === true]] : [])),
+    ).toEqual([...Array(3).fill([3, false]), ...Array(OUTAGE - 3).fill([0, true])])
+    expect(rec.diagnostics.map((d) => d.retry?.decision)).toEqual([
+      ...Array(3).fill('resend'),
+      ...Array(OUTAGE - 3).fill('recovery_wait'),
+    ])
+    expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
+    const finished = events.find((e) => e.type === 'run.finished')
+    expect(finished?.type === 'run.finished' && finished.stopReason).toBe('completed')
   })
 
   /*
@@ -1374,7 +1389,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
   })
 
   test('模型连续拒绝：重发用尽后以 model_refusal 结束，不进入等待服务恢复', async () => {
-    const adapter = scriptedAdapter(Array(ALL_RESENDS + 1).fill('refuse'))
+    const adapter = scriptedAdapter(Array(OUTAGE).fill('refuse'))
     const { rec, events } = await collect(adapter)
 
     expect(adapter.requests).toHaveLength(RESEND_LIMIT + 1)
@@ -1450,28 +1465,45 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     )
   })
 
-  /** 原始失败形状：前几次被第三方接口拒绝、最后一次为限流时，报错只写限流，派发方无从得知前几次的原因。 */
-  test('重发用尽：报错在最后一次的原因之后列出此前各次不同的失败原因', async () => {
+  /** 原始失败形状：前几次被第三方接口拒绝、最后一次为其他原因时，报错只写最后一次，派发方无从得知前几次的原因。 */
+  test('模型拒绝结束本轮：报错在最后一次的原因之后列出此前各次不同的失败原因', async () => {
     const { events } = await collect(
-      scriptedAdapter(['reject', 'reject', 'break', ...Array(ALL_RESENDS - 2).fill('rate-limit')]),
+      scriptedAdapter(['reject', 'reject', 'break', ...Array(RESEND_LIMIT - 2).fill('refuse')]),
     )
 
     const err = events.find((e) => e.type === 'run.error')
     expect(err?.type === 'run.error' ? err.message : '').toBe(
-      `HTTP 429 请求过多：Rate limit reached，已重发 ${ALL_RESENDS} 次，此前的失败：HTTP 503 服务不可用：No available accounts；连接被断开`,
+      `模型出于安全策略拒绝了该请求，已重发 ${RESEND_LIMIT} 次，此前的失败：HTTP 503 服务不可用：No available accounts；连接被断开`,
     )
   })
 
-  test('无状态码的协议失败不显示为超时，重试说明保留在首行', async () => {
+  test('此前的失败只取多行报错的首行，报错保持一行', async () => {
     const { events } = await collect(
-      scriptedAdapter(Array(ALL_RESENDS + 1).fill('protocol-failure')),
+      scriptedAdapter(['protocol-failure', ...Array(RESEND_LIMIT).fill('refuse')]),
     )
 
     const err = events.find((e) => e.type === 'run.error')
     const message = err?.type === 'run.error' ? err.message : ''
-    expect(message).toBe(`响应为 200 但不含任何 SSE 数据，已重发 ${ALL_RESENDS} 次`)
-    expect(message).not.toContain('秒未收到')
+    expect(message).toBe(
+      `模型出于安全策略拒绝了该请求，已重发 ${RESEND_LIMIT} 次，此前的失败：响应为 200 但不含任何 SSE 数据`,
+    )
     expect(message).not.toContain('\n')
+  })
+
+  test('等待服务恢复期间模型拒绝：不再重发，以 model_refusal 结束', async () => {
+    const adapter = scriptedAdapter([...Array(RESEND_LIMIT + 1).fill('reject'), 'refuse', 'ok'])
+    const { rec, events } = await collect(adapter)
+
+    expect(adapter.requests).toHaveLength(RESEND_LIMIT + 2)
+    expect(rec.diagnostics.map((d) => d.retry?.decision)).toEqual([
+      ...Array(RESEND_LIMIT).fill('resend'),
+      'recovery_wait',
+      'limit_exhausted',
+    ])
+    expect(events.find((e) => e.type === 'run.error')).toMatchObject({
+      code: 'model_refusal',
+      message: `模型出于安全策略拒绝了该请求，已重发 ${RESEND_LIMIT + 1} 次，此前的失败：HTTP 503 服务不可用：No available accounts`,
+    })
   })
 
   /*
@@ -1510,10 +1542,10 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
    */
   test('重发次数用尽：最后一次尝试的思考同样置为失败终态，并在 run.error 之前通知前端', async () => {
     const { rec, events } = await collect(
-      scriptedAdapter(Array(ALL_RESENDS + 1).fill('break-after-thinking')),
+      scriptedAdapter(Array(RESEND_LIMIT + 1).fill('refuse-after-thinking')),
     )
 
-    expect(rec.thinking).toHaveLength(ALL_RESENDS + 1)
+    expect(rec.thinking).toHaveLength(RESEND_LIMIT + 1)
     expect(rec.failed).toEqual(rec.thinking)
     const notified = events.flatMap((e) =>
       e.type === 'thinking.interrupted' ? e.stepIds.map(String) : [],
@@ -1555,30 +1587,21 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     expect(last?.content).toBe('上一条回复在此处中断，其后内容未送达。')
   })
 
-  test('正文已显示后连续断开：继续发送的次数与原样重发共用额度，用尽后才进入终态', async () => {
-    const adapter = scriptedAdapter(Array(ALL_RESENDS + 1).fill('break-after-text'))
+  test('正文已显示后持续断开：继续发送与原样重发共用计数，快速重发用尽后等待服务恢复，恢复后本轮完成', async () => {
+    const adapter = scriptedAdapter([...Array(OUTAGE).fill('break-after-text'), 'ok'])
     const { events } = await collect(adapter)
 
-    expect(adapter.requests).toHaveLength(ALL_RESENDS + 1)
-    // 每次继续发送都携带上一段正文：最后一次请求中包含之前全部 ALL_RESENDS 段。
-    const final = adapter.requests[ALL_RESENDS] ?? []
+    expect(adapter.requests).toHaveLength(OUTAGE + 1)
+    // 每次继续发送都携带上一段正文：最后一次请求中包含之前全部 OUTAGE 段。
+    const final = adapter.requests[OUTAGE] ?? []
     expect(final.filter((m) => m.role === 'assistant' && m.content === '我先看看')).toHaveLength(
-      ALL_RESENDS,
+      OUTAGE,
     )
-    const err = events.find((e) => e.type === 'run.error')
-    const message = err?.type === 'run.error' ? err.message : ''
-    expect(message).toBe(`连接被断开，已重发 ${ALL_RESENDS} 次`)
-  })
-
-  test('重发后仍立即断开：只报告重发次数，不伪造超时读数', async () => {
-    const { events } = await collect(scriptedAdapter(Array(ALL_RESENDS + 1).fill('break')))
-
-    const err = events.find((e) => e.type === 'run.error')
-    const message = err?.type === 'run.error' ? err.message : ''
-    // ECONNRESET 是立即断开，不是计时器超时，不得附加「N 秒未收到响应」。
-    expect(message).toContain('连接被断开')
-    expect(message).not.toMatch(/秒未收到/)
-    expect(message).toContain(`已重发 ${ALL_RESENDS} 次`)
+    // 计数随继续发送的各轮沿用，快速重发之后的等待按等待服务恢复的间隔。
+    expect(backoffs.slice(RESEND_LIMIT)).toEqual(recoveryWaits(OUTAGE - RESEND_LIMIT))
+    expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
+    const finished = events.find((e) => e.type === 'run.finished')
+    expect(finished?.type === 'run.finished' && finished.stopReason).toBe('completed')
   })
 
   /**
@@ -1594,23 +1617,11 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
   })
 
-  test('连接超时直至额度用尽：终态包含读数与重发次数，读数只出现一次', async () => {
-    const { events } = await collect(
-      scriptedAdapter(Array.from({ length: ALL_RESENDS + 1 }, () => 'connect-timeout' as const)),
-    )
-
-    const err = events.find((e) => e.type === 'run.error')
-    const message = err?.type === 'run.error' ? err.message : ''
-    expect(message).toContain('连接超时')
-    expect(message.match(/未收到响应/g)).toHaveLength(1)
-    expect(message).toContain(`已重发 ${ALL_RESENDS} 次`)
-  })
-
   /*
    * 原始失败形状：`ox-alpha-free` 连续中断 4 次、第 5 次成功。只重发一次无法恢复的正是
    * 这种连续中断：锁定的是「第 5 次仍会重发」，而不是「发生过重发」。
    */
-  test(`连续中断 ${RESEND_LIMIT} 次：额度用满之前持续重发，最后一次成功时视为无事发生`, async () => {
+  test(`连续中断 ${RESEND_LIMIT} 次：快速重发期间持续重发，最后一次成功时视为无事发生`, async () => {
     const { rec, events } = await collect(
       scriptedAdapter([...Array(RESEND_LIMIT).fill('break'), 'ok']),
     )
@@ -1622,17 +1633,56 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     expect(finished?.type === 'run.finished' && finished.stopReason).toBe('completed')
   })
 
-  test('额度用满后不再重发：重发与等待恢复用尽之后的下一次断流直接报错', async () => {
-    const { rec } = await collect(scriptedAdapter(Array(ALL_RESENDS + 2).fill('break')))
+  test('连接持续断开：快速重发用尽后继续重发，恢复后本轮完成', async () => {
+    const { rec, events } = await collect(scriptedAdapter([...Array(OUTAGE).fill('break'), 'ok']))
 
-    expect(rec.opened).toHaveLength(ALL_RESENDS + 1)
+    expect(rec.opened).toEqual([...Array(OUTAGE + 1).keys()])
+    expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
   })
 
-  // 额度对重发集合中的每个码一视同仁，上游答复的不可用同样使用这一额度。
-  test('上游连续报告不可用：同样重发直至额度用满', async () => {
-    const { rec } = await collect(scriptedAdapter(Array(ALL_RESENDS + 2).fill('reject')))
+  /**
+   * 原始失败形状：同一端点持续返回 502「Upstream HTTP/2 stream failed」，持续时间长于快速重发与 5 次等待服务恢复，
+   * 本轮以「已重发 10 次」失败；对端随后恢复，用户只能手动重新发送。
+   * 锁定的是：此后仍持续重发，等待依次为 2、4、8 分钟并按 8 分钟重复，对端恢复后本轮正常完成。
+   */
+  test(`同一端点持续返回 502 达 ${OUTAGE} 次后恢复：快速重发之后持续等待服务恢复，本轮正常完成`, async () => {
+    const { rec, events } = await collect(
+      scriptedAdapter([...Array(OUTAGE).fill('bad-gateway'), 'ok']),
+    )
 
-    expect(rec.opened).toHaveLength(ALL_RESENDS + 1)
+    expect(rec.opened).toEqual([...Array(OUTAGE + 1).keys()])
+    expect(rec.settled.slice(0, OUTAGE).map((s) => s.errorCode)).toEqual(
+      Array(OUTAGE).fill('provider_unavailable'),
+    )
+    expect(rec.settled.at(-1)?.status).toBe('received')
+    expect(backoffs.slice(RESEND_LIMIT)).toEqual(recoveryWaits(OUTAGE - RESEND_LIMIT))
+    expect(rec.diagnostics.map((d) => d.retry?.decision)).toEqual([
+      ...Array(RESEND_LIMIT).fill('resend'),
+      ...Array(OUTAGE - RESEND_LIMIT).fill('recovery_wait'),
+    ])
+    expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
+    const finished = events.find((e) => e.type === 'run.finished')
+    expect(finished?.type === 'run.finished' && finished.stopReason).toBe('completed')
+  })
+
+  test('等待服务恢复期间停止：本轮以 user_interrupt 结束，不再发送请求，不报告失败', async () => {
+    const controller = new AbortController()
+    const rec: Recorded = { opened: [], settled: [], diagnostics: [], thinking: [], failed: [] }
+    const events: AgentEvent[] = []
+    for await (const ev of run(
+      scriptedAdapter(Array(OUTAGE).fill('bad-gateway')),
+      rec,
+      controller.signal,
+    )) {
+      events.push(ev)
+      if (ev.type === 'run.retrying' && ev.recovery) controller.abort()
+    }
+
+    expect(rec.opened).toEqual([...Array(RESEND_LIMIT + 1).keys()])
+    expect(rec.diagnostics.at(-1)?.retry?.decision).toBe('recovery_wait')
+    expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
+    const finished = events.find((e) => e.type === 'run.finished')
+    expect(finished?.type === 'run.finished' && finished.stopReason).toBe('user_interrupt')
   })
 
   /**
@@ -1707,28 +1757,29 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
 
   /**
    * 原始失败形状：快速重发用尽后整轮以失败结束，用户须手动重新发送（账本中 10 分钟内手动重发 81 次）。
-   * 用尽后失败仍属于暂时故障时等待服务恢复：等待取 `RECOVERY_WAITS_MS`，随后重发真实请求。
+   * 用尽后失败仍属于暂时故障时等待服务恢复：等待取 `recoveryWait`，随后重发真实请求；该阶段事件与诊断的上限为 0。
    */
-  test('快速重发用尽后等待服务恢复：等待取恢复间隔表，恢复后本轮正常完成', async () => {
+  test('快速重发用尽后等待服务恢复：等待取恢复间隔，恢复后本轮正常完成', async () => {
     const { rec, events } = await collect(
       scriptedAdapter([...Array(RESEND_LIMIT + 2).fill('reject'), 'ok']),
     )
 
     expect(rec.opened).toEqual([...Array(RESEND_LIMIT + 3).keys()])
-    expect(backoffs.slice(RESEND_LIMIT)).toEqual(RECOVERY_WAITS_MS.slice(0, 2))
+    expect(backoffs.slice(RESEND_LIMIT)).toEqual(recoveryWaits(2))
     const retrying = events.flatMap((e) => (e.type === 'run.retrying' ? [e] : []))
     expect(retrying.slice(0, RESEND_LIMIT).every((e) => e.recovery === undefined)).toBe(true)
     expect(retrying.slice(RESEND_LIMIT).map((e) => [e.attempt, e.max, e.recovery])).toEqual([
-      [1, RECOVERY_WAITS_MS.length, true],
-      [2, RECOVERY_WAITS_MS.length, true],
+      [1, 0, true],
+      [2, 0, true],
     ])
     expect(rec.diagnostics.map((d) => d.retry?.decision)).toEqual([
       ...Array(RESEND_LIMIT).fill('resend'),
       'recovery_wait',
       'recovery_wait',
     ])
+    expect(rec.diagnostics.at(-1)?.retry).toMatchObject({ attempt: 2, max: 0 })
     const sent = events.flatMap((e) => (e.type === 'run.request' && e.phase === 'sent' ? [e] : []))
-    expect(sent.at(-1)).toMatchObject({ attempt: 2, max: RECOVERY_WAITS_MS.length, recovery: true })
+    expect(sent.at(-1)).toMatchObject({ attempt: 2, max: 0, recovery: true })
     expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
     const finished = events.find((e) => e.type === 'run.finished')
     expect(finished?.type === 'run.finished' && finished.stopReason).toBe('completed')
@@ -1747,7 +1798,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
       makeToolContext: (runId) => baseCtx(runId),
       // 快速重发的退避立即结束；等待服务恢复的计时器不到期，只能由其他请求的成功结束。
       sleep: (ms, signal) => {
-        if (ms < RECOVERY_WAITS_MS[0]!) return Promise.resolve()
+        if (ms < recoveryWaits(1)[0]!) return Promise.resolve()
         setTimeout(() => {
           void sendLimiter
             .acquire(sendLane(adapter), new AbortController().signal)
@@ -1771,14 +1822,6 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     const finished = events.find((e) => e.type === 'run.finished')
     expect(finished?.type === 'run.finished' && finished.stopReason).toBe('completed')
   }, 5_000)
-
-  test('已输出正文后立即断流：同样不伪造为超时', async () => {
-    const { events } = await collect(scriptedAdapter(['break-after-text']))
-
-    const err = events.find((e) => e.type === 'run.error')
-    const message = err?.type === 'run.error' ? err.message : ''
-    expect(message).not.toMatch(/秒未收到/)
-  })
 })
 /**
  * 停止必须能使一轮从**停滞的工具**中返回。

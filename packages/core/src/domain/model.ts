@@ -1708,7 +1708,7 @@ export type ProviderRequestStatus = 'pending' | 'in_flight' | 'received' | 'unce
 
 export type ProviderRetryDecision =
   | 'resend'
-  /** 重发用尽而失败仍属于暂时故障：等待对端恢复后重发（`RECOVERY_WAITS_MS`）。 */
+  /** 快速重发用尽而失败仍属于暂时故障：等待对端恢复后重发（`recoveryWait`），不设次数上限。 */
   | 'recovery_wait'
   | 'interrupted'
   | 'not_retryable'

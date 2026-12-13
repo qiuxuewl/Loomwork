@@ -1,5 +1,5 @@
 /**
- * 一轮请求的发送、事件消费与自动重发。重发策略（可重发的码、次数上限、退避、用尽后等待服务恢复）同样定义在本文件。
+ * 一轮请求的发送、事件消费与自动重发。重发策略（可重发的码、快速重发的次数与退避、之后的等待服务恢复）同样定义在本文件。
  */
 
 import type { ProviderEvent, WireMessage } from '@qywork/ai'
@@ -13,8 +13,8 @@ import {
 import type { AgentEvent, ProviderRequestId, ProviderRetryDecision, StepId } from '@qywork/core'
 import {
   log,
-  RECOVERY_WAITS_MS,
   RESEND_LIMIT,
+  recoveryWait,
   resendDelay,
   TRANSIENT_RETRY_DELAYS_MS,
   transientRetryDelay,
@@ -41,10 +41,11 @@ import type { LoopHost, RunState, TurnState } from './run-state.ts'
 const NEWLINE = String.fromCharCode(10)
 
 /**
- * 会自动重发的失败码。次数上限见 `resendLimitOf`，**对集合中的每个码一视同仁**；等待时长见 `resendBackoffMs`。
+ * 会自动重发的失败码。**对集合中的每个码一视同仁**：先快速重发（次数见 `resendLimitOf`，等待见 `resendBackoffMs`），
+ * 之后等待服务恢复，不设次数上限，直到请求成功或用户停止。
  *
  * 重发形式由尝试循环按正文是否已显示决定：未显示时原样重发；已显示时把正文作为
- * 上一条消息推进 transcript，携带当前上下文继续发送。两种形式共用同一上限，继续发送的下一轮
+ * 上一条消息推进 transcript，携带当前上下文继续发送。两种形式共用同一份计数，继续发送的下一轮
  * 沿用上一轮的计数（`carriedResends`）。
  *
  * 该集合只决定「是否重发」，**不决定「以何种形式重发」**：原样重发还是携带当前上下文
@@ -55,8 +56,8 @@ const NEWLINE = String.fromCharCode(10)
  * 新消息还需模型重新理解上一轮的进度。
  *
  * **`invalid_request` 不在集合中，不要加入。** 该码的定义是「同一份字节再发一次
- * 得到同一个拒绝」（`ai/errors.ts` 中 400 / 413 / 422 的分支），加入后只会把真正的原因
- * （例如该模型不接受图片）推迟到五次重发之后才显示。第三方接口已证实可恢复的模糊拒绝
+ * 得到同一个拒绝」（`ai/errors.ts` 中 400 / 413 / 422 的分支），加入后本轮在同一个拒绝上无限期重发，
+ * 真正的原因（例如该模型不接受图片）不再显示。第三方接口已证实可恢复的模糊拒绝
  * 由 `ai/errors.ts` 精确归入 `provider_unavailable`，此处不再按文案分支判断。
  *
  * **超时与断连同等处理。** 连接超时（`timedOut` 的 `network_error`）是等待 `PROVIDER_HTTP.timeout`
@@ -74,7 +75,8 @@ const RESENDABLE_CODES: ReadonlySet<string> = new Set([
  * 模型以拒绝终止本次响应时的失败码。适配器把它作为 `done` 事件的终止原因给出，不抛出错误；`sendTurn` 在响应
  * 接收完毕后把它转为该码的失败，经同一条重发路径处理：
  *
- * - 次数与其他可重发的失败共用本轮的额度（`resendLimitOf`），用尽后以该码结束本轮，不进入等待服务恢复。
+ * - 计数与其他可重发的失败共用，本轮的重发次数达到快速重发的次数（`resendLimitOf`）后以该码结束本轮，
+ *   不进入等待服务恢复。
  * - 重发的是同一份请求，不改写任何内容。连续被拒说明拒绝与请求内容有关，重发不会改变结果。
  */
 const MODEL_REFUSAL = 'model_refusal'
@@ -109,37 +111,16 @@ function resendBackoffMs(run: RunState, error: ProviderError, resends: number): 
 }
 
 /**
- * 本地计时器确认超时后的现场读数。
- *
- * 分类短语由 `ai` 包的传输层与错误归类给出，它们无法取得静默时长，
- * 也无法得知本次是否收到过数据；而这两项用于区分请求未送达（未收到任何字节）
- * 与生成中断（收到数据后停止）。只有 `ProviderError.timedOut` 为真时才调用本函数，
- * 立即断流与协议失败不附带静默时长，不报告为超时。
- *
- * 该读数只在此处拼装，全项目没有第二个拼装处。
+ * 快速重发的次数：子 agent 的轮次（`transientResend`）为间隔表的长度，其余为 `RESEND_LIMIT`。
+ * 之后暂时故障进入等待服务恢复，模型拒绝以失败结束本轮。
  */
-function transportReading(receivedResponse: boolean, silentMs: number): string {
-  const secs = Math.round(silentMs / 1000)
-  if (!receivedResponse) return `${secs} 秒未收到响应`
-  return `${secs} 秒未收到后续数据`
-}
-
-/** 一次请求的自动重发上限：子 agent 的轮次（`transientResend`）为间隔表的长度，其余为 `RESEND_LIMIT`。 */
 function resendLimitOf(run: RunState): number {
   return run.input.transientResend ? TRANSIENT_RETRY_DELAYS_MS.length : RESEND_LIMIT
 }
 
 /**
- * 重发用尽之后等待服务恢复期间的重发次数。子 agent 的轮次（`transientResend`）为 0：失败回执立即交给派发方，
- * 由它改用其他接口或模型。
- */
-function recoveryLimitOf(run: RunState): number {
-  return run.input.transientResend ? 0 : RECOVERY_WAITS_MS.length
-}
-
-/**
- * 第 `resends` 次发送（首发为 0）在界面事件中的序号与上限。超过重发上限的发送属于等待服务恢复阶段，
- * 按 `RECOVERY_WAITS_MS` 另行计数，界面据 `recovery` 显示「等待服务恢复」而不是第几次重试。
+ * 第 `resends` 次发送（首发为 0）在界面事件中的序号与上限。超过快速重发次数的发送属于等待服务恢复阶段，
+ * 序号另行计数，上限为 0（该阶段不设次数上限）；界面据 `recovery` 显示「等待服务恢复」而不是第几次重试。
  */
 function attemptOf(
   run: RunState,
@@ -147,7 +128,7 @@ function attemptOf(
 ): { attempt: number; max: number; recovery?: true } {
   const limit = resendLimitOf(run)
   return resends > limit
-    ? { attempt: resends - limit, max: recoveryLimitOf(run), recovery: true }
+    ? { attempt: resends - limit, max: 0, recovery: true }
     : { attempt: resends, max: limit }
 }
 
@@ -200,7 +181,7 @@ interface StreamProbe {
 }
 
 /**
- * ── 发送与消费：一次尝试，中断后携带当前上下文重新发送，次数上限见 `resendLimitOf` ──
+ * ── 发送与消费：一次尝试，中断后携带当前上下文重新发送，重发次数见 `resendLimitOf` ──
  *
  * 断开时已收到的内容按两种情形处置，与 `runtime/transcript.ts` 的投影形式一致：
  *
@@ -226,16 +207,15 @@ export async function* sendTurn(
   /** 本轮已开的请求记录行数。`uq_provider_run_turn` 的第三列取该值。 */
   const ledger = { sendIndex: 0 }
   /**
-   * 本轮自动重发的次数。上限为 `limit`；携带上下文继续发送的一轮沿用上一轮的计数。
+   * 本轮自动重发的次数。前 `limit` 次为快速重发；携带上下文继续发送的一轮沿用上一轮的计数。
    *
    * **不要用 `sendIndex` 代替它计数**：`sendIndex` 还会因压缩后重发而递增，共用同一计数
-   * 会使每次压缩都消耗一次重发额度，界面上报告的次数也随之偏高。
+   * 会使每次压缩都计为一次重发，模型拒绝提前结束，界面上报告的次数也随之偏高。
    */
   let resends = run.carriedResends
   run.carriedResends = 0
   const limit = resendLimitOf(run)
-  const recoveryLimit = recoveryLimitOf(run)
-  /** 本轮各次可重发失败的分类短语，按发生顺序；携带上下文继续发送的一轮一并沿用。用尽时写入报错。 */
+  /** 本轮各次可重发失败的分类短语，按发生顺序；携带上下文继续发送的一轮一并沿用。模型拒绝结束本轮时写入报错。 */
   const causes = run.carriedCauses
   run.carriedCauses = []
   /** 上一次失败是含媒体的请求被 400 / 422 拒绝，且已原样重发（`media_recheck`）。 */
@@ -459,18 +439,19 @@ export async function* sendTurn(
       })
 
       /*
-       * **额度按整轮计算，不按错误码分别计数。** 一轮中先断流再被拒时，之前已使用的
+       * **计数按整轮计算，不按错误码分别计数。** 一轮中先断流再被拒时，之前已使用的
        * 次数照常计入：该轮已实际发送过这些次数，错误码变化不应使计数清零。
        */
       causes.push(headlineOf(pe))
       /*
-       * 重发用尽之后不立即结束：失败仍属于暂时故障时进入等待服务恢复，计数接续 `resends`，
-       * 等待取 `RECOVERY_WAITS_MS` 并可被同一端点与模型上其他请求的成功提前结束（`waitForRecovery`）。
+       * 快速重发用尽之后，暂时故障进入等待服务恢复，不设次数上限：计数接续 `resends`，等待取 `recoveryWait`
+       * 并可被同一端点与模型上其他请求的成功提前结束（`waitForRecovery`），本轮直到请求成功或用户停止才结束，
+       * 停止时等待以中止原因拒绝。模型拒绝在快速重发用尽后结束本轮：对端可用且已完整应答，等待不改变结果。
        * 不要在等待期间改发探测请求：对端可能接受小请求而仍拒绝真实请求，只有真实请求能确认本次能否成功。
        */
-      if (resends < (pe.code === MODEL_REFUSAL ? limit : limit + recoveryLimit)) {
+      if (pe.code !== MODEL_REFUSAL || resends < limit) {
         const recovering = resends >= limit
-        const waitMs = recovering ? RECOVERY_WAITS_MS[resends - limit]! : backoffMs
+        const waitMs = recovering ? recoveryWait(resends - limit) : backoffMs
         const counted = attemptOf(run, resends + 1)
         // 等待起点只取一次，诊断与事件使用同一个值：两处分别取值会使刷新后的
         // 倒计时与实时倒计时相差这两行之间的毫秒数。
@@ -553,26 +534,19 @@ export async function* sendTurn(
         return 'continued'
       }
 
+      // 执行到此处的只有快速重发用尽后的模型拒绝：暂时故障在上方持续重发。
       recordDecision('limit_exhausted')
       yield* abandonThinking(run, turn)
 
       /*
-       * 分类短语 + 已证实的超时读数 + 自动重发次数 + 此前各次不同的失败原因，合并为一行。
+       * 分类短语 + 自动重发次数 + 此前各次不同的失败原因，合并为一行。
        * 此前的原因不要省略：子 agent 的失败回执只带这一行，派发方据此判断是否改用其他接口或模型，
-       * 只写最后一次时，前几次的原因（如第三方接口拒绝访问）不出现在回执中。
+       * 只写最后一次时，此前暂时故障的原因不出现在回执中。
        */
       const headline = headlineOf(pe)
       const earlier = [...new Set(causes)].filter((cause) => cause !== headline)
       const facts = [
         headline,
-        ...(pe.timedOut
-          ? [
-              transportReading(
-                probe.providerEvents > 0 || pe.transport?.headersAt != null,
-                silentMs,
-              ),
-            ]
-          : []),
         ...(resends > 0 ? [`已重发 ${resends} 次`] : []),
         ...(earlier.length ? [`此前的失败：${earlier.join('；')}`] : []),
       ]
@@ -583,10 +557,6 @@ export async function* sendTurn(
             ? headline
             : [headline.replace(/[，。,.;；]+$/u, ''), ...facts.slice(1)].join('，'),
         provider: pe.provider,
-        ...(pe.status !== undefined ? { status: pe.status } : {}),
-        ...(pe.detail !== undefined ? { detail: pe.detail } : {}),
-        ...(pe.retryAfterMs !== null ? { retryAfterMs: pe.retryAfterMs } : {}),
-        ...(pe.timedOut ? { timedOut: true } : {}),
         rejected: pe.rejected,
         cause: err,
       })

@@ -417,9 +417,9 @@ export {
   type ToolContribution,
 } from './domain/plugin-manifest.ts'
 export {
-  RECOVERY_WAITS_MS,
   RESEND_LIMIT,
   type RetryWait,
+  recoveryWait,
   resendDelay,
   retryAttemptText,
   retryCauseText,

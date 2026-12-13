@@ -1,11 +1,11 @@
 /**
- * 覆盖范围：`loop/attempt.ts` 的单一退避策略与重发预算（`resendBackoffMs`、`RESEND_LIMIT`、
- * `LoopDeps.sleep`），对 `@qywork/ai` 的 `providers/fault-server.test-helper.ts`
+ * 覆盖范围：`loop/attempt.ts` 的单一退避策略、快速重发与之后的等待服务恢复（`resendBackoffMs`、`RESEND_LIMIT`、
+ * `recoveryWait`、`LoopDeps.sleep`），对 `@qywork/ai` 的 `providers/fault-server.test-helper.ts`
  * 三协议故障端点执行真实 HTTP 请求。
  *
- * 退避经注入的 `sleep` 执行，断言其收到的毫秒序列：实际等待时，
- * 耗尽一次预算约需两分钟。停止相关的用例例外，它们需要真实计时；其中进程退出时机的一例
- * 在子进程 `backoff-exit-child.ts` 中运行。
+ * 退避经注入的 `sleep` 执行，断言其收到的毫秒序列：实际等待时，快速重发约需两分钟，等待服务恢复以分钟计。
+ * 暂时故障不设重发次数上限，持续失败的用例在第若干次等待时停止本轮（`stopAfterWaits`）。
+ * 停止相关的用例例外，它们需要真实计时；其中进程退出时机的一例在子进程 `backoff-exit-child.ts` 中运行。
  *
  * 退避档位（4 / 8 / 16 / 32 / 60 秒）在本文件中独立列出，不从 `loop/attempt.ts` 导入：
  * 导入后的断言等于用实现校验实现自身。
@@ -23,13 +23,40 @@ import {
   type FaultServer,
   startFaultServer,
 } from '@qywork/ai/fault-server.test-helper'
-import type { AgentEvent, ProviderKind } from '@qywork/core'
-import { RECOVERY_WAITS_MS, RESEND_LIMIT } from '@qywork/core'
+import type { AgentEvent, ProviderKind, ProviderRequestDiagnostic } from '@qywork/core'
+import { RESEND_LIMIT } from '@qywork/core'
 import { AgentLoop, type LoopPersistence, type ToolContextBase } from '../index.ts'
 import { ToolRegistry } from '../registry.ts'
 
 const BACKOFF_STEPS = [4_000, 8_000, 16_000, 32_000, 60_000] as const
 const BACKOFF_JITTER_MAX = 1.1
+
+/** 快速重发之后前 `count` 次等待服务恢复的最长等待：2、4、8 分钟，之后每次 8 分钟。 */
+function recoveryWaits(count: number): number[] {
+  return Array.from({ length: count }, (_, i) => [2, 4, 8][Math.min(i, 2)]! * 60_000)
+}
+
+/**
+ * 记录各次等待，第 `waits` 次等待时停止本轮。暂时故障不设重发次数上限，持续失败的用例以停止结束；
+ * 停止发生在等待期间，停止之后不再发出请求。
+ */
+function stopAfterWaits(waits: number): {
+  backoffs: number[]
+  signal: AbortSignal
+  sleep: (ms: number) => Promise<void>
+} {
+  const controller = new AbortController()
+  const backoffs: number[] = []
+  return {
+    backoffs,
+    signal: controller.signal,
+    sleep: async (ms) => {
+      backoffs.push(ms)
+      if (backoffs.length === waits) controller.abort()
+      controller.signal.throwIfAborted()
+    },
+  }
+}
 
 function expectBackoff(actual: number | undefined, resends: number): void {
   const step = BACKOFF_STEPS[resends]!
@@ -85,6 +112,8 @@ interface RunOptions {
   sleep: (ms: number, signal: AbortSignal) => Promise<void>
   signal?: AbortSignal
   kind?: ProviderKind
+  /** 传入时记录各次失败的诊断：持续重发的用例没有 run.error，失败码从诊断中读取。 */
+  diagnostics?: ProviderRequestDiagnostic[]
 }
 
 async function runAgainst(opts: RunOptions): Promise<AgentEvent[]> {
@@ -98,7 +127,13 @@ async function runAgainst(opts: RunOptions): Promise<AgentEvent[]> {
     registry: new ToolRegistry(),
     systemPrompt: 'sys',
     makeToolContext: baseCtx,
-    persist: noopPersistence(),
+    persist: {
+      ...noopPersistence(),
+      // 请求的前缀诊断同样经此写入，只记录带重发裁决的失败诊断。
+      recordRequestDiagnostic: (_id, diagnostic) => {
+        if (diagnostic.retry) opts.diagnostics?.push(diagnostic)
+      },
+    },
     sleep: opts.sleep,
   })
   const events: AgentEvent[] = []
@@ -173,29 +208,31 @@ test.each([
   20_000,
 )
 
-/** 连接被拒时没有可用的等待时间：快速重发按指数退避，用尽后按恢复间隔表等待。 */
-test('连接被拒：快速重发按 4 / 8 / 16 / 32 / 60 秒递增，用尽后按恢复间隔表等待，全部用尽才报错', async () => {
-  const backoffs: number[] = []
+/**
+ * 连接被拒时没有可用的等待时间：快速重发按指数退避，用尽后等待服务恢复，不设次数上限。
+ * 原始失败形状：等待服务恢复 5 次之后本轮以 network_error 失败，对端恢复时用户只能手动重新发送。
+ */
+test('连接被拒：快速重发按 4 / 8 / 16 / 32 / 60 秒递增，之后按 2、4、8 分钟并以 8 分钟重复等待服务恢复，直到停止', async () => {
+  const waits = RESEND_LIMIT + 8
+  const stop = stopAfterWaits(waits)
   const events = await runAgainst({
     baseUrl: `${closedPortBaseUrl()}/v1`,
     runId: 'rn_refused',
-    sleep: async (ms) => {
-      backoffs.push(ms)
-    },
+    sleep: stop.sleep,
+    signal: stop.signal,
   })
 
-  expect(backoffs).toHaveLength(RESEND_LIMIT + RECOVERY_WAITS_MS.length)
-  backoffs.slice(0, RESEND_LIMIT).forEach((ms, i) => {
+  expect(stop.backoffs).toHaveLength(waits)
+  stop.backoffs.slice(0, RESEND_LIMIT).forEach((ms, i) => {
     expectBackoff(ms, i)
   })
-  expect(backoffs.slice(RESEND_LIMIT)).toEqual([...RECOVERY_WAITS_MS])
-  const err = events.find((e) => e.type === 'run.error')
-  expect(err?.type === 'run.error' && err.code).toBe('network_error')
-  expect(err?.type === 'run.error' && err.message).toContain(
-    `已重发 ${RESEND_LIMIT + RECOVERY_WAITS_MS.length} 次`,
-  )
+  expect(stop.backoffs.slice(RESEND_LIMIT)).toEqual(recoveryWaits(waits - RESEND_LIMIT))
+  const retrying = events.flatMap((e) => (e.type === 'run.retrying' ? [e] : []))
+  expect(retrying).toHaveLength(waits)
+  expect(retrying.slice(RESEND_LIMIT).every((e) => e.recovery === true && e.max === 0)).toBe(true)
+  expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
   const finished = events.find((e) => e.type === 'run.finished')
-  expect(finished?.type === 'run.finished' && finished.stopReason).toBe('provider_error')
+  expect(finished?.type === 'run.finished' && finished.stopReason).toBe('user_interrupt')
 }, 20_000)
 
 /**
@@ -460,7 +497,7 @@ test.each([
     'insufficient_quota',
   ],
 ] as const)(
-  '发往官方地址的对话请求：%s，协议 %s；按错误码文档归类，限流重发并等待服务恢复，其余不重发',
+  '发往官方地址的对话请求：%s，协议 %s；按错误码文档归类，限流持续重发并等待服务恢复，其余不重发',
   async (_, kind, baseUrl, status, body, expected) => {
     let requests = 0
     const answered = spyOn(globalThis, 'fetch').mockImplementation((async (
@@ -470,21 +507,32 @@ test.each([
       requests++
       return new Response(body, { status, headers: { 'content-type': 'application/json' } })
     }) as typeof fetch)
-    const backoffs: number[] = []
+    // 限流不设重发次数上限：快速重发用尽之后再等待两次服务恢复时停止。
+    const waits = RESEND_LIMIT + 2
+    const stop = stopAfterWaits(waits)
+    const diagnostics: ProviderRequestDiagnostic[] = []
     try {
       const events = await runAgainst({
         kind,
         baseUrl,
         runId: 'rn_official',
-        sleep: async (ms) => {
-          backoffs.push(ms)
-        },
+        sleep: stop.sleep,
+        signal: stop.signal,
+        diagnostics,
       })
       const err = events.find((e) => e.type === 'run.error')
-      expect(err?.type === 'run.error' && err.code).toBe(expected)
-      const resends = expected === 'rate_limited' ? RESEND_LIMIT + RECOVERY_WAITS_MS.length : 0
-      expect(backoffs).toHaveLength(resends)
-      expect(requests).toBe(resends + 1)
+      const finished = events.find((e) => e.type === 'run.finished')
+      expect(diagnostics[0]?.causes?.[0]?.code).toBe(expected)
+      if (expected === 'rate_limited') {
+        expect(err).toBeUndefined()
+        expect(stop.backoffs.slice(RESEND_LIMIT)).toEqual(recoveryWaits(2))
+        expect(requests).toBe(waits)
+        expect(finished?.type === 'run.finished' && finished.stopReason).toBe('user_interrupt')
+      } else {
+        expect(err?.type === 'run.error' && err.code).toBe(expected)
+        expect(stop.backoffs).toHaveLength(0)
+        expect(requests).toBe(1)
+      }
     } finally {
       answered.mockRestore()
     }
@@ -495,9 +543,9 @@ test.each([
 /**
  * 经云端网关的对话请求，上游在流中报告失败：网关按上游的渠道商归类，把错误事件的类型与错误码改写为归类所得的错误码，
  * 电脑端连接云端时渠道商为 null，按该错误码归类。原始失败形状：百炼以 `insufficient_quota` 报告 TPM 限流，事件保留上游的
- * 类型与错误码，电脑端按错误码表归为额度用尽，不重发。改写后的事件（云端网关输出的字节）归为限流，重发 5 次。
+ * 类型与错误码，电脑端按错误码表归为额度用尽，不重发。改写后的事件（云端网关输出的字节）归为限流，持续重发。
  */
-test('经云端网关的流内错误事件：类型与错误码为网关归类所得的 rate_limited 时归为限流，重发并等待服务恢复', async () => {
+test('经云端网关的流内错误事件：类型与错误码为网关归类所得的 rate_limited 时归为限流，持续重发并等待服务恢复', async () => {
   let requests = 0
   const answered = spyOn(globalThis, 'fetch').mockImplementation((async () => {
     requests++
@@ -508,20 +556,22 @@ test('经云端网关的流内错误事件：类型与错误码为网关归类�
       { headers: { 'content-type': 'text/event-stream' } },
     )
   }) as unknown as typeof fetch)
-  const backoffs: number[] = []
+  const waits = RESEND_LIMIT + 2
+  const stop = stopAfterWaits(waits)
+  const diagnostics: ProviderRequestDiagnostic[] = []
   try {
     const events = await runAgainst({
       kind: 'openai_chat_completions',
       baseUrl: 'https://cloud.example.com/v1',
       runId: 'rn_gateway_stream',
-      sleep: async (ms) => {
-        backoffs.push(ms)
-      },
+      sleep: stop.sleep,
+      signal: stop.signal,
+      diagnostics,
     })
-    const err = events.find((e) => e.type === 'run.error')
-    expect(err?.type === 'run.error' && err.code).toBe('rate_limited')
-    expect(backoffs).toHaveLength(RESEND_LIMIT + RECOVERY_WAITS_MS.length)
-    expect(requests).toBe(RESEND_LIMIT + RECOVERY_WAITS_MS.length + 1)
+    expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
+    expect(diagnostics.map((d) => d.causes?.[0]?.code)).toEqual(Array(waits).fill('rate_limited'))
+    expect(stop.backoffs.slice(RESEND_LIMIT)).toEqual(recoveryWaits(2))
+    expect(requests).toBe(waits)
   } finally {
     answered.mockRestore()
   }

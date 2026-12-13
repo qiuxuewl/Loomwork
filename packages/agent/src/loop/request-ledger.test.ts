@@ -27,7 +27,7 @@ import {
   startFaultServer,
 } from '@qywork/ai/fault-server.test-helper'
 import type { AgentEvent, ProviderRequest, RunId } from '@qywork/core'
-import { RECOVERY_WAITS_MS, RESEND_LIMIT } from '@qywork/core'
+import { RESEND_LIMIT } from '@qywork/core'
 import {
   createConversation,
   createRun,
@@ -123,6 +123,12 @@ function baseCtx(runId: string): ToolContextBase {
   }
 }
 
+/**
+ * 持续失败的用例在第几次等待时停止本轮：快速重发用尽之后再等待 3 次服务恢复。暂时故障不设重发次数上限，
+ * 持续失败的用例以停止结束。
+ */
+const STOP_AFTER_WAITS = RESEND_LIMIT + 3
+
 async function runAgainst(
   ledgerUnderTest: Ledger,
   profile: {
@@ -131,25 +137,32 @@ async function runAgainst(
     model: string
   },
   /**
-   * 退避等待。默认实现立即返回：耗尽五次重发的两个用例按真实退避需等待约两分钟，
+   * 退避等待。默认实现立即返回，第 `STOP_AFTER_WAITS` 次等待时停止本轮：持续失败的用例按真实间隔需等待数十分钟，
    * 而它们断言的是账本的行数与列值，不是等待时长。
    */
-  sleep: (ms: number, signal: AbortSignal) => Promise<void> = async () => {},
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>,
 ): Promise<AgentEvent[]> {
+  const controller = new AbortController()
+  let waits = 0
   const loop = new AgentLoop({
     adapter: buildAdapter({ ...profile, apiKey: 'sk-fault' }),
     registry: new ToolRegistry(),
     systemPrompt: 'sys',
     makeToolContext: baseCtx,
     persist: ledgerUnderTest.persist,
-    sleep,
+    sleep:
+      sleep ??
+      (async () => {
+        if (++waits === STOP_AFTER_WAITS) controller.abort()
+        controller.signal.throwIfAborted()
+      }),
   })
   const events: AgentEvent[] = []
   for await (const ev of loop.run({
     compactPercent: 80,
     runId: ledgerUnderTest.runId,
     history: [],
-    signal: new AbortController().signal,
+    signal: controller.signal,
   })) {
     events.push(ev)
   }
@@ -227,7 +240,8 @@ test('连接被拒：每一行都不是 received，用量全为 null', async () 
       model: 'deepseek-flash',
     })
     const rows = led.rows()
-    expect(rows.length).toBe(RESEND_LIMIT + RECOVERY_WAITS_MS.length + 1)
+    // 每次等待之前有一次失败的发送，停止发生在第 STOP_AFTER_WAITS 次等待期间，此后不再开行。
+    expect(rows.length).toBe(STOP_AFTER_WAITS)
     for (const row of rows) {
       expect(row.status).not.toBe('received')
       // 连接未建立，响应头时刻为空：与远端拒绝是两种不同的失败。

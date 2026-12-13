@@ -1,11 +1,12 @@
 /**
- * 暂时故障的重试间隔、重发的退避与 Retry-After、可取消的等待。覆盖 `domain/retry.ts`。
+ * 暂时故障的重试间隔、重发的退避与 Retry-After、等待服务恢复的间隔、可取消的等待。覆盖 `domain/retry.ts`。
  *
  * 等待使用假计时器推进，不实际等待 30 秒以上。
  */
 
 import { afterEach, describe, expect, jest, spyOn, test } from 'bun:test'
 import {
+  recoveryWait,
   resendDelay,
   retryScheduleText,
   TRANSIENT_RETRY_DELAYS_MS,
@@ -73,6 +74,17 @@ describe('重发的等待', () => {
     expect(at(0, 0)).toBe(4_000)
     expect(at(2, 1_000)).toBe(16_000)
     expect(at(0, 600_000)).toBe(60_000)
+  })
+})
+
+/**
+ * 原始失败形状：等待服务恢复按 2、4、8、8、8 分钟共 5 次，第三方接口断续不可用的时段长于合计时长，本轮在对端恢复之前失败。
+ */
+describe('等待服务恢复的间隔', () => {
+  test('依次为 2、4、8 分钟，之后一直为 8 分钟，不随次数结束', () => {
+    expect([0, 1, 2, 3, 4, 5, 50, 1_000].map(recoveryWait)).toEqual(
+      [2, 4, 8, 8, 8, 8, 8, 8].map((minutes) => minutes * 60_000),
+    )
   })
 })
 

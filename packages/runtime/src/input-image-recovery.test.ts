@@ -5,8 +5,9 @@
  * 最后一条 assistant 之后的媒体不换出）、`runtime/transcript.ts` 将执行记录投影为 history；
  * 经 `@qywork/ai` 的三协议故障端点发送真实 HTTP 请求，使用真实 `Store`。
  *
- * 原始失败形状：工具成功之后的请求因 503 耗尽重试预算，在新 run 中携带 history 继续执行时，
- * 图片被视为旧图而省略，模型在没有观察结果的情况下继续操作。断言针对实际发出的请求体。
+ * 原始失败形状：工具成功之后的请求因 503 失败、本轮结束，在新 run 中携带 history 继续执行时，
+ * 图片被视为旧图而省略，模型在没有观察结果的情况下继续操作。暂时故障不设重发次数上限，本组的第一轮在等待服务恢复期间
+ * 由停止结束。断言针对实际发出的请求体。
  */
 
 import { expect, test } from 'bun:test'
@@ -20,6 +21,7 @@ import {
   withFault,
 } from '@qywork/ai/fault-server.test-helper'
 import type { ConversationId, ProviderRequest, RunId, StepId, WorkspaceId } from '@qywork/core'
+import { RESEND_LIMIT } from '@qywork/core'
 import {
   appendStep,
   appendTextToStep,
@@ -184,7 +186,11 @@ async function drainRun(opts: {
   profile: { kind: (typeof FAULT_PROTOCOLS)[number]['kind']; model: string }
   history: WireMessage[]
   registry: ToolRegistry
+  /** 传入时第 N 次等待重发时停止本轮：持续失败的请求不设重发次数上限，本轮由停止结束。 */
+  stopAfterWaits?: number
 }): Promise<void> {
+  const controller = new AbortController()
+  let waits = 0
   const loop = new AgentLoop({
     adapter: buildAdapter({ ...opts.profile, apiKey: 'sk-fault', baseUrl: opts.baseUrl }),
     registry: opts.registry,
@@ -192,13 +198,16 @@ async function drainRun(opts: {
     makeToolContext: (runId) => baseCtx(opts.h.store, runId),
     persist: opts.h.persist,
     // 退避只会延长测试耗时：本组验证请求体是否包含图片，与等待时长无关。
-    sleep: async () => {},
+    sleep: async () => {
+      if (++waits === opts.stopAfterWaits) controller.abort()
+      controller.signal.throwIfAborted()
+    },
   })
   for await (const _ of loop.run({
     compactPercent: 80,
     runId: opts.runId,
     history: opts.history,
-    signal: new AbortController().signal,
+    signal: controller.signal,
   })) {
     // 断言针对夹具收到的请求体与请求记录。
   }
@@ -212,7 +221,7 @@ function turnRows(h: Harness, runId: RunId): ProviderRequest[] {
 
 for (const { kind, model } of FAULT_PROTOCOLS) {
   /**
-   * 最新图片恢复：工具成功 → 下一次请求因 503 耗尽重试预算 → 在新 run 中携带 history 继续执行。
+   * 最新图片恢复：工具成功 → 此后的请求持续 503，进入等待服务恢复后停止本轮 → 在新 run 中携带 history 继续执行。
    */
   test(`${kind} 工具成功后请求被拒，跨 run 继续执行时仍带原图且工具只执行一次`, async () => {
     const h = harness()
@@ -230,11 +239,13 @@ for (const { kind, model } of FAULT_PROTOCOLS) {
           profile: { kind, model },
           history: [USER],
           registry,
+          stopAfterWaits: RESEND_LIMIT + 1,
         })
 
-        // 工具执行一次；其后每一次请求都携带该图片，直到重试预算耗尽。
+        // 工具执行一次；其后每一次请求都携带该图片，直到本轮停止。
         expect(counter.runs).toBe(1)
         const failedRows = turnRows(h, failed)
+        expect(failedRows).toHaveLength(RESEND_LIMIT + 2)
         expect(failedRows.slice(1).every((r) => r.status === 'rejected')).toBe(true)
 
         // 跨 run 继续执行：history 由执行记录投影得到，该图片从未被对端接收。

@@ -5,7 +5,7 @@
  * 回执正文的形状、按会话停止、图的推进（首次派发 → 一个节点执行完毕后派发下游 → 一个节点失败时先发送失败回执 →
  * 上游全部完成后发送检查点回执 → approve / revise）、子 agent 的思考强度（`team-run.ts` 的 `memberEffort`）、
  * 角色清单中按派发规则求得的接口与模型（`targets`），
- * 子 agent 的模型请求失败时一轮内重发、用尽即发送列出各次失败原因的回执、`subagents.ts` 的运行表，
+ * 子 agent 的模型请求遇到暂时故障时一轮内持续重发直到恢复或停止、其余失败立即发送失败回执、`subagents.ts` 的运行表，
  * 以及 `delegate-handoff.ts` 的同模型有意接续交接与版本/权限/工作区/评审/模型隔离边界。
  *
  * 使用真实链路的原因：该通道的行为是「派发之后，卡片上对应的节点随之更新，回执自动返回」。
@@ -34,7 +34,6 @@ import {
   parseWorkflowCall,
   type RunId,
   type StepId,
-  TRANSIENT_RETRY_DELAYS_MS,
   type WorkflowCall,
 } from '@qywork/core'
 import { type QyConfig, Session } from '@qywork/runtime'
@@ -74,15 +73,21 @@ import { RunManager } from './runs.ts'
 import { SubagentRegistry } from './subagents.ts'
 
 /**
- * 子会话一轮之内重发前的等待取 0。本文件验证派发与回执，不验证退避时长；子会话按 30 秒、2 分钟、5 分钟重发，
- * 按真实时间等待时耗尽一轮约需 8 分钟。`transientWaits` 记录子会话每次等待对应的重试序号。
+ * 子会话一轮之内重发前的等待与等待服务恢复的各次等待取 0。本文件验证派发与回执，不验证等待时长；子会话按 30 秒、
+ * 2 分钟、5 分钟快速重发，之后按 2、4、8 分钟等待服务恢复。`transientWaits` 记录子会话每次快速重发对应的重试序号，
+ * `recoveryWaits` 记录每次等待服务恢复的序号。
  */
 const transientWaits: number[] = []
+const recoveryWaits: number[] = []
 mock.module('@qywork/core', () => ({
   ...core,
   resendDelay: () => 0,
   transientRetryDelay: (retry: number) => {
     transientWaits.push(retry)
+    return 0
+  },
+  recoveryWait: (wait: number) => {
+    recoveryWaits.push(wait)
     return 0
   },
 }))
@@ -1080,11 +1085,11 @@ describe('回执是一条消息', () => {
 })
 
 /**
- * 原始失败形状：子 agent 的请求被第三方接口反复拒绝，轮内重发 5 次后该轮失败，派发一侧再按 30 秒、2 分钟、5 分钟
- * 重新派发，每次重新派发又含一整轮重发；约 35 分钟内父会话等待子 agent 只得到「仍在执行」，回执中只有最后一次的失败原因。
- * 现在子会话的请求按 30 秒、2 分钟、5 分钟重发 3 次，用尽即发送回执。
+ * 原始失败形状：子 agent 的请求被第三方接口断续拒绝，轮内按 30 秒、2 分钟、5 分钟重发 3 次后该轮失败，父会话收到失败回执；
+ * 对端不可用的时段长于这 3 次的等待，同一时段内重新派发同样失败。
+ * 锁定的行为：子会话的请求快速重发 3 次之后持续等待服务恢复，恢复后照常完成并发送回执；停止时结束，不发送回执。
  *
- * 子会话的重发不实际等待（见文件开头），等待对应的重试序号记录在 `transientWaits` 中。
+ * 子会话的重发与等待服务恢复不实际等待（见文件开头），各次等待的序号记录在 `transientWaits` 与 `recoveryWaits` 中。
  */
 describe('子 agent 的模型请求失败', () => {
   const failure = (status: number, message: string, type: string) => () =>
@@ -1093,15 +1098,19 @@ describe('子 agent 的模型请求失败', () => {
       headers: { 'content-type': 'application/json' },
     })
   const limited = failure(429, 'Rate limit reached', 'rate_limit_error')
-  const overloaded = failure(503, 'Upstream service overloaded', 'overloaded_error')
+  const badGateway = failure(502, 'Upstream HTTP/2 stream failed', 'upstream_error')
 
-  test('按 30 秒、2 分钟、5 分钟重发 3 次后立即发送失败回执，不重新派发；回执列出各次不同的失败原因', async () => {
+  test('暂时故障持续超过 3 次快速重发：之后持续等待服务恢复，恢复后发送成功回执，不重新派发', async () => {
     const cid = conversation()
     transientWaits.length = 0
+    recoveryWaits.length = 0
+    const failures = 9
     let requests = 0
     router = () => {
       requests++
-      return requests <= 2 ? limited() : overloaded()
+      if (requests <= 2) return limited()
+      if (requests <= failures) return badGateway()
+      return new Response(textTurn('审核完成'), { headers: SSE_HEADERS })
     }
     await delegate(cid).dispatch({
       target: { kind: 'temp', name: '审核员' },
@@ -1110,20 +1119,43 @@ describe('子 agent 的模型请求失败', () => {
     })
     await until(() => receipts.length > 0, '回执', 10_000)
 
-    expect(requests).toBe(TRANSIENT_RETRY_DELAYS_MS.length + 1)
-    // 三次等待依次取间隔表的第 1、2、3 项（30 秒、2 分钟、5 分钟）。第 4 次失败时同样计算一次间隔以判定
-    // 是否属于暂时故障，随后因次数用尽而不等待，因此只核对前三项。
+    expect(requests).toBe(failures + 1)
+    // 前三次等待依次取间隔表的第 1、2、3 项（30 秒、2 分钟、5 分钟），之后的等待依次为等待服务恢复的第 1、2…次。
     expect(transientWaits.slice(0, 3)).toEqual([0, 1, 2])
+    expect(recoveryWaits).toEqual([...Array(failures - 3).keys()])
     expect(receipts).toHaveLength(1)
     const head = receipts[0]!.content.split('\n')[0]!
-    expect(head).toContain('失败：[provider_unavailable]')
-    expect(head).toContain('Upstream service overloaded')
-    expect(head).toContain(`已重发 ${TRANSIENT_RETRY_DELAYS_MS.length} 次`)
-    expect(head).toContain('此前的失败：')
-    expect(head).toContain('Rate limit reached')
-    expect(members().at(-1)?.state).toMatchObject({ phase: 'failed' })
+    expect(head).toContain('已返回')
+    expect(head).not.toContain('失败')
+    expect(receipts[0]!.content).toContain('审核完成')
+    expect(members().at(-1)?.state).toMatchObject({ phase: 'done' })
     await until(() => !runs.isBusy(cid), '父会话空闲')
-    expect(requests).toBe(TRANSIENT_RETRY_DELAYS_MS.length + 1)
+    expect(requests).toBe(failures + 1)
+  })
+
+  test('暂时故障持续时不发送失败回执；按会话停止时结束，节点写入中断', async () => {
+    const cid = conversation()
+    let requests = 0
+    router = () => {
+      requests++
+      return badGateway()
+    }
+    await delegate(cid).dispatch({
+      target: { kind: 'temp', name: '审核员' },
+      task: '审核剧本',
+      ...spot(cid),
+    })
+    await until(() => requests > 6, '进入等待服务恢复后继续重发', 10_000)
+    expect(receipts).toEqual([])
+    expect(subagents.interruptConversation(cid)).toBe(true)
+
+    await until(() => phasesOf('child').includes('interrupted'), '节点写入中断')
+    await until(() => !runs.isBusy(cid), '父会话空闲')
+    expect(receipts).toEqual([])
+    expect(phasesOf('child')).not.toContain('failed')
+    const stoppedAt = requests
+    await Bun.sleep(100)
+    expect(requests).toBe(stoppedAt)
   })
 
   /** 请求本身有误时重发得到同样的拒绝：不重发，立即发送失败回执。 */

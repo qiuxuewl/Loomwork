@@ -396,8 +396,9 @@ export interface RunInput {
   cacheKey?: string
   signal: AbortSignal
   /**
-   * 为 true 时一次请求按暂时故障的间隔表（`TRANSIENT_RETRY_DELAYS_MS`：30 秒、2 分钟、5 分钟）重发，次数为表的长度；
-   * 子 agent 的轮次传入。缺省按 `RESEND_LIMIT` 与 `resendDelay` 重发。
+   * 为 true 时一次请求的快速重发按暂时故障的间隔表（`TRANSIENT_RETRY_DELAYS_MS`：30 秒、2 分钟、5 分钟）等待，
+   * 次数为表的长度；子 agent 的轮次传入。缺省按 `RESEND_LIMIT` 与 `resendDelay` 快速重发。
+   * 两者在快速重发之后同样等待服务恢复，暂时故障不使本轮失败。
    */
   transientResend?: true
   /**

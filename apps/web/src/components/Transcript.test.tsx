@@ -982,7 +982,7 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
     progress(ids[0]!)
     expect(notes()[0]).toBe('第 1/5 次重试 · 等待响应… · 上次失败：连接被断开')
 
-    // 重发用尽之后等待服务恢复：不显示第几次重试，按恢复阶段的最长等待倒计时。
+    // 快速重发用尽之后等待服务恢复：不显示第几次重试，按恢复阶段的最长等待倒计时。
     store.applyEvent({
       at: Date.now(),
       conversationId: ids[0],
@@ -991,7 +991,7 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
         runId: 'rn_progress',
         requestId: 'pr_retry',
         attempt: 1,
-        max: 5,
+        max: 0,
         recovery: true,
         reason: '连接被断开',
         backoffMs: 120_000,
@@ -1008,7 +1008,7 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
         requestId: 'pr_recover',
         phase: 'sent',
         attempt: 1,
-        max: 5,
+        max: 0,
         recovery: true,
         at: Date.now(),
       },

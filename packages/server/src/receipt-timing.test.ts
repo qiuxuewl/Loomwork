@@ -36,13 +36,11 @@ import { RunManager } from './runs.ts'
 import { SubagentRegistry } from './subagents.ts'
 
 /**
- * 重发前的等待与等待服务恢复的各次间隔取 0。本文件验证回执的交付，不验证等待时长；按真实间隔等待时，
- * 耗尽一轮的重发与恢复等待约需半小时。
+ * 重发前的等待取 0。本文件验证回执的交付，不验证等待时长；按真实退避等待时，模型连续拒绝用完一轮的重发约需两分钟。
  */
 mock.module('@qywork/core', () => ({
   ...core,
   resendDelay: () => 0,
-  RECOVERY_WAITS_MS: core.RECOVERY_WAITS_MS.map(() => 0),
 }))
 
 // ───────────────────────── 假 provider ─────────────────────────
@@ -72,7 +70,7 @@ type Turn = (body: string) => Response | Promise<Response>
 
 /** 按顺序应答的脚本。`always` 为空时才使用它。 */
 let script: Turn[] = []
-/** 非空时所有请求都由它应答。用于实际耗尽自动重发预算。 */
+/** 非空时所有请求都由它应答。用于实际用完模型拒绝的重发次数。 */
 let always: Turn | null = null
 /** 阻塞本会话的第一次请求，直到用例放行。 */
 let firstHold: { wait: Promise<void>; release: () => void; arrived: boolean } | null = null
@@ -101,11 +99,26 @@ const ok =
     new Response(payload, { headers: SSE_HEADERS })
 
 /**
- * 容量拒绝（503）。重发前的等待已取 0（见文件开头），全部重发预算在毫秒内耗尽，
- * 「耗尽预算」这一终态在用例中数秒内即可到达。
+ * 模型以拒绝终止（Responses 协议 `incomplete_details.reason` 为 `content_filter`）。暂时故障不设重发次数上限，
+ * 以失败结束且先用完重发次数的只有模型拒绝。重发前的等待已取 0（见文件开头），全部重发在毫秒内用完，
+ * 这一终态在用例中数秒内即可到达。
  */
-const unavailable: Turn = () =>
-  new Response(JSON.stringify({ error: { message: '没有可用名额' } }), { status: 503 })
+const refused: Turn = () =>
+  new Response(
+    sse([
+      { type: 'response.created', response: { id: 'resp_refused' } },
+      {
+        type: 'response.incomplete',
+        response: {
+          id: 'resp_refused',
+          status: 'incomplete',
+          incomplete_details: { reason: 'content_filter' },
+          usage: { input_tokens: 10, output_tokens: 0, input_tokens_details: { cached_tokens: 0 } },
+        },
+      },
+    ]),
+    { headers: SSE_HEADERS },
+  )
 
 const unauthorized: Turn = () =>
   new Response(JSON.stringify({ error: { message: '密钥无效' } }), { status: 401 })
@@ -242,7 +255,7 @@ const TIMINGS: Record<Timing, string> = {
 
 const TERMINALS: Record<Terminal, string> = {
   completed: '正常完成',
-  provider_error: '容量拒绝耗尽预算',
+  provider_error: '模型连续拒绝用完重发次数',
   auth_failed: '不可恢复错误',
   user_stop: '用户停止',
 }
@@ -281,9 +294,9 @@ interface Reading {
 async function cell(terminal: Terminal, timing: Timing): Promise<Reading> {
   const cv = conversation()
   hold()
-  // 容量拒绝一项由 `always` 应答全部请求，预算按实际重发次数耗尽；
+  // 模型拒绝一项由 `always` 应答全部请求，按实际重发次数用完；
   // 其余三种终态的第一条脚本即为父轮的应答。
-  if (terminal === 'provider_error') always = unavailable
+  if (terminal === 'provider_error') always = refused
   else script.push(terminal === 'auth_failed' ? unauthorized : ok(textTurn('父轮说完了。')))
   if (terminal === 'completed') script.push(ok(textTurn('回执那一轮说完了。')))
   script.push(ok(textTurn('用户那一轮说完了。')))
@@ -374,7 +387,7 @@ describe('父轮失败或被停止后的回执只保留在队列中', () => {
       test(`${TERMINALS[terminal]} + ${TIMINGS[timing]}：不新增请求，随下一条用户消息一次交付`, async () => {
         const r = await cell(terminal, timing)
         expect(r.stopReason).toBe(terminal === 'user_stop' ? 'user_interrupt' : 'provider_error')
-        // 容量拒绝一项确实耗尽了预算，而不是一次即停止。
+        // 模型拒绝一项确实用完了重发次数，而不是一次即停止。
         if (terminal === 'provider_error') expect(r.parentRequests).toBeGreaterThan(1)
         else expect(r.parentRequests).toBe(1)
         // 回执自身不得发出任何请求。

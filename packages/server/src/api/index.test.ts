@@ -1890,7 +1890,7 @@ describe('会话历史分页接口', () => {
       retry: {
         decision: 'recovery_wait',
         attempt: 1,
-        max: 5,
+        max: 0,
         backoffMs: 120_000,
         at: 1_700_000_000_000,
       },
@@ -1900,6 +1900,7 @@ describe('会话历史分页接口', () => {
     )?.json()) as ConversationHistoryPageResponse
     expect(recovering.live?.request).toMatchObject({
       attempt: 1,
+      max: 0,
       recovering: true,
       backoffUntil: 1_700_000_120_000,
     })
