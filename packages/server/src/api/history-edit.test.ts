@@ -10,7 +10,7 @@
 
 import { afterEach, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openBatchBudget, Ports, provide, type ToolContext, ToolRegistry } from '@qywork/agent'
@@ -391,4 +391,59 @@ test('撤回不带 restoreFiles 时不改动文件，响应中没有还原结果
   } finally {
     close()
   }
+})
+
+/**
+ * 工作区经目录联接（Windows）或符号链接（POSIX）打开时，文件工具记录的是解析后的真实路径。
+ * 还原的链接检查只拒绝记录之后被换成链接的目录，不得把经链接打开的工作区整体判为「路径已指向其他位置」。
+ */
+async function rewindThroughRoot(open: (real: string, base: string) => Promise<string>) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'qywork-rewind-linked-')))
+  dirs.push(base)
+  const real = join(base, 'A Long Workspace Directory')
+  await mkdir(real)
+  await writeFile(join(real, 'a.txt'), 'a0')
+  const root = await open(real, base)
+  const { store, content, ws, cv, post, close } = await setup(root)
+  try {
+    const first = await turn(store, cv.id, ws.id, '第一问')
+    const registry = new ToolRegistry()
+    registerBuiltinTools(registry)
+    const ctx = toolContext(store, content, root, listRuns(store, cv.id).at(-1)!.id)
+    await registry.execute('read_file', { path: 'a.txt' }, ctx)
+    const edit = { path: 'a.txt', edits: [{ old_string: 'a0', new_string: 'a1' }] }
+    expect((await registry.execute('edit_file', edit, ctx)).status).toBe('success')
+    const created = { path: 'sub/new.txt', content: 'n' }
+    expect((await registry.execute('write_file', created, ctx)).status).toBe('success')
+
+    const res = await post(`/api/conversations/${cv.id}/rewind`, {
+      messageId: first,
+      restoreFiles: true,
+    })
+    expect(((await res?.json()) as { files: unknown }).files).toEqual({ restored: 2, failed: [] })
+    expect(await readFile(join(real, 'a.txt'), 'utf8')).toBe('a0')
+    expect(existsSync(join(real, 'sub', 'new.txt'))).toBe(false)
+  } finally {
+    close()
+  }
+}
+
+test('工作区经目录联接或符号链接打开：文件工具写入后撤回并还原，全部路径还原成功', async () => {
+  await rewindThroughRoot(async (real, base) => {
+    const link = join(base, 'linked')
+    await symlink(real, link, 'junction')
+    return link
+  })
+})
+
+test('工作区以 8.3 短路径打开（Windows）：文件工具写入后撤回并还原，全部路径还原成功', async () => {
+  if (process.platform !== 'win32') return
+  await rewindThroughRoot(async (real) => {
+    // 以该目录为当前目录取「.」的短路径：参数中带引号的路径经命令行转义后 cmd 无法识别。
+    const short = Bun.spawnSync(['cmd', '/c', 'for %I in (.) do @echo %~sI'], { cwd: real })
+      .stdout.toString()
+      .trim()
+    // 卷上关闭了短文件名时短路径与原路径相同，本用例即退化为上一条的普通路径情形。
+    return short || real
+  })
 })
