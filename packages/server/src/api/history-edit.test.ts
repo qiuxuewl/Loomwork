@@ -2,16 +2,20 @@
  * 撤回接口，与截至一条用户消息的分支。
  *
  * 覆盖范围：`api/conversations.ts` 的 `POST /api/conversations/<id>/rewind`，以及 `/fork` 带 `messageId` 的形状：
- * 前置条件（会话存在、不是子会话、没有运行中的轮次或子 agent）、广播的事件、分支截断的位置与附件的复制。
+ * 前置条件（会话存在、不是子会话、没有运行中的轮次或子 agent）、广播的事件、分支截断的位置与附件的复制；
+ * `GET .../rewind` 的可还原文件数与 `restoreFiles` 的还原（检查点经真实的文件工具记录）。
  * 账本一侧的删除由 `store/src/repos/history-edit.test.ts` 覆盖，整棵会话树的复制由 `store/src/fork/` 与
  * `conversations/fork.test.ts` 覆盖，此处不重复。
  */
 
 import { afterEach, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { ConversationId, MessageId, WorkspaceId } from '@qywork/core'
+import { openBatchBudget, Ports, provide, type ToolContext, ToolRegistry } from '@qywork/agent'
+import { DEFAULT_DENSITY } from '@qywork/ai'
+import type { ConversationId, MessageId, RunId, WorkspaceId } from '@qywork/core'
 import {
   appendMessage,
   ContentStore,
@@ -21,9 +25,11 @@ import {
   listConversations,
   listMessages,
   listRuns,
+  recordFileCheckpoint,
   Store,
   upsertWorkspace,
 } from '@qywork/store'
+import { commandShell, FileCheckpointPort, registerBuiltinTools } from '@qywork/tools'
 import { forkWithAttachments } from '../conversations/fork.ts'
 import { attachmentsDirOf } from './attachments.ts'
 import { handleConversationsApi } from './conversations.ts'
@@ -38,13 +44,13 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true })
 })
 
-async function setup() {
+async function setup(root = '/tmp/ws') {
   const home = await mkdtemp(join(tmpdir(), 'qywork-history-edit-'))
   dirs.push(home)
   process.env.QYWORK_HOME = home
   const store = new Store({ path: ':memory:' })
   const content = new ContentStore(':memory:')
-  const ws = upsertWorkspace(store, '/tmp/ws', 'ws')
+  const ws = upsertWorkspace(store, root, 'ws')
   const cv = createConversation(store, {
     workspaceId: ws.id,
     provider: 'p',
@@ -59,7 +65,7 @@ async function setup() {
   const deps = {
     store,
     workspaceId: ws.id,
-    workspaceRoot: '/tmp/ws',
+    workspaceRoot: root,
     runs: { isBusy: (id: string) => busy.has(id) },
     bus: { publish: (ev: { type: string }) => void events.push(ev) },
     collectGarbage: () => {
@@ -68,6 +74,7 @@ async function setup() {
     },
     forkConversation: (id: ConversationId, title: string) =>
       forkWithAttachments(store, content, id, title, (owner) => delegating.has(owner)),
+    readContent: (hash: string) => content.readAll(hash),
   } as unknown as ApiRequestDeps
   const post = (path: string, body: unknown = {}) => {
     const url = new URL(`http://x${path}`)
@@ -83,6 +90,7 @@ async function setup() {
   }
   return {
     store,
+    content,
     ws,
     cv,
     events,
@@ -271,4 +279,171 @@ test('会话执行期间、子会话、缺少或不存在的消息一律拒绝�
   } finally {
     close()
   }
+})
+
+/** 本轮的工具上下文：文件检查点按本轮记录，装配与 runtime 的 `makeToolContext` 相同。 */
+function toolContext(store: Store, content: ContentStore, root: string, runId: RunId): ToolContext {
+  return {
+    workspaceRoot: root,
+    conversationId: 'cv_tools',
+    runId,
+    model: 'm',
+    contextWindow: 200_000,
+    density: DEFAULT_DENSITY,
+    vision: null,
+    state: openBatchBudget(new Map(), Number.POSITIVE_INFINITY, 0),
+    sink: null,
+    port: new Ports([
+      provide(FileCheckpointPort, {
+        capture: (path, before) => recordFileCheckpoint(store, content, runId, path, before),
+      }),
+    ]).get,
+    signal: new AbortController().signal,
+    emit: () => {},
+    requestPermission: async () => ({ allowed: true }),
+  } as unknown as ToolContext
+}
+
+/**
+ * 原始失败形状：撤回只删除消息与轮次，模型在这些轮次中新建与修改的文件停留在撤回之后的状态，用户须逐个手动恢复。
+ */
+test('撤回并还原：文件工具新建与修改的文件回到撤回前，多轮修改取最早的原内容，命令修改的文件不还原', async () => {
+  if (!commandShell()) throw new Error('本机未找到 bash、pwsh 或 powershell，无法执行本测试')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'qywork-rewind-files-')))
+  dirs.push(root)
+  const { store, content, ws, cv, deps, post, close, collected } = await setup(root)
+  const registry = new ToolRegistry()
+  registerBuiltinTools(registry)
+  const lastRun = () => listRuns(store, cv.id).at(-1)!.id
+  const get = async (messageId: string) => {
+    const url = new URL(`http://x/api/conversations/${cv.id}/rewind?messageId=${messageId}`)
+    const res = await handleConversationsApi(url, new Request(url.href), deps)
+    return (await res?.json()) as { files: number }
+  }
+  try {
+    await writeFile(join(root, 'a.txt'), 'a0')
+    await writeFile(join(root, 'by-command.txt'), 'c0')
+    await turn(store, cv.id, ws.id, '第一问')
+
+    const second = await turn(store, cv.id, ws.id, '第二问')
+    const c2 = toolContext(store, content, root, lastRun())
+    await registry.execute('read_file', { path: 'a.txt' }, c2)
+    const edit = { path: 'a.txt', edits: [{ old_string: 'a0', new_string: 'a1' }] }
+    expect((await registry.execute('edit_file', edit, c2)).status).toBe('success')
+    expect(
+      (await registry.execute('write_file', { path: 'new.txt', content: 'n' }, c2)).status,
+    ).toBe('success')
+    const command = {
+      command: 'bun touch.ts',
+      files: [
+        { path: 'touch.ts', content: "require('node:fs').writeFileSync('by-command.txt', 'c1')\n" },
+      ],
+    }
+    expect((await registry.execute('run_command', command, c2)).status).toBe('success')
+
+    await turn(store, cv.id, ws.id, '第三问')
+    const c3 = toolContext(store, content, root, lastRun())
+    await registry.execute('read_file', { path: 'a.txt' }, c3)
+    const overwrite = { path: 'a.txt', mode: 'overwrite', content: 'a2' }
+    expect((await registry.execute('write_file', overwrite, c3)).status).toBe('success')
+
+    // a.txt、new.txt 与 run_command 的 files 写入的 touch.ts；命令写入的 by-command.txt 不计入。
+    expect(await get(second)).toEqual({ files: 3 })
+    const res = await post(`/api/conversations/${cv.id}/rewind`, {
+      messageId: second,
+      restoreFiles: true,
+    })
+    expect(res?.status).toBe(200)
+    expect(((await res?.json()) as { files: unknown }).files).toEqual({ restored: 3, failed: [] })
+    expect(await readFile(join(root, 'a.txt'), 'utf8')).toBe('a0')
+    expect(existsSync(join(root, 'new.txt'))).toBe(false)
+    expect(existsSync(join(root, 'touch.ts'))).toBe(false)
+    expect(await readFile(join(root, 'by-command.txt'), 'utf8')).toBe('c1')
+    expect(listMessages(store, cv.id).map((m) => m.content)).toEqual(['第一问'])
+    expect(collected()).toBe(1)
+  } finally {
+    close()
+  }
+})
+
+test('撤回不带 restoreFiles 时不改动文件，响应中没有还原结果；没有可还原的文件时预览为 0', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'qywork-rewind-files-')))
+  dirs.push(root)
+  const { store, content, ws, cv, deps, post, close } = await setup(root)
+  const get = async (messageId: string) => {
+    const url = new URL(`http://x/api/conversations/${cv.id}/rewind?messageId=${messageId}`)
+    return handleConversationsApi(url, new Request(url.href), deps)
+  }
+  try {
+    const first = await turn(store, cv.id, ws.id, '第一问')
+    expect(await (await get(first))?.json()).toEqual({ files: 0 })
+    expect((await get('ms_missing'))?.status).toBe(404)
+    const run = listRuns(store, cv.id).at(-1)!.id
+    const registry = new ToolRegistry()
+    registerBuiltinTools(registry)
+    const ctx = toolContext(store, content, root, run)
+    await registry.execute('write_file', { path: 'kept.txt', content: '保留' }, ctx)
+    expect(await (await get(first))?.json()).toEqual({ files: 1 })
+
+    const res = await post(`/api/conversations/${cv.id}/rewind`, { messageId: first })
+    expect(await res?.json()).toEqual({ ok: true, message: { content: '第一问', attachments: [] } })
+    expect(await readFile(join(root, 'kept.txt'), 'utf8')).toBe('保留')
+  } finally {
+    close()
+  }
+})
+
+/**
+ * 工作区经目录联接（Windows）或符号链接（POSIX）打开时，文件工具记录的是解析后的真实路径。
+ * 还原的链接检查只拒绝记录之后被换成链接的目录，不得把经链接打开的工作区整体判为「路径已指向其他位置」。
+ */
+async function rewindThroughRoot(open: (real: string, base: string) => Promise<string>) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'qywork-rewind-linked-')))
+  dirs.push(base)
+  const real = join(base, 'A Long Workspace Directory')
+  await mkdir(real)
+  await writeFile(join(real, 'a.txt'), 'a0')
+  const root = await open(real, base)
+  const { store, content, ws, cv, post, close } = await setup(root)
+  try {
+    const first = await turn(store, cv.id, ws.id, '第一问')
+    const registry = new ToolRegistry()
+    registerBuiltinTools(registry)
+    const ctx = toolContext(store, content, root, listRuns(store, cv.id).at(-1)!.id)
+    await registry.execute('read_file', { path: 'a.txt' }, ctx)
+    const edit = { path: 'a.txt', edits: [{ old_string: 'a0', new_string: 'a1' }] }
+    expect((await registry.execute('edit_file', edit, ctx)).status).toBe('success')
+    const created = { path: 'sub/new.txt', content: 'n' }
+    expect((await registry.execute('write_file', created, ctx)).status).toBe('success')
+
+    const res = await post(`/api/conversations/${cv.id}/rewind`, {
+      messageId: first,
+      restoreFiles: true,
+    })
+    expect(((await res?.json()) as { files: unknown }).files).toEqual({ restored: 2, failed: [] })
+    expect(await readFile(join(real, 'a.txt'), 'utf8')).toBe('a0')
+    expect(existsSync(join(real, 'sub', 'new.txt'))).toBe(false)
+  } finally {
+    close()
+  }
+}
+
+test('工作区经目录联接或符号链接打开：文件工具写入后撤回并还原，全部路径还原成功', async () => {
+  await rewindThroughRoot(async (real, base) => {
+    const link = join(base, 'linked')
+    await symlink(real, link, 'junction')
+    return link
+  })
+})
+
+test('工作区以 8.3 短路径打开（Windows）：文件工具写入后撤回并还原，全部路径还原成功', async () => {
+  if (process.platform !== 'win32') return
+  await rewindThroughRoot(async (real) => {
+    // 以该目录为当前目录取「.」的短路径：参数中带引号的路径经命令行转义后 cmd 无法识别。
+    const short = Bun.spawnSync(['cmd', '/c', 'for %I in (.) do @echo %~sI'], { cwd: real })
+      .stdout.toString()
+      .trim()
+    // 卷上关闭了短文件名时短路径与原路径相同，本用例即退化为上一条的普通路径情形。
+    return short || real
+  })
 })

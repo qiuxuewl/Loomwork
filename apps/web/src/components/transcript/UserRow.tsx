@@ -5,7 +5,7 @@ import {
   forkAt,
   isRunning,
   isTurnMessage,
-  setPendingRewind,
+  requestRewind,
   type TranscriptItem,
 } from '../../lib/store/index.ts'
 import { AttachmentThumb } from '../AttachmentThumb.tsx'
@@ -66,7 +66,7 @@ export function UserRow(props: { id: string; item: TranscriptItem }) {
               type="button"
               aria-label="撤回并编辑"
               data-tip="撤回并编辑"
-              onClick={() => setPendingRewind(props.id)}
+              onClick={() => void requestRewind(props.id)}
             >
               <IconPencil size={13} />
             </button>

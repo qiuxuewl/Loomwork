@@ -44,7 +44,7 @@ import {
   unencodableMessage,
   utf16Bom,
 } from './files/encoding.ts'
-import { FileReadPort } from './files/port.ts'
+import { FileCheckpointPort, FileReadPort } from './files/port.ts'
 import { matchQuoteStyle, quoteInsensitive, straightQuotes } from './files/quotes.ts'
 import { readTokens } from './files/read-size.ts'
 import { replaceFile } from './files/replace.ts'
@@ -984,7 +984,7 @@ export const writeFileTool: ToolSpec = withSubject(
 
 /**
  * 整份写入一个文件。`write_file` 与 `run_command` 的 `files` 都经由本函数写入：路径判定（根目录、受保护目录、凭证文件）、
- * 覆盖前的读取校验、重名处理、读取记录与变更明细只有这一份实现。
+ * 覆盖前的读取校验、重名处理、读取记录、写入前的检查点（`FileCheckpointPort`）与变更明细只有这一份实现。
  *
  * `conflict` 为 `overwrite` 时，新建遇到已存在的路径即按覆盖修改执行，校验与 `mode: 'overwrite'` 相同。
  * 路径越界等判定以带 `errorKind` 的异常抛出，与其他文件工具相同。
@@ -1021,6 +1021,7 @@ export async function writeWholeFile(
         },
       )
       if (!occupied) {
+        ctx.port(FileCheckpointPort)?.capture(abs, null)
         try {
           // 独占创建（`wx`）处理检查名称之后被其他创建者占用的情况；内容在本次调用内复用。
           await writeFile(abs, bytes, { encoding: 'utf8', flag: 'wx' })
@@ -1046,7 +1047,8 @@ export async function writeWholeFile(
   }
   if (!created) {
     abs = await resolveWritablePath(rootsOf(ctx), requested, { mustExist: true })
-    const decoded = decodeText(new Uint8Array(await readFile(abs)))
+    const original = new Uint8Array(await readFile(abs))
+    const decoded = decodeText(original)
     existing = decoded.text
     const seen = readHashes(ctx).get(abs)
     if (seen === null) {
@@ -1083,6 +1085,7 @@ export async function writeWholeFile(
         errorKind: 'unencodable_text',
       }
     }
+    ctx.port(FileCheckpointPort)?.capture(abs, original)
     await replaceFile(abs, encoded)
   }
   // 记录的必须是落盘后的内容：记录 content 时，下一次 edit_file 会立即判定文件在读取后已被修改。
@@ -1190,7 +1193,8 @@ export const editFileTool: ToolSpec = {
       return { status: 'failure', message: 'edits 不能为空', errorKind: 'invalid_tool_arguments' }
     }
 
-    const { text: current, codec } = decodeText(new Uint8Array(await readFile(abs)))
+    const original = new Uint8Array(await readFile(abs))
+    const { text: current, codec } = decodeText(original)
     const seen = readHashes(ctx).get(abs)
     if (seen === null) {
       return {
@@ -1280,6 +1284,7 @@ export const editFileTool: ToolSpec = {
         errorKind: 'unencodable_text',
       }
     }
+    ctx.port(FileCheckpointPort)?.capture(abs, original)
     await replaceFile(abs, encoded)
     readHashes(ctx).set(abs, hash(next))
 

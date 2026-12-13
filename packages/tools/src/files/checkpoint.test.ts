@@ -1,0 +1,203 @@
+/**
+ * 文件检查点的工具一侧。覆盖范围：`files/port.ts` 的 `FileCheckpointPort` 在各写入点的调用：
+ * `files.ts` 的 `write_file`（经 `writeWholeFile`）与 `edit_file`、`shell.ts` 的 `run_command` 的 `files`、
+ * `office.ts` 的 `write_office` 与 `export_office_pdf`。记录的落盘与按轮去重由 `store` 的 `repos/file-checkpoints.test.ts` 覆盖。
+ */
+
+import { describe, expect, test } from 'bun:test'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { openBatchBudget, Ports, provide, type ToolContext, ToolRegistry } from '@qywork/agent'
+import { DEFAULT_DENSITY } from '@qywork/ai'
+import { registerBuiltinTools } from '../index.ts'
+import { OfficePort } from '../office/port.ts'
+import { exportOfficePdfTool, readOfficeTool, writeOfficeTool } from '../office.ts'
+import { commandShell } from '../process/command-shell.ts'
+import { FileCheckpointPort } from './port.ts'
+
+const OFFICE: OfficePort = {
+  python: process.execPath,
+  worker: join(import.meta.dir, '..', 'office-worker.test-helper.ts'),
+  apps: {
+    docx: { available: true, reason: '' },
+    xlsx: { available: true, reason: '' },
+    pptx: { available: true, reason: '' },
+  },
+  videoDecoder: true,
+  enabled: () => true,
+}
+
+/** 记录每次调用的路径、传入的原内容，以及调用时磁盘上该路径的实际内容（据此判定调用发生在写入之前）。 */
+interface Captured {
+  path: string
+  before: string | null
+  onDisk: string | null
+}
+
+function setup(root: string, opts: { fail?: boolean } = {}) {
+  const captured: Captured[] = []
+  const port: FileCheckpointPort = {
+    capture(path, before) {
+      if (opts.fail) throw new Error('正文库写入失败')
+      captured.push({
+        path,
+        before: before && new TextDecoder().decode(before),
+        onDisk: existsSync(path) ? readFileSync(path, 'utf8') : null,
+      })
+    },
+  }
+  const ctx = {
+    workspaceRoot: root,
+    conversationId: 'cv_test',
+    runId: 'rn_test',
+    model: 'test',
+    contextWindow: 200_000,
+    density: DEFAULT_DENSITY,
+    vision: null,
+    state: openBatchBudget(new Map(), Number.POSITIVE_INFINITY, 0),
+    sink: null,
+    port: new Ports([provide(FileCheckpointPort, port), provide(OfficePort, OFFICE)]).get,
+    signal: new AbortController().signal,
+    emit: () => {},
+    requestPermission: async () => ({ allowed: true }),
+  } as unknown as ToolContext
+  const registry = new ToolRegistry()
+  registerBuiltinTools(registry, new Ports([provide(OfficePort, OFFICE)]))
+  const run = (name: string, args: Record<string, unknown>) => registry.execute(name, args, ctx)
+  return { captured, ctx, run }
+}
+
+async function workspace(): Promise<string> {
+  return realpath(await mkdtemp(join(tmpdir(), 'qywork-checkpoint-')))
+}
+
+describe('文件工具在写入之前记录原内容', () => {
+  test('write_file 新建记为不存在，覆盖记录覆盖前的字节；记录时磁盘上仍是原内容', async () => {
+    const root = await workspace()
+    const { captured, run } = setup(root)
+    expect((await run('write_file', { path: 'a.txt', content: '一' })).status).toBe('success')
+    expect(
+      (await run('write_file', { path: 'a.txt', mode: 'overwrite', content: '二' })).status,
+    ).toBe('success')
+    expect(captured).toEqual([
+      { path: join(root, 'a.txt'), before: null, onDisk: null },
+      { path: join(root, 'a.txt'), before: '一', onDisk: '一' },
+    ])
+    expect(await readFile(join(root, 'a.txt'), 'utf8')).toBe('二')
+  })
+
+  test('edit_file 记录的是文件的原始字节，不是归一后的正文', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'crlf.txt'), 'a\r\nb\r\n')
+    const { captured, run } = setup(root)
+    await run('read_file', { path: 'crlf.txt' })
+    const out = await run('edit_file', {
+      path: 'crlf.txt',
+      edits: [{ old_string: 'a\nb', new_string: 'x\ny' }],
+    })
+    expect(out.status).toBe('success')
+    expect(captured).toEqual([
+      { path: join(root, 'crlf.txt'), before: 'a\r\nb\r\n', onDisk: 'a\r\nb\r\n' },
+    ])
+  })
+
+  test('被拒绝的写入不记录：未读取的覆盖、读取后被他人修改的编辑', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'old.txt'), '原文')
+    const { captured, run } = setup(root)
+    expect(
+      (await run('write_file', { path: 'old.txt', mode: 'overwrite', content: 'x' })).errorKind,
+    ).toBe('stale_write')
+    await run('read_file', { path: 'old.txt' })
+    await writeFile(join(root, 'old.txt'), '他人修改')
+    const edit = await run('edit_file', {
+      path: 'old.txt',
+      edits: [{ old_string: '他人', new_string: 'x' }],
+    })
+    expect(edit.errorKind).toBe('stale_write')
+    expect(captured).toEqual([])
+  })
+
+  /** 写入一个无法还原的文件时，撤回会静默遗漏它：记录失败即不写入。 */
+  test('记录失败时不写入，新建与覆盖都不改动磁盘', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'keep.txt'), '原文')
+    const { run } = setup(root, { fail: true })
+    await run('read_file', { path: 'keep.txt' })
+    expect((await run('write_file', { path: 'new.txt', content: 'x' })).status).toBe('failure')
+    expect(existsSync(join(root, 'new.txt'))).toBe(false)
+    const edit = await run('edit_file', {
+      path: 'keep.txt',
+      edits: [{ old_string: '原文', new_string: '改' }],
+    })
+    expect(edit.status).toBe('failure')
+    expect(await readFile(join(root, 'keep.txt'), 'utf8')).toBe('原文')
+  })
+})
+
+describe('run_command：files 记录，命令自身的修改不记录', () => {
+  test('files 写入的脚本记录为新建；脚本运行时写入的文件不在记录中', async () => {
+    if (!commandShell()) throw new Error('本机未找到 bash、pwsh 或 powershell，无法执行本测试')
+    const root = await workspace()
+    await writeFile(join(root, 'by-command.txt'), '命令修改之前')
+    const { captured, run } = setup(root)
+    const out = await run('run_command', {
+      command: 'bun touch.ts',
+      files: [
+        {
+          path: 'touch.ts',
+          content: "require('node:fs').writeFileSync('by-command.txt', '命令修改之后')\n",
+        },
+      ],
+    })
+    expect(out.status).toBe('success')
+    expect(await readFile(join(root, 'by-command.txt'), 'utf8')).toBe('命令修改之后')
+    expect(captured.map((c) => [c.path, c.before])).toEqual([[join(root, 'touch.ts'), null]])
+  })
+})
+
+describe('Office 工具：声明的输出与导出目标', () => {
+  test('write_office 在启动执行程序之前记录每个输出：新建为不存在，已读取的已有文件为原字节', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'make.py'), 'print(1)\n')
+    await writeFile(join(root, 'deck.pptx'), 'v1')
+    const { captured, ctx } = setup(root)
+    await readOfficeTool.fn({ path: 'deck.pptx' }, ctx)
+    const res = await writeOfficeTool.fn(
+      { script: 'make.py', outputs: ['deck.pptx', 'out/new.docx'] },
+      ctx,
+    )
+    expect(res.status).toBe('success')
+    expect(captured).toEqual([
+      { path: join(root, 'deck.pptx'), before: 'v1', onDisk: 'v1' },
+      { path: join(root, 'out', 'new.docx'), before: null, onDisk: null },
+    ])
+  })
+
+  test('write_office 的输出有一项校验失败时不记录任何输出', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'make.py'), 'print(1)\n')
+    await writeFile(join(root, 'unread.xlsx'), 'user data')
+    const { captured, ctx } = setup(root)
+    const res = await writeOfficeTool.fn(
+      { script: 'make.py', outputs: ['fresh.docx', 'unread.xlsx'] },
+      ctx,
+    )
+    expect(res.status).toBe('failure')
+    expect(captured).toEqual([])
+  })
+
+  test('export_office_pdf 记录导出目标覆盖之前的内容', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'deck.pptx'), 'v1')
+    await writeFile(join(root, 'deck.pdf'), '旧的导出')
+    const { captured, ctx } = setup(root)
+    const res = await exportOfficePdfTool.fn({ path: 'deck.pptx' }, ctx)
+    expect(res.status).toBe('success')
+    expect(captured).toEqual([
+      { path: join(root, 'deck.pdf'), before: '旧的导出', onDisk: '旧的导出' },
+    ])
+  })
+})

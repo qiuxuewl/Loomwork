@@ -78,11 +78,13 @@ import {
   listRuns,
   requestWithPrevious,
   rewindConversation,
+  rewindFiles,
   setConversationTitle,
   usageEntries,
   usageTotals,
   workspaceOf,
 } from '@qywork/store'
+import { type RestoreReport, restoreFiles } from '../checkpoints/restore.ts'
 import { deferLargeData } from '../conversations/deferred.ts'
 import { attachmentsDirOf } from './attachments.ts'
 import { type ApiHandler, type ApiRequestDeps, json } from './types.ts'
@@ -584,12 +586,27 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
    *
    * 撤回是硬删除。被撤回的消息在响应中返回，由界面放回输入框；它的附件文件保留在会话的附件目录中，
    * 重新发送时仍可引用。
+   *
+   * `restoreFiles: true` 时同时把文件工具在被撤回的轮次中修改过的文件还原到撤回点之前（`checkpoints/restore.ts`），
+   * 结果在 `files` 中返回。`GET` 返回将被还原的路径数，界面据此决定是否提供该选择。
    */
   const rewindMatch = /^\/api\/conversations\/([^/]+)\/rewind$/.exec(p)
+  if (rewindMatch && req.method === 'GET') {
+    const id = rewindMatch[1] as ConversationId
+    const conversation = getConversation(d.store, id)
+    if (!conversation) return json({ error: 'conversation not found', message: '会话不存在' }, 404)
+    if (conversation.parentConversationId) return json({ error: '子会话不支持该操作' }, 422)
+    const files = rewindFiles(d.store, id, (url.searchParams.get('messageId') ?? '') as MessageId)
+    if (!files) return json({ error: 'message not found', message: '消息不存在' }, 404)
+    return json({ files: files.length })
+  }
   if (rewindMatch && req.method === 'POST') {
     const id = rewindMatch[1] as ConversationId
     // 先读取请求体：忙碌检查与改写须在同一个同步段中，其间有 await 时新的一轮可以在检查之后开始写入这些行。
-    const body = (await req.json().catch(() => ({}))) as { messageId?: unknown }
+    const body = (await req.json().catch(() => ({}))) as {
+      messageId?: unknown
+      restoreFiles?: unknown
+    }
     const conversation = getConversation(d.store, id)
     if (!conversation) return json({ error: 'conversation not found', message: '会话不存在' }, 404)
     if (conversation.parentConversationId) return json({ error: '子会话不支持该操作' }, 422)
@@ -597,6 +614,14 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
     const messageId =
       typeof body.messageId === 'string' && body.messageId ? (body.messageId as MessageId) : null
     if (!messageId) return json({ error: '缺少 messageId' }, 422)
+    // 还原在删除记录之前、与忙碌检查在同一个同步段中完成，理由见 `restoreFiles`。
+    let files: RestoreReport | null = null
+    if (body.restoreFiles === true) {
+      const plan = rewindFiles(d.store, id, messageId)
+      if (!plan) return json({ error: 'message not found', message: '消息不存在' }, 404)
+      const root = getWorkspace(d.store, conversation.workspaceId)?.rootPath ?? null
+      files = restoreFiles(plan, d.readContent, root)
+    }
     const message = rewindConversation(d.store, id, messageId)
     if (!message) return json({ error: 'message not found', message: '消息不存在' }, 404)
     try {
@@ -620,6 +645,7 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
     return json({
       ok: true,
       message: { content: message.content, attachments: message.attachments },
+      ...(files ? { files } : {}),
     })
   }
 

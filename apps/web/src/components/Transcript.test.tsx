@@ -511,7 +511,7 @@ test('撤回的确认框打开期间会话开始执行：确认框关闭，不�
   document.body.append(host)
   const dispose = render(() => <Transcript />, host as unknown as HTMLElement)
   try {
-    store.setPendingRewind('ms_1')
+    store.setPendingRewind({ id: 'ms_1', files: 0 })
     expect(host.querySelector('[role="alertdialog"]')).not.toBeNull()
     store.setState('busyConversations', [id])
     expect(host.querySelector('[role="alertdialog"]')).toBeNull()
@@ -520,6 +520,91 @@ test('撤回的确认框打开期间会话开始执行：确认框关闭，不�
     dispose()
     host.remove()
     store.setPendingRewind(null)
+    await resetStore()
+    store.setWorkspace(workspaceBefore)
+  }
+})
+
+/**
+ * 原始失败形状：撤回只删除对话，确认框写明「已写入的文件不会还原」，模型改过的文件须由用户逐个恢复。
+ * 有可还原的文件时给出两个选择，数目在打开之前取得（打开后确认框尺寸不变）；还原结果写入可关闭的提示。
+ */
+test('撤回的确认框：有可还原的文件时给出「撤回对话并还原文件（N 个文件）」与边界声明，结果写入可关闭的提示', async () => {
+  const store = await import('../lib/store/index.ts')
+  const { render } = await import('solid-js/web')
+  const { Transcript } = await import('./Transcript.tsx')
+  const workspaceBefore = store.workspace()
+  const apiBefore = store.client.api
+  const id = 'cv_rewind_files'
+  let files = 2
+  const posted: unknown[] = []
+  ;(store.client as unknown as { api: (p: string, i?: RequestInit) => Promise<unknown> }).api =
+    async (path, init) => {
+      if (path === `/api/conversations/${id}/rewind?messageId=ms_1`) return { files }
+      if (path === `/api/conversations/${id}/rewind`) {
+        posted.push(JSON.parse(String(init?.body)))
+        return {
+          ok: true,
+          message: { content: '第一条', attachments: [] },
+          ...(files
+            ? { files: { restored: 1, failed: [{ path: 'b.txt', reason: '文件被占用' }] } }
+            : {}),
+        }
+      }
+      throw new Error('本用例只提供撤回接口')
+    }
+  const open = async () => {
+    store.setState({ activeConversation: id, busyConversations: [], views: {} })
+    store.openView(id)
+    store.setState('views', id, 'transcript', [
+      { id: 'ms_1', kind: 'user', text: '第一条' },
+    ] as never)
+    host.querySelector<HTMLButtonElement>('[aria-label="撤回并编辑"]')!.click()
+    await until(() => host.querySelector('[role="alertdialog"]') !== null, '撤回的确认框打开')
+    const dialog = host.querySelector('[role="alertdialog"]')!
+    return {
+      message: dialog.querySelector('.confirm-message')?.textContent,
+      buttons: [...dialog.querySelectorAll<HTMLButtonElement>('button')],
+    }
+  }
+  const host = document.createElement('div')
+  document.body.append(host)
+  store.setState({ activeConversation: id, busyConversations: [], views: {} })
+  store.openView(id)
+  const dispose = render(() => <Transcript />, host as unknown as HTMLElement)
+  try {
+    const withFiles = await open()
+    expect(withFiles.message).toContain('命令行对文件的修改不会还原。')
+    expect(withFiles.buttons.map((b) => b.textContent)).toEqual([
+      '取消',
+      '撤回对话',
+      '撤回对话并还原文件（2 个文件）',
+    ])
+    withFiles.buttons[2]!.click()
+    await until(() => store.state.notice !== null, '还原结果写入提示')
+    expect(posted).toEqual([{ messageId: 'ms_1', restoreFiles: true }])
+    expect(store.state.notice).toEqual({
+      reason: 'rewind_files',
+      message: '已还原 1 个文件，1 个未还原：b.txt（文件被占用）',
+    })
+    const notice = host.querySelector('.notice-card')!
+    expect(notice.textContent).toContain('已还原 1 个文件')
+    notice.querySelector('button')!.click()
+    expect(store.state.notice).toBeNull()
+
+    files = 0
+    const without = await open()
+    expect(without.message).toContain('已写入的文件不会还原')
+    expect(without.buttons.map((b) => b.textContent)).toEqual(['取消', '撤回对话'])
+    without.buttons[1]!.click()
+    await until(() => posted.length === 2, '第二次撤回已发出')
+    expect(posted[1]).toEqual({ messageId: 'ms_1' })
+  } finally {
+    dispose()
+    host.remove()
+    store.setPendingRewind(null)
+    store.setState('notice', null)
+    ;(store.client as unknown as { api: typeof apiBefore }).api = apiBefore
     await resetStore()
     store.setWorkspace(workspaceBefore)
   }

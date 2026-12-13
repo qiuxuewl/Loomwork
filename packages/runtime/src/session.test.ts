@@ -11,11 +11,18 @@
 
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { DelegatePort, deliveredTokens, Ports, provide, type ToolContext } from '@qywork/agent'
+import {
+  DelegatePort,
+  deliveredTokens,
+  openBatchBudget,
+  Ports,
+  provide,
+  type ToolContext,
+} from '@qywork/agent'
 import {
   buildAdapter,
   DEFAULT_DENSITY,
@@ -39,6 +46,7 @@ import {
   listRecentConversations,
   listRunContextSnapshots,
   listWorkspaces,
+  rewindFiles,
   Store,
   setConversationMode,
   setConversationTitle,
@@ -1217,11 +1225,23 @@ describe('权限模式按会话裁决', () => {
     const outside = await mkdtemp(join(tmpdir(), 'qywork-outside-'))
     const run = (name: string, args: Record<string, unknown>, ctx: ToolContext) =>
       registry.execute(name, args, ctx)
+    // 写入前的文件检查点按轮次登记，轮次须是账本中的一行。
+    const turn = () =>
+      createRun(store, {
+        conversationId: conv,
+        workspaceId: ws.id,
+        provider: 'p',
+        model: 'm',
+        clientRequestId: crypto.randomUUID(),
+        userMessageId: null,
+        messageIdUpperBound: null,
+        contextSnapshot: [],
+      }).id
 
     // full 下构造，本轮中途切换为 auto：之后读取凭证文件被拒。
     // auto 下根目录之外的位置可读，凭证文件除外；full 下不拒绝。
     setConversationMode(store, conv, 'full')
-    const fromFull = { ...toolContext(s, 'rn_a', 'm', conv), emit: () => {} } as ToolContext
+    const fromFull = { ...toolContext(s, turn(), 'm', conv), emit: () => {} } as ToolContext
     const a = join(outside, '.npmrc')
     expect(
       (await run('write_file', { path: a, mode: 'create', content: 'a' }, fromFull)).status,
@@ -1234,7 +1254,7 @@ describe('权限模式按会话裁决', () => {
     })
 
     // auto 下构造，本轮中途切换为 full：之后向工作区外写入成功。
-    const fromAuto = { ...toolContext(s, 'rn_b', 'm', conv), emit: () => {} } as ToolContext
+    const fromAuto = { ...toolContext(s, turn(), 'm', conv), emit: () => {} } as ToolContext
     setConversationMode(store, conv, 'full')
     const c = join(outside, 'c.txt')
     expect(
@@ -1569,6 +1589,57 @@ describe('工具上下文的读取记录', () => {
 
     expect(second.port(FileReadPort)?.seen('C:/ws/a.ts')).toBe('h1')
     expect(fileReadHash(store, conv.id, 'C:/ws/a.ts')).toBe('h1')
+    store.close()
+  })
+})
+
+/**
+ * 文件检查点是否已接入。`files.ts` 只在提供了端口时记录；未接入时文件照常写入，撤回时却没有可还原的文件，
+ * 且不产生任何报错。
+ */
+describe('工具上下文的文件检查点', () => {
+  test('文件工具经本轮的上下文写入时，原内容按本轮记录，撤回到该消息时可取得', async () => {
+    const { s, store } = await session()
+    const root = stateOf(s).opts.workspaceRoot
+    const ws = upsertWorkspace(store, root, 'x')
+    const conv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
+    const message = appendMessage(store, { conversationId: conv.id, role: 'user', content: '改' })
+    const run = createRun(store, {
+      conversationId: conv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: crypto.randomUUID(),
+      userMessageId: message.id,
+      messageIdUpperBound: message.id,
+      contextSnapshot: [],
+    })
+    await writeFile(join(root, 'a.txt'), '原文')
+    const ctx = {
+      ...toolContext(s, run.id, 'm', conv.id),
+      state: openBatchBudget(new Map(), Number.POSITIVE_INFINITY, 0),
+      emit: () => {},
+    } as ToolContext
+    const registry = stateOf(s).registry
+    expect((await registry.execute('read_file', { path: 'a.txt' }, ctx)).status).toBe('success')
+    const overwrite = { path: 'a.txt', mode: 'overwrite', content: '修改' }
+    expect((await registry.execute('write_file', overwrite, ctx)).status).toBe('success')
+    expect(
+      (await registry.execute('write_file', { path: 'b.txt', content: '新' }, ctx)).status,
+    ).toBe('success')
+
+    const plan = rewindFiles(store, conv.id, message.id) ?? []
+    const real = await realpath(root)
+    expect(
+      plan.map((c) => [
+        c.path,
+        c.contentHash && new TextDecoder().decode(blobs.readAll(c.contentHash) ?? undefined),
+      ]),
+    ).toEqual([
+      [join(real, 'a.txt'), '原文'],
+      [join(real, 'b.txt'), null],
+    ])
+    await s.dispose()
     store.close()
   })
 })

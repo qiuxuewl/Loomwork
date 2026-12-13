@@ -166,8 +166,10 @@
   line-height: 1.6;
   color: var(--text-secondary);
 }
+/* 按钮总宽超过确认框（撤回的确认框有三个按钮）时换行，确认框宽度不变。 */
 .confirm-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--s-2);
   margin-top: var(--s-4);

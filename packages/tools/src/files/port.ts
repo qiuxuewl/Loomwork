@@ -20,3 +20,22 @@ export interface FileReadPort {
 }
 
 export const FileReadPort = definePort<FileReadPort>('reads')
+
+/**
+ * 文件检查点：文件工具在本轮首次修改一个路径之前记录它的原内容，撤回时可据此把文件还原到撤回点之前。
+ *
+ * 只有按路径编辑文件的工具调用它（`write_file`、`edit_file`、`run_command` 的 `files`、`write_office`、
+ * `export_office_pdf`）；命令自身对文件的修改不经过文件工具，不在记录范围内。
+ *
+ * 可选：未注入时不记录，工具照常写入。
+ */
+export interface FileCheckpointPort {
+  /**
+   * 记录 `path`（解析后的绝对路径，与 `FileReadPort` 同一口径）在写入之前的字节，`null` 表示该路径不存在。
+   * 本轮已记录过该路径时不做任何事。在路径判定与内容校验之后、写入之前调用；抛出时调用方不得写入：
+   * 写入一个无法还原的文件，撤回时该文件会被静默遗漏。
+   */
+  capture(path: string, before: Uint8Array | null): void
+}
+
+export const FileCheckpointPort = definePort<FileCheckpointPort>('checkpoints')
