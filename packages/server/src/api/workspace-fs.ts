@@ -29,7 +29,7 @@ import {
   preview,
   renameEntry,
 } from '../files.ts'
-import { bytesResponse } from '../http-util.ts'
+import { bytesResponse, UNTRUSTED_FILE_HEADERS } from '../http-util.ts'
 import { scaledImage } from '../media-jobs.ts'
 import { frameClipOf } from '../video/frame-clip.ts'
 import { type ApiHandler, json } from './types.ts'
@@ -205,7 +205,7 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
    * 远程访问时再次打开同一文件不再经隧道传输。不带版本时同一地址在文件改写后对应另一份内容，禁止浏览器缓存。
    * 带宽度 `w` 的位图返回缩小到该宽度的版本（`scaledImage`，在计算线程中执行并缓存），界面按显示尺寸取图，原图只在放大查看时传输。
    * 带时刻 `frame`（秒）的视频返回呈现该时刻所需的帧组成的 MP4（`frameClipOf`），画布卡片的封面据此解码，不载入原视频；
-   * 无法裁出时答复 415。
+   * 无法裁出时答复 415。各种答复都带 `UNTRUSTED_FILE_HEADERS`：工作区文件可以是带脚本的 SVG 或 HTML。
    */
   if (p === '/api/files/raw') {
     const rel = q.get('path')
@@ -222,20 +222,17 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
     const raw = await openRaw(abs, rel)
     if (!raw) return json({ error: 'not_found', message: '文件不存在' }, 404)
     const cache = q.get('v') ? 'private, max-age=31536000, immutable' : 'no-store'
+    const headers = { ...UNTRUSTED_FILE_HEADERS, 'cache-control': cache }
     if (frame !== null) {
       const clip = raw.mime.startsWith('video/') ? await frameClipOf(abs, frame) : null
       if (!clip) return json({ error: 'unsupported', message: '无法从该文件取帧' }, 415)
-      return bytesResponse(req, clip, { 'content-type': 'video/mp4', 'cache-control': cache })
+      return bytesResponse(req, clip, { ...headers, 'content-type': 'video/mp4' })
     }
     if (width !== null && SCALABLE.has(raw.mime)) {
       const out = await scaledImage(abs, raw.mime, width)
-      return new Response(out.bytes, {
-        headers: { 'content-type': out.mime, 'cache-control': cache },
-      })
+      return new Response(out.bytes, { headers: { ...headers, 'content-type': out.mime } })
     }
-    return new Response(raw.body, {
-      headers: { 'content-type': raw.mime, 'cache-control': cache },
-    })
+    return new Response(raw.body, { headers: { ...headers, 'content-type': raw.mime } })
   }
 
   return null

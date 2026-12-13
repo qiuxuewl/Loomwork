@@ -26,6 +26,7 @@ import {
 } from '@qywork/runtime'
 import { announcePersonalization, announcePet, announcePreferences } from '../appearance.ts'
 import type { EventBus } from '../bus.ts'
+import { UNTRUSTED_FILE_HEADERS } from '../http-util.ts'
 import { type ApiHandler, json } from './types.ts'
 
 function saved(bus: EventBus, r: PersonalizationSaveResult): Response {
@@ -123,7 +124,10 @@ export const handleAppearanceApi: ApiHandler = async (url, req, d) => {
       decodeURIComponent(petFile[2] as string),
     )
     if (!path) return json({ error: '图片不存在' }, 404)
-    return new Response(Bun.file(path), { headers: { 'cache-control': 'no-cache' } })
+    // 帧图由 `pet` 工具写入，可以是带脚本的 SVG，理由见 `UNTRUSTED_FILE_HEADERS`。
+    return new Response(Bun.file(path), {
+      headers: { ...UNTRUSTED_FILE_HEADERS, 'cache-control': 'no-cache' },
+    })
   }
 
   return null
