@@ -876,6 +876,107 @@
   margin: 2px 0;
 }
 
+/* 模型提出的问题（`ask_user`）。等待作答时边框用强调色，与只读的记录区分；结束后只有细边框。
+   选项按钮在作答时可点击，只读时为同形的标签，所选项以强调色标出。 */
+.question-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  margin: var(--s-2) 0;
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  font-size: var(--fs-sm);
+}
+.question-card.pending {
+  border-color: var(--accent);
+}
+.question-card form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.question {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.question-title {
+  padding: 0;
+  color: var(--text-primary);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.question-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+.question-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: 100%;
+  padding: var(--s-1) var(--s-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+}
+button.question-option:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.question-option[aria-pressed="true"],
+.question-option.chosen {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.question-option-desc {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+.question-text {
+  height: 28px;
+  padding: 0 var(--s-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+}
+.question-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.question-submit {
+  height: 28px;
+  padding: 0 var(--s-3);
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font: inherit;
+}
+.question-submit:disabled {
+  opacity: 0.4;
+}
+.question-reply {
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.question-state {
+  color: var(--text-tertiary);
+}
+
 /* 无法附在运行读数条上的错误（未配置 key、配置档案解析失败）。
    本规则独立完整，不与 .notice-card 共用选择器：两者样式相近，共用时删除其中一个
    会使另一个一并失去底色、内边距与圆角，且 CSS 不报任何错误。

@@ -148,6 +148,7 @@ export {
   openWorkbenchTab,
   watchViewing,
 } from './panel-share.ts'
+export { answerQuestion, pendingQuestion, questionAnchor } from './questions.ts'
 export {
   archiveWorkspaceChats,
   attachmentBlobUrl,
