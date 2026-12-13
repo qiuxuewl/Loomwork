@@ -43,8 +43,11 @@ export function callWorkbenchTool(
   tool: string,
   args: Record<string, unknown>,
 ): Promise<WorkbenchOutcome> {
+  // 服务端以插件的调用时限结束本次调用（`plugins` 的 `CALL_TIMEOUT_MS`），另加插件进程的启动时间；客户端不另设超时，
+  // 否则两个时限相同时客户端先到期，报告「未收到服务响应」而不是插件给出的原因。
   return client.api<WorkbenchOutcome>(`/api/plugins/${encodeURIComponent(plugin)}/call`, {
     method: 'POST',
     body: JSON.stringify({ tool, args }),
+    timeoutMs: null,
   })
 }
