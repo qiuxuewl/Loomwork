@@ -678,6 +678,48 @@ input.memory-edit-name:focus {
   outline: none;
   border-color: var(--border-focus);
 }
+/* 钩子的编辑区（`HooksSettings`）：每项一行，名称在输入框之上。保存失败的原因换行完整显示：
+   422 的原因指明哪一项不合格，截断后无法据此修改。 */
+.hook-edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding: 10px var(--s-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  background: var(--bg-sunken);
+}
+.hook-edit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+input.hook-edit-input {
+  width: 100%;
+  padding: 6px var(--s-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-xs);
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  font-family: var(--font-mono);
+}
+input.hook-edit-input:focus {
+  outline: none;
+  border-color: var(--border-focus);
+}
+.hook-edit-error {
+  font-size: var(--fs-xs);
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.hook-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+}
 
 /* ── 接口横向切换 ──
  *

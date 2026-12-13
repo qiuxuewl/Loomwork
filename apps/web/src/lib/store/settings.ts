@@ -12,6 +12,7 @@ import type {
   Currency,
   EffortLevel,
   EnvDependency,
+  HookEntry,
   MediaKind,
   MediaOutput,
   MediaParamDefinition,
@@ -164,6 +165,8 @@ export interface RedactedConfig {
   idleCompactionMinTokens?: number
   /** 数据的每日备份，缺省为开启。 */
   dataBackup?: boolean
+  /** 用户的钩子，按配置顺序执行。清空时提交空数组：省略该字段时服务端保留原值。 */
+  hooks?: HookEntry[]
 }
 export interface ConfigPayload {
   path: string

@@ -19,6 +19,7 @@ const PromptsSettings = lazy(() => import('./PromptsSettings.tsx'))
 const MemorySettings = lazy(() => import('./MemorySettings.tsx'))
 const SkillsSettings = lazy(() => import('./SkillsSettings.tsx'))
 const McpSettings = lazy(() => import('./McpSettings.tsx'))
+const HooksSettings = lazy(() => import('./HooksSettings.tsx'))
 const PluginsPanel = lazy(() =>
   import('../PluginsPanel.tsx').then((m) => ({ default: m.PluginsPanel })),
 )
@@ -134,6 +135,9 @@ export function SettingsDialog() {
                       </Match>
                       <Match when={page === 'plugins'}>
                         <PluginsPanel />
+                      </Match>
+                      <Match when={page === 'hooks'}>
+                        <HooksSettings />
                       </Match>
                       <Match when={page === 'schedules'}>
                         <SchedulesPanel />
