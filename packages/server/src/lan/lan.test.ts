@@ -41,12 +41,12 @@ describe('访问地址', () => {
       以太网: [v4('169.254.10.2')],
       tailscale0: [v4('100.101.102.103'), v6('fd7a:115c::1')],
       WLAN: [v4('192.168.1.23'), v6('fe80::1')],
-      'VMware Network Adapter VMnet8': [v4('192.168.56.1')],
+      'VMware Network Adapter VMnet8': [v4('192.168.137.1')],
       corp: [v4('10.8.0.6')],
     })
     expect(found.map((a) => a.address)).toEqual([
       '192.168.1.23',
-      '192.168.56.1',
+      '192.168.137.1',
       '10.8.0.6',
       '172.19.0.1',
       '172.28.64.1',
@@ -56,8 +56,8 @@ describe('访问地址', () => {
   })
 
   test('用户选定的地址仍在本机时使用它，不在时取排序第一的候选；没有候选时为 null', () => {
-    const found = lanAddresses({ WLAN: [v4('192.168.1.23')], vmnet: [v4('192.168.56.1')] })
-    expect(pickAddress(found, '192.168.56.1')).toBe('192.168.56.1')
+    const found = lanAddresses({ WLAN: [v4('192.168.1.23')], vmnet: [v4('192.168.137.1')] })
+    expect(pickAddress(found, '192.168.137.1')).toBe('192.168.137.1')
     expect(pickAddress(found, '192.168.9.9')).toBe('192.168.1.23')
     expect(pickAddress(found)).toBe('192.168.1.23')
     expect(pickAddress(lanAddresses({ lo: [v4('127.0.0.1', true)] }))).toBeNull()

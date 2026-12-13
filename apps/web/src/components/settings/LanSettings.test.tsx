@@ -188,7 +188,7 @@ test('有多个本机地址时以下拉框选择，选择写入设置；监听�
     error: '端口 7718 已被占用',
     addresses: [
       { name: 'WLAN', address: '192.168.1.23' },
-      { name: 'VMware Network Adapter VMnet8', address: '192.168.56.1' },
+      { name: 'VMware Network Adapter VMnet8', address: '192.168.137.1' },
     ],
   }
   const { host, calls } = await mount(() => two)
@@ -197,13 +197,13 @@ test('有多个本机地址时以下拉框选择，选择写入设置；监听�
   const select = host.querySelector<HTMLSelectElement>('select[aria-label="访问地址"]')!
   expect([...select.options].map((o) => o.textContent)).toEqual([
     'http://192.168.1.23:7718（WLAN）',
-    'http://192.168.56.1:7718（VMware Network Adapter VMnet8）',
+    'http://192.168.137.1:7718（VMware Network Adapter VMnet8）',
   ])
-  select.value = '192.168.56.1'
+  select.value = '192.168.137.1'
   select.dispatchEvent(new Event('change', { bubbles: true }))
   await waitFor(
     () => calls.some((c) => c.method === 'PUT'),
     () => JSON.stringify(calls),
   )
-  expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ address: '192.168.56.1' })
+  expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ address: '192.168.137.1' })
 })
