@@ -1022,6 +1022,7 @@ export type SettingsPage =
   | 'mcp'
   | 'plugins'
   | 'schedules'
+  | 'hooks'
 export const [settingsPage, setSettingsPage] = sessionSignal<SettingsPage | null>(
   'qywork.settings.page',
   null,

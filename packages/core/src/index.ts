@@ -181,6 +181,18 @@ export {
   TURN_COMPACTION_EVERY_STEP,
   turnCompactionEveryProblems,
 } from './domain/compaction/turn-compaction.ts'
+// 钩子：配置的校验、执行时的匹配与设置页共用
+export {
+  HOOK_EVENTS,
+  HOOK_TIMEOUT_DEFAULT,
+  HOOK_TIMEOUT_MAX,
+  type HookEntry,
+  type HookEvent,
+  hookProblems,
+  hooksFor,
+  matcherProblem,
+  TOOL_HOOK_EVENTS,
+} from './domain/hooks.ts'
 // id 与构造器：账本、事件、协议三处都按它们对齐类型
 export {
   type ConversationId,

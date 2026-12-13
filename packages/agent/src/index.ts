@@ -118,6 +118,8 @@ export {
   type SubagentHandoffFile,
   type SubagentSummary,
 } from './ports/delegate.ts'
+// 钩子端口：runtime 实现，循环在工具执行前后与一轮将结束时调用
+export { HookPort } from './ports/hooks.ts'
 export { definePort, type PortEntry, type PortKey, Ports, provide } from './ports/key.ts'
 export { TodoPort } from './ports/todos.ts'
 // 冻结前缀的静态审计：系统提示词由 runtime 构造，审计在 runtime 的测试中执行

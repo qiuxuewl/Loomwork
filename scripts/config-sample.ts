@@ -18,6 +18,7 @@ import {
   type CloudModelSpec,
   CURRENCIES,
   EFFORT_ORDER,
+  HOOK_EVENTS,
   IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
   isCloudMediaKind,
   MEDIA_OUTPUTS,
@@ -27,6 +28,7 @@ import {
   PROVIDER_KINDS,
   REASONING_ECHOES,
   THINKING_MODES,
+  TOOL_HOOK_EVENTS,
   TOOL_SCHEMA_MODES,
   TURN_COMPACTION_EVERY_DEFAULT,
 } from '@qywork/core'
@@ -220,6 +222,14 @@ export function sampleConfig(): QyConfig {
     idleCompactionMinTokens: IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
     goalEvaluator: { provider: `sample-${first}`, model: `chat-${first}-${EFFORT_ORDER[0]}` },
     dataBackup: false,
+    // 每个时机一条；工具时机带匹配规则，覆盖 `HookEntry` 的全部字段。
+    hooks: HOOK_EVENTS.map((event, i) => ({
+      event,
+      command: `echo ${event}`,
+      ...(TOOL_HOOK_EVENTS.includes(event) ? { matcher: 'run_command|write_file' } : {}),
+      timeout: 30 + i,
+      enabled: i % 2 === 0,
+    })),
   } satisfies Required<QyConfig>
   return config
 }
@@ -262,6 +272,7 @@ export function meaningOf(cfg: QyConfig) {
     idleCompactionMinTokens: cfg.idleCompactionMinTokens,
     goalEvaluator: cfg.goalEvaluator,
     dataBackup: cfg.dataBackup,
+    hooks: cfg.hooks,
   }
   const models: Record<string, ReturnType<typeof resolved>> = {}
   for (const [provider, p] of Object.entries(cfg.providers)) {

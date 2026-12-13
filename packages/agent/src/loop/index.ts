@@ -393,6 +393,10 @@ async function* injectFollowUps(
   if (!deps.followUps) return
   const { input, persist, transcript } = run
   for (const f of await deps.followUps()) {
+    if ('rejected' in f) {
+      run.notify(f.rejected)
+      continue
+    }
     const seq = run.nextSeq()
     const stepId = persist.landUserStep(input.runId, seq, {
       text: f.text,

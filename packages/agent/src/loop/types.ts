@@ -61,7 +61,7 @@ export interface LoopDeps {
    *
    * `undefined` 是合法值：成员会话与 CLI 没有该通道，不注入。
    */
-  followUps?: () => Promise<FollowUpInput[]>
+  followUps?: () => Promise<(FollowUpInput | RejectedFollowUp)[]>
   /** 工具批次结束后、构造下一请求前更新扩展。 */
   beforeRequest?: () => Promise<void>
   /**
@@ -191,6 +191,15 @@ export interface FollowUpInput {
    * 注入后以执行事实追加在该消息之后（`RunState.notify`），与消息同一位置持久化与投影。
    */
   facts?: string
+}
+
+/**
+ * 被用户的钩子（UserPromptSubmit）拒绝的跟进消息：正文不写入、不交给模型，`rejected` 以执行事实送达，
+ * 模型据此得知用户发送过一条未送达的消息及其原因。
+ */
+export interface RejectedFollowUp {
+  id: string
+  rejected: string
 }
 
 export interface LoopPersistence {

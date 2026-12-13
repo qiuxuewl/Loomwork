@@ -4,11 +4,12 @@
  */
 
 import type { WireToolCall } from '@qywork/ai'
-import type { AgentEvent, RunId } from '@qywork/core'
+import type { AgentEvent, RunId, ToolOutcomeWire } from '@qywork/core'
 import { recordAddress } from '../compaction.ts'
 import { openBatchBudget, tailRetain } from '../delivery.ts'
 import type { EventQueue } from '../event-queue.ts'
 import { drainUntil } from '../event-queue.ts'
+import { HookPort } from '../ports/hooks.ts'
 import { cycleFingerprint } from '../progress.ts'
 import {
   isParallelSafe,
@@ -115,6 +116,8 @@ export async function* executeCalls(
     originalIndexes.push(i)
   })
   const waves = planWaves(known, registry)
+  // 本批钩子的反馈与出错，按调用顺序；全部波次结束后作为一条执行事实交给模型，不插在同一批工具结果之间。
+  const hookNotes: string[] = []
 
   for (let waveIndex = 0; waveIndex < waves.length; waveIndex++) {
     const wave = waves[waveIndex]!
@@ -167,20 +170,20 @@ export async function* executeCalls(
         Promise.all(
           results.map(async (r) => {
             const started = Date.now()
-            // 必须在调用执行器之前写入「即将执行」时间戳：崩溃恢复以此区分未执行与执行状态不明的调用。
-            persist.markExecuting(r.stepId)
-            const outcome = await registry.execute(
-              r.call.name,
-              r.call.arguments,
+            const { outcome, notes } = await executeWithHooks(
+              registry,
+              r.call,
               withStep(ctx, input.runId, r.stepId, emitQueue, run),
+              () => persist.markExecuting(r.stepId),
             )
-            return { ...r, outcome, durationMs: Date.now() - started }
+            return { ...r, outcome, notes, durationMs: Date.now() - started }
           }),
         ),
       ),
     )
 
     for (const s of settled) {
+      hookNotes.push(...s.notes)
       const status = s.outcome.status === 'success' ? 'success' : 'failure'
       const recorded = persist.settleTool(
         s.stepId,
@@ -267,6 +270,8 @@ export async function* executeCalls(
 
   // 波次全部执行完毕后才能确定本单元末尾的 step seq，因此对整段重新标记一次。
   run.stampUnit(turn.unitStart)
+  // 位于重新标记之后：执行事实自成一个单元，与 `stalled` 的重复告警相同。
+  if (hookNotes.length) run.notify(hookNotes.join('\n\n'))
 
   // 重复无进展：调用或参数校验失败的结果重复且没有副作用，连续三个周期。
   // 判定在批次执行完毕之后进行，不在下发之前：提前中断会在 transcript 中留下
@@ -308,6 +313,54 @@ function withStep(
       queue.push({ type: 'tool.delta', runId, stepId: stepId as never, channel, delta })
     },
   }
+}
+
+/**
+ * 执行一次调用，前后各经过一次用户的钩子（`HookPort`）。
+ *
+ * 顺序：PreToolUse → 权限裁决（`registry.execute` 内）→ 执行 → PostToolUse。钩子在裁决之前，
+ * 两种权限模式下都执行；它只能拒绝，被它放行的调用仍经裁决，因此不能借钩子放开被裁决拒绝的调用。
+ * 被钩子拒绝的调用不写入「即将执行」时间戳（`markExecuting`）：它确定未执行，崩溃恢复不应记为执行状态不明。
+ * PostToolUse 只在执行器实际执行时调用：被拒绝的调用没有可供检查的执行结果。
+ */
+async function executeWithHooks(
+  registry: ToolRegistry,
+  call: WireToolCall,
+  ctx: ToolContext,
+  markExecuting: () => void,
+): Promise<{ outcome: ToolOutcomeWire; notes: string[] }> {
+  const hooks = ctx.port(HookPort)
+  const notes: string[] = []
+  if (hooks) {
+    const pre = await hooks.beforeTool({ toolName: call.name, args: call.arguments }, ctx.signal)
+    notes.push(...pre.notes)
+    if (pre.denied !== null) {
+      return {
+        outcome: {
+          status: 'failure',
+          executed: false,
+          message: pre.denied,
+          errorKind: 'hook_denied',
+        },
+        notes,
+      }
+    }
+  }
+  // 必须在调用执行器之前写入「即将执行」时间戳：崩溃恢复以此区分未执行与执行状态不明的调用。
+  markExecuting()
+  const outcome = await registry.execute(call.name, call.arguments, ctx)
+  if (hooks && outcome.executed) {
+    const post = await hooks.afterTool(
+      {
+        toolName: call.name,
+        args: call.arguments,
+        outcome: { status: outcome.status, message: outcome.message },
+      },
+      ctx.signal,
+    )
+    notes.push(...post.notes)
+  }
+  return { outcome, notes }
 }
 
 /**

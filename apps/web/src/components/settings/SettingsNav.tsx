@@ -2,6 +2,7 @@ import { For, type JSX } from 'solid-js'
 import { type SettingsPage, setSettingsPage, settingsPage } from '../../lib/store/index.ts'
 import {
   IconActivity,
+  IconBolt,
   IconBrain,
   IconCanvas,
   IconClock,
@@ -81,6 +82,7 @@ const GROUPS: Item[][] = [
       icon: IconPlug,
       desc: '为模型提供工具，全局安装对所有工作区生效',
     },
+    { id: 'hooks', label: '钩子', icon: IconBolt, desc: '对所有工作区生效，两种权限模式下都执行' },
     { id: 'schedules', label: '定时任务', icon: IconClock },
     { id: 'team', label: 'Agent Team', icon: IconUsers, desc: '多角色编排，作用域为当前工作区' },
   ],

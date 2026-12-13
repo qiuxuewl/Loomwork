@@ -2,11 +2,12 @@
 
 import { AgentLoop, type CompactionPort } from '@qywork/agent'
 import { estimateText, modelContextPolicy } from '@qywork/ai'
-import type { AgentEvent } from '@qywork/core'
+import type { AgentEvent, RunId } from '@qywork/core'
 import { getConversation, latestTodos } from '@qywork/store'
 import { redactSecrets } from '@qywork/tools'
 import { RuntimeCompaction } from '../../compaction.ts'
 import { collectSecrets, resolveModel } from '../../config.ts'
+import { submitPromptHooks } from '../../hooks/port.ts'
 import {
   instructionsPrompt,
   instructionsReminder,
@@ -19,6 +20,7 @@ import { RuntimeSink } from '../../sink.ts'
 import { makeSummarizer } from '../../summarizer.ts'
 import { withAttachments } from '../attachments.ts'
 import { loadExtensionTools } from '../extension-tools.ts'
+import { hookScope, isUserPrompt } from '../hooks.ts'
 import { makePersistence } from '../persistence.ts'
 import { makeToolContext } from '../tool-context.ts'
 import type { SessionState } from '../types.ts'
@@ -119,7 +121,10 @@ export async function* driveLoop(
 
   // 准备阶段收到的停止由对话循环在第一次请求之前判定，与轮次中途的停止同样以 user_interrupt 结束。
   // 不要在写入 run 行之前提前返回或抛出：用户消息不落库，界面上已显示的消息刷新后消失。
-  for await (const ev of makeLoop(session, ask, compaction).run({
+  for await (const ev of makeLoop(session, ask, compaction, {
+    runId: run.id,
+    promptNotes: ask.promptNotes,
+  }).run({
     runId: run.id,
     history,
     compactPercent,
@@ -164,11 +169,15 @@ export async function* driveLoop(
  *
  * 这与「ToolContext 每轮只创建一个」不冲突：该约束指一个 run 内部
  * 不能每个波次重建（会丢失读取文件的状态），run 之间重建是必需的。
+ *
+ * `prompted` 是本轮的 id 与 UserPromptSubmit 钩子附加的执行事实；缺省时（只装配、不运行的调用方）没有附加内容，
+ * 跟进消息的钩子按没有所属轮次执行。
  */
 export function makeLoop(
   session: SessionState,
   { target, adapter, conversationId, known, assignmentTable }: TurnPlan,
   compaction?: CompactionPort,
+  prompted?: { runId: RunId; promptNotes: readonly string[] },
 ): AgentLoop {
   // 能力段按已注册的工具名过滤：shell、任务派发、编排、外部工具都按通道注册。
   // 用户提示词每轮只读取一次：系统提示词中的一节、末尾的重申与每条消息提醒取自同一份正文。
@@ -180,7 +189,10 @@ export function makeLoop(
     instructionsPrompt(instructions),
   )
   const reminder = instructionsReminder(instructions)
-  const opening = runReminder(instructions)
+  // 钩子附加的上下文在前：它属于本条消息，每条消息提醒对每条消息都相同。
+  const opening = [...(prompted?.promptNotes ?? []), runReminder(instructions)]
+    .filter(Boolean)
+    .join('\n\n')
   const providerName = resolveModel(session.opts.config, target)?.provider
   return new AgentLoop({
     adapter,
@@ -196,7 +208,7 @@ export function makeLoop(
           },
         }
       : {}),
-    // 用户编写的每条消息提醒，每轮开始时附在用户消息之后；没有正文时不提供。
+    // 用户编写的每条消息提醒与钩子附加的上下文，每轮开始时附在用户消息之后；没有正文时不提供。
     ...(opening ? { runNotice: opening } : {}),
     ...(session.opts.followUps
       ? {
@@ -205,16 +217,32 @@ export function makeLoop(
             // 按注入顺序逐条比较：同一变化只随第一条消息告知，之后的消息以更新后的值为基准。
             const facts = taken.map((f) => changedContext(session, known, f.viewing))
             return Promise.all(
-              taken.map(async (f, i) => ({
-                id: f.id,
-                text: f.content,
-                content: f.attachments?.length
-                  ? await withAttachments(session.opts.workspaceRoot, f.content, f.attachments)
-                  : f.content,
-                ...(f.attachments?.length ? { attachments: f.attachments } : {}),
-                ...(f.origin ? { origin: f.origin } : {}),
-                ...(facts[i] ? { facts: facts[i] } : {}),
-              })),
+              taken.map(async (f, i) => {
+                // 注入运行中一轮的用户消息同样经过 UserPromptSubmit：否则把消息改为在运行中发送即可绕过钩子。
+                const checked = isUserPrompt(session, f.origin)
+                  ? await submitPromptHooks(
+                      hookScope(session, conversationId, prompted?.runId ?? null),
+                      f.content,
+                      session.opts.signal,
+                    )
+                  : { denied: null, notes: [] }
+                if (checked.denied !== null) {
+                  // 被拒绝的消息不写入、不交给模型；此时已无法向发送方报错，拒绝的事实交给模型，由模型在回复中告知用户。
+                  const rejected = `用户在本轮运行期间发送的一条消息被用户配置的 UserPromptSubmit 钩子拒绝，未送达：${checked.denied}`
+                  return { id: f.id, rejected: [rejected, facts[i]].filter(Boolean).join('\n\n') }
+                }
+                const notes = [facts[i], ...checked.notes].filter(Boolean).join('\n\n')
+                return {
+                  id: f.id,
+                  text: f.content,
+                  content: f.attachments?.length
+                    ? await withAttachments(session.opts.workspaceRoot, f.content, f.attachments)
+                    : f.content,
+                  ...(f.attachments?.length ? { attachments: f.attachments } : {}),
+                  ...(f.origin ? { origin: f.origin } : {}),
+                  ...(notes ? { facts: notes } : {}),
+                }
+              }),
             )
           },
         }
