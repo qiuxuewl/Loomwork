@@ -25,6 +25,7 @@ export {
   forkAt,
   forkConversation,
   interrupt,
+  isRewindPoint,
   isTurnMessage,
   loadConversations,
   loadConversationsOf,

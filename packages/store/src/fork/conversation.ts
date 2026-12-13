@@ -108,21 +108,27 @@ export function forkConversation(
     const root = pairs[0]!.target
     for (const r of runs) copyRun(store, refs, r, root.createdAt)
     /*
-     * 文件检查点随轮次复制，正文按哈希共享：副本撤回到复制而来的消息时，同样能还原该轮之前的文件。
+     * 文件检查点随轮次复制，正文按哈希共享：副本撤回到复制而来的消息时，同样能还原该轮之前的文件。段号即注入输入的 seq，随步骤原样复制。
      * 两条会话使用同一工作区，副本的还原写入的就是原会话所在的文件。按原记录顺序插入，最早的一条仍是最早。
      */
     for (const c of db
       .query<
-        { run_id: string; path: string; content_hash: string | null; captured_at: number },
+        {
+          run_id: string
+          segment: number
+          path: string
+          content_hash: string | null
+          captured_at: number
+        },
         [string]
       >(
-        `SELECT f.run_id,f.path,f.content_hash,f.captured_at FROM file_checkpoints f JOIN runs r ON r.id=f.run_id
+        `SELECT f.run_id,f.segment,f.path,f.content_hash,f.captured_at FROM file_checkpoints f JOIN runs r ON r.id=f.run_id
          WHERE r.conversation_id ${scope} ORDER BY f.captured_at,f.rowid`,
       )
       .all(members))
       db.query(
-        'INSERT INTO file_checkpoints (run_id,path,content_hash,captured_at) VALUES (?,?,?,?)',
-      ).run(refs.require(c.run_id), c.path, c.content_hash, c.captured_at)
+        'INSERT INTO file_checkpoints (run_id,segment,path,content_hash,captured_at) VALUES (?,?,?,?,?)',
+      ).run(refs.require(c.run_id), c.segment, c.path, c.content_hash, c.captured_at)
     for (const { source, target } of pairs) forkGoalChecks(store, source.id, target.id, refs.ids)
     // 文件变更按步骤的写入顺序折叠，父子轮次可能交错；勿按轮次分组写入。
     const stepOf = db.query<StepRow, [string]>('SELECT * FROM steps WHERE id=?')

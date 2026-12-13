@@ -21,6 +21,17 @@ import { readJson, type Store, writeJson } from '../db.ts'
 import type { StepRow } from '../rows.ts'
 import { hasImageBytes, storeToolImages } from '../tool-images.ts'
 
+/**
+ * 运行中注入当前轮次的用户输入：`kind='user'`、没有来源（回执）、不是执行事实（`notice`）的步骤。SQL 条件，列名不带表别名。
+ *
+ * 撤回点（`history-edit.ts`）与文件检查点的分段（`file-checkpoints.ts`）使用同一条件：两处不一致时，
+ * 撤回到注入点还原的文件不是该点的内容。payload 不是合法 JSON 时按没有这两个字段处理：对非法 JSON 调用
+ * `json_extract` 会使整条查询报错。
+ */
+export const INJECTED_INPUT_SQL = `kind = 'user'
+  AND json_extract(CASE WHEN json_valid(payload) THEN payload END, '$.origin') IS NULL
+  AND COALESCE(json_extract(CASE WHEN json_valid(payload) THEN payload END, '$.notice'), 0) = 0`
+
 export function appendStep(
   store: Store,
   input: {

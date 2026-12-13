@@ -611,6 +611,70 @@ test('撤回的确认框：有可还原的文件时给出「撤回对话并还�
 })
 
 /**
+ * 原始失败形状：运行中注入的输入（「调整方向」等）在会话流中是用户气泡，id 是步骤 id（`st_`），
+ * 撤回按钮只对 `ms_` 显示，该行没有「撤回并编辑」。修改后可撤回，正文放回输入框；分叉只对发起一轮的消息提供。
+ */
+test('运行中注入的输入：气泡提供「撤回并编辑」、不提供「从此处分叉」，撤回后正文放回输入框', async () => {
+  const store = await import('../lib/store/index.ts')
+  const { render } = await import('solid-js/web')
+  const { Transcript } = await import('./Transcript.tsx')
+  const workspaceBefore = store.workspace()
+  const apiBefore = store.client.api
+  const id = 'cv_rewind_injected'
+  const requested: { path: string; body?: unknown }[] = []
+  ;(store.client as unknown as { api: (p: string, i?: RequestInit) => Promise<unknown> }).api =
+    async (path, init) => {
+      requested.push(init?.body ? { path, body: JSON.parse(String(init.body)) } : { path })
+      if (path === `/api/conversations/${id}/rewind?messageId=st_injected`) return { files: 0 }
+      if (path === `/api/conversations/${id}/rewind`) {
+        return { ok: true, message: { content: '改成蓝色', attachments: [] } }
+      }
+      throw new Error('本用例只提供撤回接口')
+    }
+  const host = document.createElement('div')
+  document.body.append(host)
+  store.setState({ activeConversation: id, busyConversations: [], views: {} })
+  store.openView(id)
+  store.setState('views', id, 'transcript', [
+    { id: 'ms_1', kind: 'user', text: '做一个页面' },
+    { id: 'st_reply', kind: 'text', text: '先搭框架' },
+    { id: 'st_injected', kind: 'user', text: '改成蓝色' },
+  ] as never)
+  const dispose = render(() => <Transcript />, host as unknown as HTMLElement)
+  try {
+    const actions = (turn: string) =>
+      [
+        ...(host.querySelector(`[data-turn="${turn}"]`)?.querySelectorAll('.user-actions button') ??
+          []),
+      ].map((b) => b.getAttribute('aria-label'))
+    expect(actions('ms_1')).toEqual(['撤回并编辑', '从此处分叉'])
+    expect(actions('st_injected')).toEqual(['撤回并编辑'])
+
+    host
+      .querySelector('[data-turn="st_injected"]')!
+      .querySelector<HTMLButtonElement>('[aria-label="撤回并编辑"]')!
+      .click()
+    await until(() => host.querySelector('[role="alertdialog"]') !== null, '撤回的确认框打开')
+    expect(host.querySelector('.confirm-title')?.textContent).toBe('撤回到「改成蓝色」？')
+    host.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')[1]!.click()
+    await until(() => store.composerSeed() !== null, '正文放回输入框')
+    expect(store.composerSeed()).toEqual({ conversationId: id, text: '改成蓝色', attachments: [] })
+    expect(requested.slice(0, 2)).toEqual([
+      { path: `/api/conversations/${id}/rewind?messageId=st_injected` },
+      { path: `/api/conversations/${id}/rewind`, body: { messageId: 'st_injected' } },
+    ])
+  } finally {
+    dispose()
+    host.remove()
+    store.setPendingRewind(null)
+    store.setComposerSeed(null)
+    ;(store.client as unknown as { api: typeof apiBefore }).api = apiBefore
+    await resetStore()
+    store.setWorkspace(workspaceBefore)
+  }
+})
+
+/**
  * 原始失败形状：切换会话时先换为新会话、正文为空，首页历史返回后才显示，正文整屏消失一至数帧
  * （逐帧实测主区元素数 349 → 44 → 213）。离开的会话视图随即被移除，保留须使用切换前取得的正文。
  */
