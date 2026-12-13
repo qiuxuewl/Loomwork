@@ -86,6 +86,7 @@ export {
   observePreferences,
   preferencesError,
 } from './appearance/preferences.ts'
+export { conversationBoard, runningBackground, watchBoardDetail } from './board.ts'
 export {
   browserPresentation,
   browserReady,

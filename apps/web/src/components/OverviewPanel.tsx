@@ -1,10 +1,9 @@
 import type { ConversationBoardResponse } from '@qywork/core'
-import { createMemo, createResource, For, type JSX, Show } from 'solid-js'
+import { createMemo, For, type JSX, Show } from 'solid-js'
 import { collapseWorkflowItems } from '../lib/render-items.ts'
-import { createRefreshKey, loaded } from '../lib/resource.ts'
 import {
   canvasTitle,
-  client,
+  conversationBoard,
   ledgerRevision,
   openCliTab,
   openConversationTab,
@@ -13,6 +12,7 @@ import {
   stopBackgroundCommand,
   stopSubagent,
   transcript,
+  watchBoardDetail,
 } from '../lib/store/index.ts'
 import { IconCanvas, IconSpinner, IconUser } from './Icons.tsx'
 import { TodoList } from './TodoList.tsx'
@@ -22,35 +22,21 @@ type Subagent = ConversationBoardResponse['subagents'][number]
 /**
  * 右侧面板的概要页：当前会话的待办、画布、后台任务与子 agent，四组按此顺序纵向排列，空组不显示，全部为空时空白。
  *
- * 待办与后台任务读取实时快照（`state.todos`、`state.backgroundCommands`）；子 agent 与画布由
- * `/api/conversations/:id/board` 从账本读取。后两者没有推送：账本进度、本会话中已结束的工具调用数或
- * 任一会话的忙态变化时重新读取。子 agent 的派发与结束都改变其子会话的忙态，画布工具结束时已结束的调用数增加。
+ * 待办与后台任务读取实时快照（`state.todos`、`state.backgroundCommands`）；子 agent 与画布取自概要清单
+ * （`store/board.ts`），与输入区上方的运行计数同一份。显示期间另在账本进度与本会话中已结束的工具调用数变化时
+ * 重新读取：画布工具结束时已结束的调用数增加。
  *
- * 后台任务只在此处显示，不在输入框顶部另列：同一信息只显示一处。
+ * 后台任务的清单只在此处显示，输入区上方只显示运行中的数量：同一信息只显示一处。
  */
 export function OverviewPanel() {
-  const revision = () =>
+  watchBoardDetail(() =>
     [
       ledgerRevision(),
       transcript().filter((i) => i.kind === 'tool' && i.status !== 'running').length,
-      state.busyConversations.join(','),
-    ].join('|')
-  const key = createRefreshKey(() => state.activeConversation, revision)
-  // 结果带上所属会话：切换会话后、新结果到达之前，资源仍保留上一会话的值，按会话核对后才显示。
-  const [board] = createResource(key, async (k) =>
-    k.scope === null
-      ? null
-      : {
-          scope: k.scope,
-          ...(await client.api<ConversationBoardResponse>(`/api/conversations/${k.scope}/board`)),
-        },
+    ].join('|'),
   )
-  const current = createMemo(() => {
-    const b = loaded(board)
-    return b && b.scope === state.activeConversation ? b : null
-  })
-  const subagents = () => current()?.subagents ?? []
-  const canvases = () => current()?.canvases ?? []
+  const subagents = () => conversationBoard()?.subagents ?? []
+  const canvases = () => conversationBoard()?.canvases ?? []
 
   return (
     <div class="overview-panel">
