@@ -691,12 +691,6 @@ export {
 } from './protocol/native-desktop.ts'
 // 两条宿主连接共用的凭据头
 export { NATIVE_HOST_KEY_HEADER } from './protocol/native-host.ts'
-// 会话全文搜索的响应：store 的查询、server 的接口与侧栏的搜索面板共用
-export {
-  type ConversationSearchHit,
-  type ConversationSearchResponse,
-  SEARCH_MIN_CHARS,
-} from './protocol/search.ts'
 // 模型在一轮之中向用户提出的带选项问题与回答（`ask_user`）
 export {
   ASK_USER_TOOL,
@@ -712,6 +706,12 @@ export {
   type QuestionResult,
   type UserQuestion,
 } from './protocol/questions.ts'
+// 会话全文搜索的响应：store 的查询、server 的接口与侧栏的搜索面板共用
+export {
+  type ConversationSearchHit,
+  type ConversationSearchResponse,
+  SEARCH_MIN_CHARS,
+} from './protocol/search.ts'
 // 客户端 → 服务端的指令、握手与配对
 export {
   type BrowserCapability,
