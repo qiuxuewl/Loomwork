@@ -239,7 +239,7 @@ export function serve(opts: ServeOptions) {
     opts.store,
   )
   // 等待回答的问题同样只在进程内：等待与提问的那一轮同生命期。
-  const questions = new QuestionTable()
+  const questions = new QuestionTable({ bus, store: opts.store })
   // 画布的写入与画布上的生成仅经由此实例；事件不带会话 id，推送给所有客户端。
   // 使用对话模型的类别（art、text）参数表与指代写法是固定的，不查生成目录；模型须配置在接口下，与生成时同一判定（`resolveChatModel`）。
   const canvas = new CanvasService({

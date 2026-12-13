@@ -3,7 +3,8 @@
  *
  * 覆盖范围：`questions/table.ts` 的等待表、`commands/questions.ts` 的 `question.answer`、`commands/messages.ts` 在等待回答时
  * 把消息作为回答、`run-control.ts` 只为顶层会话提供提问端口，以及 `tools/src/ask/tool.ts` 经真实的对话循环执行：
- * 回答作为工具结果进入下一次请求、问题与回答写入 step、停止使等待以中断结束、子 agent 的工具表中没有 `ask_user`。
+ * 回答作为工具结果进入下一次请求、问题与回答写入 step、停止使等待以中断结束、子 agent 的工具表中没有 `ask_user`、
+ * 问题开始等待时发布需要用户关注的事项。
  *
  * 使用真实链路的原因：易出错的是装配：回答是否回到同一轮的下一次请求、等待期间发送的消息是否被当作回答而不是排入
  * 一个本轮不会再取出的队列、停止之后卡片是否仍显示为可作答。
@@ -130,7 +131,7 @@ beforeAll(async () => {
   bus = new EventBus()
   subagents = new SubagentRegistry()
   runs = new RunManager(store, bus, subagents)
-  questions = new QuestionTable()
+  questions = new QuestionTable({ bus, store })
   config = {
     active: { provider: 'fake', model: 'deepseek-v4-flash' },
     providers: {
@@ -292,6 +293,37 @@ describe('提问、回答与继续', () => {
         },
       },
     })
+    await idle(cv)
+  }, 60_000)
+
+  test('问题开始等待回答时发布需要用户关注的事项：原因为等待用户回复，正文为第一个问题', async () => {
+    const cv = conversation()
+    script = [callTurn('call_ask', 'ask_user', { questions: [DB, FEATURES] }), textTurn('好的。')]
+    void startRun(cv, '搭一个后台', undefined, deps())
+    const stepId = await asked(cv)
+    // 该事件推送给所有客户端，信封不带会话 id，按事件中的会话 id 筛选。
+    const awaiting = () =>
+      events
+        .map((f) => f.event)
+        .filter(
+          (e): e is Extract<AgentEvent, { type: 'conversation.attention' }> =>
+            e.type === 'conversation.attention' && e.conversationId === cv,
+        )
+        .filter((e) => e.reason === 'awaiting_user')
+    await until(() => awaiting().length > 0, '发布等待用户回复', WAIT)
+    expect(awaiting()).toHaveLength(1)
+    expect(awaiting()[0]).toMatchObject({ conversationId: cv, detail: '用哪种数据库？' })
+
+    await handleCommand(
+      {
+        type: 'question.answer',
+        conversationId: cv,
+        stepId,
+        answers: [{ selected: [0] }, { selected: [0] }],
+      },
+      { ...deps(), ws: socket().ws },
+    )
+    await finished(cv)
     await idle(cv)
   }, 60_000)
 

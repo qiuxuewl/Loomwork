@@ -5,6 +5,7 @@
  * 收尾把该 step 写为中断（`settleRunningSteps`），界面的卡片转为只读。问题与回答本身写在该 step 的参数与结果中。
  *
  * 每个会话至多一个：同一会话同时只有一轮，且 `ask_user` 不与其他调用并行。
+ * 问题开始等待时发布需要用户关注的事项（`awaiting_user`，正文为第一个问题），窗口不在前台时界面据此显示系统通知。
  */
 
 import type {
@@ -15,7 +16,10 @@ import type {
   UserQuestion,
 } from '@qywork/core'
 import { answerProblem } from '@qywork/core'
+import type { Store } from '@qywork/store'
 import type { AskUserPort } from '@qywork/tools'
+import { raiseAttention } from '../attention/attention.ts'
+import type { EventBus } from '../bus.ts'
 
 interface Waiting {
   stepId: string
@@ -28,6 +32,8 @@ export type AnswerRefusal = { reason: 'conflict' | 'invalid_payload'; message: s
 
 export class QuestionTable {
   private readonly waiting = new Map<ConversationId, Waiting>()
+
+  constructor(private readonly deps: { bus: EventBus; store: Store }) {}
 
   /** 本会话的提问端口。只提供给顶层会话（`run-control.ts` 的 `topLevelPorts`）。 */
   portFor(conversationId: ConversationId): AskUserPort {
@@ -92,6 +98,10 @@ export class QuestionTable {
           this.waiting.delete(conversationId)
           resolve(reply)
         },
+      })
+      raiseAttention(this.deps, conversationId, {
+        reason: 'awaiting_user',
+        detail: input.questions[0]?.question ?? null,
       })
     })
   }
