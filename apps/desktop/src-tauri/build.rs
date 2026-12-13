@@ -40,6 +40,7 @@ const APP_COMMANDS: &[&str] = &[
     "pet_box_place",
     "pet_open_main",
     "system_notify",
+    "window_set_zoom",
 ];
 
 /// computer-host worker 的 `externalBin` 条目名。打包时查找

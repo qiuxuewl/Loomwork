@@ -105,6 +105,7 @@ export interface ViewRect {
  * 宿主按物理像素放置子视图：传入 CSS 像素会按子视图 HWND 的 DPI 再缩放一次，
  * 在 100% 以外的显示缩放下位置与尺寸均会偏移。坐标原点是窗口客户区左上角，
  * 而主界面的 WebView 铺满客户区，因此 DOM 的视口坐标即客户区坐标。
+ * `dpr` 取 `devicePixelRatio`，它含显示缩放与界面缩放（`store/appearance/zoom.ts`）两者，不要再乘以界面缩放的比例。
  */
 export function viewRect(
   rect: { left: number; top: number; width: number; height: number },

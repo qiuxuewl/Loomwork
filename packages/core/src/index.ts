@@ -45,14 +45,14 @@ export {
   parsePetPack,
   petFrameFiles,
 } from './domain/appearance/pet.ts'
-// 界面偏好：主题、字体大小与跟进处理方式。界面偏好接口与界面共用
+// 界面偏好：主题、界面缩放与跟进处理方式。界面偏好接口与界面共用
 export {
   DEFAULT_UI_PREFERENCES,
-  FONT_SCALE_RANGE,
   type FollowUpMode,
   mergeUiPreferences,
   parseUiPreferences,
   type ThemePref,
+  UI_ZOOM_RANGE,
   type UiPreferences,
   type UiPreferencesEntry,
 } from './domain/appearance/preferences.ts'

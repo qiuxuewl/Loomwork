@@ -42,6 +42,7 @@ mod updater;
 #[cfg(desktop)]
 mod window_state;
 mod ws;
+mod zoom;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -838,6 +839,7 @@ pub fn run() {
             pet::pet_box_place,
             pet::pet_open_main,
             notify::system_notify,
+            zoom::window_set_zoom,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

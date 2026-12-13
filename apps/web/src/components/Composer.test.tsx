@@ -781,7 +781,7 @@ describe('系统拖入的文件', () => {
       },
     }
     const realFetch = globalThis.fetch
-    store.installShellDrop(window)
+    store.installShellDrop(window, () => 1)
     store.setState({ activeConversation: 'cv_drop_paths' })
     const { dispose, host, textarea } = await mountComposer(false)
     try {

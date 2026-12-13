@@ -1,5 +1,5 @@
 /**
- * 界面偏好：主题、字体大小与跟进处理方式的格式与校验。
+ * 界面偏好：主题、界面缩放与跟进处理方式的格式与校验。
  *
  * 不变量：
  * - 只有一份，保存在电脑上；本机窗口、远程打开的界面与手机读写同一份，一端修改后其余各端随之变化。
@@ -21,13 +21,14 @@ export const THEME_PREFS: readonly ThemePref[] = ['system', 'light', 'dark']
 export const FOLLOW_UP_MODES: readonly FollowUpMode[] = ['queue', 'steer']
 
 /**
- * 字体大小相对默认字号的比例范围。只放大文字：图标、间距与各栏的宽度不变，
- * 比例较大时固定宽度的区域（左栏、输入区的模型名）以省略号截断较长的文字。
+ * 界面缩放（`fontScale` 字段）的比例范围：桌面外壳的主窗口整页缩放，文字、方框、图标与间距一起变化。
+ * 外壳的 `window_set_zoom`（`apps/desktop/src-tauri/src/zoom.rs` 的 `ZOOM_RANGE`）按同一范围校验，修改时两处一并修改。
  */
-export const FONT_SCALE_RANGE = [0.9, 2] as const
+export const UI_ZOOM_RANGE = [0.9, 2] as const
 
 export interface UiPreferences {
   theme: ThemePref
+  /** 界面缩放的比例。字段名是已落盘的历史名称，不改。 */
   fontScale: number
   followUpMode: FollowUpMode
 }
@@ -59,7 +60,7 @@ export function parseUiPreferences(raw: unknown): Parsed<UiPreferences> {
   if (!THEME_PREFS.includes(o.theme as ThemePref)) {
     return { ok: false, error: `theme 必须是 ${THEME_PREFS.join('、')} 之一` }
   }
-  const [min, max] = FONT_SCALE_RANGE
+  const [min, max] = UI_ZOOM_RANGE
   const scale = o.fontScale
   if (typeof scale !== 'number' || !Number.isFinite(scale) || scale < min || scale > max) {
     return { ok: false, error: `fontScale 必须是 ${min} 到 ${max} 之间的数值` }

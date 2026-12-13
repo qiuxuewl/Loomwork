@@ -1,7 +1,8 @@
 /**
  * 覆盖 `appearance/preferences.ts` 与 `events/global.ts` 中 `preferences.changed` 的条目：
  * 本端没有记录时连接后采用电脑上的界面偏好；另一端保存后推送的内容直接应用；修改立即应用、停顿后只提交改动的字段，
- * 期间推送的结果不应用；提交失败时显示原因并回到电脑上的值；电脑上从未保存时以本端的值作为初值写入。
+ * 期间推送的结果不应用；提交失败时显示原因并回到电脑上的值；电脑上从未保存时以本端的值作为初值写入；
+ * 界面缩放在浏览器中只记录取值，在桌面外壳中修改与推送都经外壳的 `window_set_zoom` 设置主窗口的缩放比例。
  *
  * 用例共用模块状态，按顺序执行。
  */
@@ -40,7 +41,7 @@ afterAll(async () => {
 
 const root = () => document.documentElement
 
-test('本端没有记录时，连接就绪后采用电脑上的主题、字体大小与跟进处理方式，并写入本机记录', async () => {
+test('本端没有记录时，连接就绪后采用电脑上的主题、界面缩放与跟进处理方式，并写入本机记录', async () => {
   expect(store.theme()).toBe('system')
   store.setState('connection', 'connecting')
   const stop = store.observePreferences()
@@ -48,8 +49,7 @@ test('本端没有记录时，连接就绪后采用电脑上的主题、字体�
     store.setState('connection', 'ready')
     await until(() => store.theme() === 'dark', '采用电脑上的主题')
     expect(root().getAttribute('data-theme')).toBe('dark')
-    expect(store.fontScale()).toBe(1.2)
-    expect(root().style.getPropertyValue('--font-scale')).toBe('1.2')
+    expect(store.uiZoom()).toBe(1.2)
     expect(store.followUpMode()).toBe('steer')
     expect(localStorage.getItem('qywork.theme')).toBe('dark')
     expect(localStorage.getItem('qywork.fontScale')).toBe('1.2')
@@ -66,8 +66,7 @@ test('另一端保存后推送的内容直接应用', () => {
   store.applyEvent({ seq: 1, at: 0, event: { type: 'preferences.changed', preferences } } as never)
   expect(store.theme()).toBe('light')
   expect(root().getAttribute('data-theme')).toBe('light')
-  expect(store.fontScale()).toBe(1)
-  expect(root().style.getPropertyValue('--font-scale')).toBe('')
+  expect(store.uiZoom()).toBe(1)
   expect(store.followUpMode()).toBe('queue')
 })
 
@@ -81,7 +80,7 @@ test('修改立即应用，停顿后只提交改动的字段一次；期间推�
   try {
     store.editPreferences({ fontScale: 1.1 })
     store.editPreferences({ fontScale: 1.15 })
-    expect(store.fontScale()).toBe(1.15)
+    expect(store.uiZoom()).toBe(1.15)
     store.applyEvent({
       seq: 2,
       at: 0,
@@ -90,14 +89,14 @@ test('修改立即应用，停顿后只提交改动的字段一次；期间推�
         preferences: { theme: 'light', fontScale: 1, followUpMode: 'queue' },
       },
     } as never)
-    expect(store.fontScale()).toBe(1.15)
+    expect(store.uiZoom()).toBe(1.15)
     jest.advanceTimersByTime(300)
     expect(server.puts).toEqual([{ fontScale: 1.15 }])
   } finally {
     jest.useRealTimers()
   }
   await until(() => store.followUpMode() === 'steer', '采用提交后电脑上的结果')
-  expect(store.fontScale()).toBe(1.15)
+  expect(store.uiZoom()).toBe(1.15)
 })
 
 test('提交失败时显示原因，本端回到电脑上的值', async () => {
@@ -127,5 +126,41 @@ test('电脑上从未保存时，连接后以本端的值作为初值写入', as
     expect(store.preferencesError()).toBeNull()
   } finally {
     stop()
+  }
+})
+
+test('桌面外壳中，界面缩放的修改与推送都经外壳命令设置主窗口的缩放比例；其余字段的修改不调用外壳', async () => {
+  const calls: { cmd: string; args: unknown }[] = []
+  const g = globalThis as Record<string, unknown>
+  g.__TAURI_INTERNALS__ = {
+    metadata: { currentWebview: { label: 'main' } },
+    invoke: async (cmd: string, args: unknown) => {
+      calls.push({ cmd, args })
+    },
+  }
+  try {
+    store.editPreferences({ fontScale: 1.35 })
+    await until(() => calls.length === 1, '修改交给外壳')
+    expect(calls).toEqual([{ cmd: 'window_set_zoom', args: { factor: 1.35 } }])
+    await until(() => server.entry.preferences.fontScale === 1.35, '修改已保存')
+
+    const preferences: UiPreferences = { ...server.entry.preferences, fontScale: 1.8 }
+    store.applyEvent({
+      seq: 3,
+      at: 0,
+      event: { type: 'preferences.changed', preferences },
+    } as never)
+    await until(() => calls.length === 2, '推送交给外壳')
+    expect(calls[1]).toEqual({ cmd: 'window_set_zoom', args: { factor: 1.8 } })
+
+    store.applyEvent({
+      seq: 4,
+      at: 0,
+      event: { type: 'preferences.changed', preferences: { ...preferences, theme: 'dark' } },
+    } as never)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(calls).toHaveLength(2)
+  } finally {
+    delete g.__TAURI_INTERNALS__
   }
 })

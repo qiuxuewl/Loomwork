@@ -137,13 +137,14 @@ function dropPaths(paths: string[] | undefined, pos: { x: number; y: number } | 
 
 /**
  * 外壳给出的落点单位随平台不同，事件类型虽标注为物理像素：Windows 上是客户区的物理像素，
- * macOS 与 Linux 上是视图坐标，即 CSS 像素。不要在后两者上除以 `devicePixelRatio`：Retina 屏上比例为 2，
- * 落点坐标减半，落到输入区与画布之外。Windows 上每次事件读取当前比例，适配跨屏移动和页面缩放。
+ * macOS 与 Linux 上是视图坐标，即 CSS 像素乘以界面缩放的比例（`zoom`，见 `appearance/zoom.ts`）。
+ * 不要在后两者上除以 `devicePixelRatio`：Retina 屏上比例为 2，落点坐标减半，落到输入区与画布之外。
+ * Windows 上每次事件读取当前的 `devicePixelRatio`，它含显示缩放与界面缩放，适配跨屏移动与缩放变化。
  */
-function dropClientPosition(position: { x: number; y: number } | undefined) {
+function dropClientPosition(position: { x: number; y: number } | undefined, zoom: number) {
   if (!position) return
   const physical = /^Win/.test(globalThis.navigator?.platform ?? '')
-  const scale = physical ? (globalThis.devicePixelRatio ?? 1) : 1
+  const scale = physical ? (globalThis.devicePixelRatio ?? 1) : zoom
   return { x: position.x / scale, y: position.y / scale }
 }
 
@@ -181,7 +182,8 @@ function editable(target: EventTarget | null): boolean {
 }
 
 /**
- * 注册系统拖放的监听，启动时调用一次。只在桌面外壳中注册：系统拖放只经外壳到达；手机与浏览器中的界面在此处
+ * 注册系统拖放的监听，启动时调用一次。`zoom` 返回当前界面缩放的比例，用于换算落点；本模块是叶子模块，不导入它。
+ * 只在桌面外壳中注册：系统拖放只经外壳到达；手机与浏览器中的界面在此处
  * 监听外壳事件会得到三个无人处理的拒绝。
  *
  * HTML5 事件只在外壳不截获拖放时到达（见 `DropSink`），在窗口的捕获阶段处理：
@@ -190,18 +192,18 @@ function editable(target: EventTarget | null): boolean {
  * - 拖入的文字落在可编辑元素上时交给元素与浏览器的默认处理；其余落下取消默认处理：WebView2 对拖入的文件与链接的
  *   默认处理是在当前页打开它，主窗口的界面随之被替换。因此必须在启动时注册，不要推迟到接收方登记时。
  */
-export function installShellDrop(win: Window): void {
+export function installShellDrop(win: Window, zoom: () => number): void {
   if (dropWired || !isDesktopShell()) return
   dropWired = true
   type DropPayload = { paths?: string[]; position?: { x: number; y: number } }
   void tauriListen<DropPayload>('tauri://drag-over', (pl) => {
-    hoverDropSinks(dropClientPosition(pl.position) ?? null)
+    hoverDropSinks(dropClientPosition(pl.position, zoom()) ?? null)
   })
   void tauriListen<DropPayload>('tauri://drag-leave', () => {
     hoverDropSinks(null)
   })
   void tauriListen<DropPayload>('tauri://drag-drop', (pl) =>
-    dropPaths(pl.paths, dropClientPosition(pl.position)),
+    dropPaths(pl.paths, dropClientPosition(pl.position, zoom())),
   )
   void tauriListen<DropPayload>(FILE_DROP_EVENT, (pl) => dropPaths(pl.paths, pl.position))
 

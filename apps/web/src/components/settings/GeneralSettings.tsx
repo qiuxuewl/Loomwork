@@ -2,7 +2,6 @@ import {
   COMPACT_PERCENT_STEP,
   COMPACT_TIERS,
   type CompactTier,
-  FONT_SCALE_RANGE,
   type FollowUpMode,
   IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
   IDLE_COMPACTION_MIN_TOKENS_MAX,
@@ -20,7 +19,6 @@ import {
   editPreferences,
   ensureModelCatalog,
   followUpMode,
-  fontScale,
   isDesktopShell,
   modelName,
   personalizationError,
@@ -56,6 +54,7 @@ import { PersonalizationDialog } from './PersonalizationDialog.tsx'
 import { PetPicker } from './PetPicker.tsx'
 import { PathRow, Row } from './Row.tsx'
 import { UpdateSettings } from './UpdateSettings.tsx'
+import { ZoomRow } from './ZoomRow.tsx'
 
 const THEMES: { id: ThemePref; label: string }[] = [
   { id: 'system', label: '跟随系统' },
@@ -342,29 +341,7 @@ export function GeneralSettings() {
               </For>
             </div>
           </Row>
-          <Row label="字体大小">
-            <div class="personal-slider">
-              <input
-                type="range"
-                aria-label="字体大小"
-                min={FONT_SCALE_RANGE[0] * 100}
-                max={FONT_SCALE_RANGE[1] * 100}
-                step={1}
-                value={Math.round(fontScale() * 100)}
-                onInput={(e) => {
-                  // 拖动中即时应用。字体变化使本行上方各行的高度变化，按滑块的位移滚动设置页，
-                  // 滑块在拖动过程中保持在指针下。
-                  const input = e.currentTarget
-                  const top = input.getBoundingClientRect().top
-                  editPreferences({ fontScale: Number(input.value) / 100 })
-                  input
-                    .closest('.settings-scroll')
-                    ?.scrollBy(0, input.getBoundingClientRect().top - top)
-                }}
-              />
-              <span class="personal-slider-value">{Math.round(fontScale() * 100)}%</span>
-            </div>
-          </Row>
+          <ZoomRow />
           {/* 个性化的编辑控件较多，放在弹窗中（`PersonalizationDialog`），本页只显示是否已修改。 */}
           <Row label="个性化">
             <button class="btn-ghost sm" type="button" onClick={() => setPersonalOpen(true)}>

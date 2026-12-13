@@ -1,6 +1,6 @@
 /**
  * 覆盖 `store/shell.ts`：只有外壳界面窗口按桌面端运行；外壳拖放与从文件树拖出的文件按落点交给命中的接收方，悬停状态广播给全部接收方，注销后不再接收；
- * 落点在 Windows 上按物理像素换算，在 macOS 与 Linux 上即 CSS 像素；外壳不截获拖放时，页面把 HTML5 拖放中的文件交给外壳，
+ * 落点在 Windows 上按物理像素换算，在 macOS 与 Linux 上按界面缩放的比例换算为 CSS 像素；外壳不截获拖放时，页面把 HTML5 拖放中的文件交给外壳，
  * 外壳送回的路径按页面给出的落点分发，其余落下取消默认处理。
  */
 
@@ -77,7 +77,7 @@ describe('只有外壳界面窗口按桌面端运行', () => {
       )
       expect(isDesktopShell()).toBe(false)
       await expect(tauriInvoke('remember_workspace')).rejects.toThrow('该功能仅在桌面端可用')
-      installShellDrop(new EventTarget() as unknown as Window)
+      installShellDrop(new EventTarget() as unknown as Window, () => 1)
       const dispose = registerDropSink({
         hit: () => false,
         over: () => {},
@@ -105,6 +105,8 @@ describe('只有外壳界面窗口按桌面端运行', () => {
 
 /** 页面窗口的桩：只承载事件监听。 */
 const page = new EventTarget()
+/** 界面缩放的比例，经 `installShellDrop` 的参数读取。 */
+let pageZoom = 1
 
 /**
  * HTML5 拖放事件。`types` 中含 `Files` 即拖动的内容含文件，与浏览器相同。`stopped` 记录是否停止了传播：
@@ -136,7 +138,7 @@ const dragEvent = (
 describe('外壳拖放分发', () => {
   beforeAll(async () => {
     const { installShellDrop } = await import('./shell.ts')
-    installShellDrop(page as unknown as Window)
+    installShellDrop(page as unknown as Window, () => pageZoom)
   })
 
   test('拖放交给落点所在区域的接收方；悬停状态广播给全部接收方；注销后不再接收', async () => {
@@ -367,10 +369,12 @@ describe('外壳拖放分发', () => {
     },
   )
 
+  /** `devicePixelRatio` 已含界面缩放的比例，不再除以界面缩放的比例。 */
   test('Windows 上跨屏或页面缩放变化后，悬停与松开使用各自事件发生时的缩放比例', async () => {
     const { registerDropSink } = await import('./shell.ts')
     setPlatform('Win32')
     setPixelRatio(1)
+    pageZoom = 2
     const received: { x: number; y: number }[] = []
     let hovered = false
     const unregister = registerDropSink({
@@ -397,17 +401,27 @@ describe('外壳拖放分发', () => {
       fire('tauri://drag-drop', { paths: ['C:/missing-position.png'] })
       expect(received).toHaveLength(1)
     } finally {
+      pageZoom = 1
       unregister()
     }
   })
 
-  /** 原始失败形状：Retina 屏上落点按物理像素再除以 2，拖到输入框与画布上的文件全部落空。 */
-  test.each(['MacIntel', 'Linux x86_64'])(
-    '平台为 %s 时落点即 CSS 像素，缩放为 2 时输入框与画布接收拖放',
-    async (platform) => {
+  /**
+   * 原始失败形状：Retina 屏上落点按物理像素再除以 2，拖到输入框与画布上的文件全部落空。
+   * 界面缩放后视图坐标是 CSS 像素乘以缩放比例：不换算时 150% 下拖到输入框的文件落到右下方的区域之外。
+   */
+  test.each([
+    ['MacIntel', 1],
+    ['Linux x86_64', 1],
+    ['MacIntel', 1.5],
+    ['Linux x86_64', 2],
+  ])(
+    '平台为 %s、界面缩放为 %p 时落点按缩放比例换算，屏幕缩放为 2 时输入框与画布接收拖放',
+    async (platform, zoom) => {
       const { registerDropSink } = await import('./shell.ts')
       setPlatform(platform)
       setPixelRatio(2)
+      pageZoom = zoom
       const received: { target: string; pos: { x: number; y: number } }[] = []
       const regions = [
         { target: 'composer', left: 200, top: 600, right: 900, bottom: 750 },
@@ -422,13 +436,20 @@ describe('外壳拖放分发', () => {
         }),
       )
       try {
-        fire('tauri://drag-drop', { paths: ['/Users/a/a.png'], position: { x: 500, y: 675 } })
-        fire('tauri://drag-drop', { paths: ['/Users/a/b.png'], position: { x: 1100, y: 400 } })
+        fire('tauri://drag-drop', {
+          paths: ['/Users/a/a.png'],
+          position: { x: 500 * zoom, y: 675 * zoom },
+        })
+        fire('tauri://drag-drop', {
+          paths: ['/Users/a/b.png'],
+          position: { x: 1100 * zoom, y: 400 * zoom },
+        })
         expect(received).toEqual([
           { target: 'composer', pos: { x: 500, y: 675 } },
           { target: 'canvas', pos: { x: 1100, y: 400 } },
         ])
       } finally {
+        pageZoom = 1
         for (const dispose of unregister) dispose()
       }
     },

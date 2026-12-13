@@ -50,8 +50,6 @@ export {
   stopSubagent,
   type TeamRoleRow,
 } from './actions.ts'
-export { fontScale, initFontScale } from './appearance/font-scale.ts'
-export { bindFontZoom } from './appearance/font-zoom.ts'
 export {
   currentPersonalization,
   editPersonalization,
@@ -87,6 +85,8 @@ export {
   observePreferences,
   preferencesError,
 } from './appearance/preferences.ts'
+export { initUiZoom, uiZoom } from './appearance/zoom.ts'
+export { bindZoomKeys } from './appearance/zoom-keys.ts'
 export { conversationBoard, runningBackground, watchBoardDetail } from './board.ts'
 export {
   browserPresentation,
