@@ -150,6 +150,14 @@ export {
   watchViewing,
 } from './panel-share.ts'
 export {
+  openSearchHit,
+  SEARCH_LIMIT,
+  searchConversations,
+  searchOpen,
+  setSearchOpen,
+  takeReveal,
+} from './search.ts'
+export {
   archiveWorkspaceChats,
   attachmentBlobUrl,
   type ConfigPayload,

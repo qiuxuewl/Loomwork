@@ -1,6 +1,14 @@
-import { createComputed, createEffect, createSignal, on, onCleanup, onMount } from 'solid-js'
+import {
+  createComputed,
+  createEffect,
+  createMemo,
+  createSignal,
+  on,
+  onCleanup,
+  onMount,
+} from 'solid-js'
 import { readSession, writeSession } from '../../lib/session.ts'
-import { loadOlderConversation, viewOf } from '../../lib/store/index.ts'
+import { loadOlderConversation, takeReveal, viewOf } from '../../lib/store/index.ts'
 
 /**
  * 本次页面加载中已恢复过滚动位置的会话。每个会话只恢复一次：面板放大后还原时正文重新挂载，
@@ -172,16 +180,9 @@ export function createConversationScroll(conversationId: () => string | null) {
       if (!(await loadOlderConversation(id))) return
     }
   }
-  createEffect(() => {
-    const id = conversationId()
-    if (!id || scrollRestored.has(id) || viewOf(id).history.loading !== null) return
-    scrollRestored.add(id)
-    const gap = readSession<number>(scrollKey(id))
-    if (gap) void restoreGap(id, gap)
-  })
 
   /**
-   * 把指定 id 的用户输入定位到视口顶部（留 16px），并停止跟随底部。
+   * 把指定 id 的用户输入（`data-turn`）或模型正文（`data-step`）定位到视口顶部（留 16px），并停止跟随底部。
    *
    * 该条尚未加载时逐页加载更早的记录，直到它出现在会话流中；加载失败或已到最早一页仍未出现时不滚动。
    *
@@ -193,20 +194,20 @@ export function createConversationScroll(conversationId: () => string | null) {
    * 用户在动画期间滚动（滚轮、滚动键、拖动滚动条、触摸）时动画终止，位置交还用户。
    */
   let revealRun = 0
-  const userRow = (id: string) =>
-    [...scroller.querySelectorAll<HTMLElement>('.row.user[data-turn]')].find(
-      (el) => el.dataset.turn === id,
+  const rowOf = (id: string) =>
+    [...scroller.querySelectorAll<HTMLElement>('.row.user[data-turn], .row[data-step]')].find(
+      (el) => (el.dataset.turn ?? el.dataset.step) === id,
     )
   const reveal = async (id: string) => {
     setPinned(false)
     scrollIntent = 0
     const run = ++revealRun
     const conversation = conversationId()
-    let found = userRow(id)
+    let found = rowOf(id)
     while (!found && conversation) {
       if (!(await loadOlderConversation(conversation))) return
       if (run !== revealRun || conversationId() !== conversation) return
-      found = userRow(id)
+      found = rowOf(id)
     }
     if (!found) return
     const row = found
@@ -234,13 +235,36 @@ export function createConversationScroll(conversationId: () => string | null) {
   }
 
   /*
+   * 打开搜索结果时定位到命中的那一条（`openSearchHit`），不恢复刷新前的位置：两者都改写滚动位置，后执行的一方生效。
+   * 首页历史读取完成之后才取走请求，该条在首页之外时由 `reveal` 逐页加载。
+   */
+  createEffect(() => {
+    const id = conversationId()
+    if (!id || viewOf(id).history.loading !== null) return
+    const target = takeReveal(id)
+    if (target) {
+      scrollRestored.add(id)
+      void reveal(target)
+      return
+    }
+    if (scrollRestored.has(id)) return
+    scrollRestored.add(id)
+    const gap = readSession<number>(scrollKey(id))
+    if (gap) void restoreGap(id, gap)
+  })
+
+  /*
    * 换为另一条会话时恢复跟随底部，并清除上一条会话留下的滚动意图与定位动画：这些状态属于上一条会话的阅读位置，
    * 保留时新会话停在切换前的滚动位置，运行中新增的内容位于视口下方。
    * 首次显示时恢复刷新前位置的 effect 在本计算之后执行，仍按记录关闭跟随。
+   *
+   * 按 id 去重（`createMemo`）：调用方传入的取值函数在同一会话整段替换正文时也会通知（`Transcript` 的 `createHeld`
+   * 不比较新旧值），加载更早一页即是如此。不去重时本计算把视口写回底部，并终止正在逐页加载的定位（`reveal`）。
    */
+  const shownConversation = createMemo(conversationId)
   createComputed(
     on(
-      conversationId,
+      shownConversation,
       () => {
         revealRun++
         scrollIntent = 0

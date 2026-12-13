@@ -32,6 +32,7 @@ import { handleProbeApi } from './probe.ts'
 import { handlePullApi } from './pull.ts'
 import { handleRenderApi } from './render.ts'
 import { handleSchedulesApi } from './schedules.ts'
+import { handleSearchApi } from './search.ts'
 import { handleSquareApi } from './square.ts'
 import { handleTeamApi } from './team.ts'
 import type { ApiDeps, ApiHandler, ApiRequestDeps } from './types.ts'
@@ -83,6 +84,7 @@ const HANDLERS: ApiHandler[] = [
   handleTeamApi,
   handleUsageApi,
   handleConversationsApi,
+  handleSearchApi,
   handleWorkspaceFsApi,
   handleFontsApi,
   handleCanvasApi,

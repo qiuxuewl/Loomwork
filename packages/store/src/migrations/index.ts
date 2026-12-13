@@ -14,6 +14,10 @@
  *   在子表中查找引用行，无索引即退化为全表扫描；删除一个长会话会耗时十余秒并触发
  *   busy_timeout。
  * - **cached_tokens 可空。** null 表示 provider 未回报，与实际命中为 0 含义不同。
+ *
+ * 重建 `conversations`、`messages`、`runs`、`steps` 四张表（新建、复制、DROP、RENAME）的迁移必须先删除迁移 96 的
+ * `search_*` 触发器，重建后按迁移 96 的定义重新创建：DROP TABLE 一并删除该表上的触发器，索引从此不再更新；
+ * 其他表上引用被重建表的触发器使 RENAME 失败（「error in trigger …: no such table」）。
  */
 
 import { migration001 } from './001-initial.ts'
@@ -111,6 +115,7 @@ import { migration092 } from './092-goal-checks.ts'
 import { migration093 } from './093-provider-request-purpose-goal-check.ts'
 import { migration094 } from './094-usage-kind-goal-check.ts'
 import { migration095 } from './095-file-checkpoints.ts'
+import { migration096 } from './096-conversation-search.ts'
 import type { Migration } from './shared.ts'
 
 export const MIGRATIONS: Migration[] = [
@@ -209,6 +214,7 @@ export const MIGRATIONS: Migration[] = [
   migration093,
   migration094,
   migration095,
+  migration096,
 ]
 
 /**

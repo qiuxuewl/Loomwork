@@ -685,6 +685,13 @@ describe('远程访问经 serve() 装配', () => {
       ['authorization', `Bearer ${token}`],
     ])
     expect(key.status).toBe(404)
+    // 会话搜索经远程访问同样可用，同样需要令牌。
+    expect((await cloud.request('GET', '/api/search?q=abc')).status).toBe(401)
+    const search = await cloud.request('GET', '/api/search?q=abc', [
+      ['authorization', `Bearer ${token}`],
+    ])
+    expect(search.status).toBe(200)
+    expect(JSON.parse(new TextDecoder().decode(search.body))).toMatchObject({ hits: [] })
 
     // JSON 响应在本机压缩并带 etag；再次请求携带 if-none-match 时应答 304，正文不经隧道。
     const header = (r: { headers: [string, string][] }, name: string) =>

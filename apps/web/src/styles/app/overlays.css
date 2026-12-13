@@ -412,6 +412,118 @@
   color: var(--danger);
 }
 
+/* ── 会话搜索（`SearchDialog`）──
+   宽高固定：结果数量与补建状态变化时框不缩放，结果在列表内滚动。窄屏下取视口减去遮罩内边距，仍是打开时确定的固定值。 */
+.search-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(560px, calc(100vw - 2 * var(--s-4)));
+  height: min(480px, calc(100svh - 2 * var(--s-4)));
+  overflow: hidden;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+}
+.search-dialog-field {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  color: var(--text-tertiary);
+}
+.search-dialog-field:focus-within {
+  border-color: var(--border-focus);
+}
+.search-dialog-field > input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  outline: none;
+}
+.search-dialog-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 4px 4px;
+}
+/* 选中项随指针移动（`onPointerMove`），悬停与键盘选择是同一个底色。 */
+.search-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--r-md);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+.search-hit.active {
+  background: var(--bg-hover);
+}
+/* 标题在前、项目名为次级文字，两者按剩余宽度截断；时间靠右且不收缩。 */
+.search-hit-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.search-hit-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-weight: 500;
+}
+.search-hit-project {
+  flex: 0 1000 auto;
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+.search-hit-time {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+/* 片段至多两行：服务端截取的片段约 120 字，窄屏下超出两行的部分省略。 */
+.search-hit-snippet {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.search-hit mark {
+  border-radius: 2px;
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+.search-dialog-state {
+  flex: none;
+  padding: 6px 12px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+.search-dialog-error {
+  padding: 6px 8px;
+  color: var(--danger);
+  font-size: var(--fs-sm);
+}
+
 /* ── 悬停提示 ── */
 /*
  * 自带一条完整规则，不与菜单、面板共用选择器，修改其中一处不影响其他浮层。

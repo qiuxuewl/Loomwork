@@ -174,6 +174,8 @@ export {
   type ScheduleClaim,
   updateSchedule,
 } from './schedules.ts'
+// 会话全文搜索：server 的 `/api/search` 读取；索引由迁移 96 的触发器维护
+export { searchConversations, searchIndexState } from './search/query.ts'
 // 待办：只读取，不另行写入；真源是父会话验收后提交的 write_todos tool step
 export { latestTodos, shownTodos } from './todos.ts'
 // 工具结果的图像：写入由 settleToolStep 完成，读取账本的各方经此还原字节
