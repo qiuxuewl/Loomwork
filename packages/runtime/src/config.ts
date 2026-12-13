@@ -38,6 +38,8 @@ import {
   EFFORT_ORDER,
   type EffortLevel,
   type GenerateOutput,
+  type HookEntry,
+  hookProblems,
   idleCompactionMinTokensOf,
   idleCompactionMinTokensProblems,
   isChatOutput,
@@ -227,6 +229,12 @@ export interface QyConfig {
    * `backups/`，保留最近两份（`server` 的 `data-backup.ts`）。false 时不备份，已有的备份不删除。
    */
   dataBackup?: boolean
+  /**
+   * 用户的钩子：在工具执行前后、用户消息发送时与一轮将结束时执行的命令（`runtime/hooks/`）。按配置顺序执行。
+   * 只在全局配置中，不读取工作区中的文件，理由见 `core` 的 `domain/hooks.ts`。每次执行时读取本字段，
+   * 设置页保存后即生效，无需重启。
+   */
+  hooks?: HookEntry[]
 }
 
 /**
@@ -1113,6 +1121,8 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
   // 不合法的比例落盘后，每一轮都在启动前以配置错误终止（`compactPercentFor`）。
   problems.push(...compactPercentProblems(cfg.compactPercent))
   problems.push(...idleCompactionMinTokensProblems(cfg.idleCompactionMinTokens))
+  // 不合法的钩子落盘后在每次执行时报告出错，而保存时没有任何提示。
+  problems.push(...hookProblems(cfg.hooks))
 
   /*
    * 思考档位必须在词表里。

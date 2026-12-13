@@ -759,6 +759,50 @@ describe('落盘门禁', () => {
   })
 
   /**
+   * 钩子与其他配置经同一个写接口保存：不合法时 422 且不落盘；合法时落盘并就地替换运行中的配置，
+   * 钩子每次执行时读取运行中的配置，因此保存后无需重启即生效。清空以空数组提交。
+   */
+  test('钩子不合法时返回 422 且不写入磁盘；合法时落盘并就地生效，空数组清空', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'qy-cfg-'))
+    const prev = process.env.QYWORK_HOME
+    process.env.QYWORK_HOME = home
+    const body = (hooks: unknown) =>
+      ({
+        providers: {
+          main: { kind: 'anthropic_messages', hasApiKey: false, models: { 'claude-opus-5': {} } },
+        },
+        mode: 'auto',
+        hooks,
+      }) as unknown as Parameters<typeof put>[1]
+    try {
+      const d = { config: cfg() } as unknown as ApiDeps
+      for (const bad of [
+        [{ event: 'BeforeTool', command: 'x' }],
+        [{ event: 'PreToolUse', command: '' }],
+        [{ event: 'PreToolUse', command: 'x', matcher: '(' }],
+        [{ event: 'Stop', command: 'x', timeout: 0 }],
+      ]) {
+        const res = await put(d, body(bad))
+        expect(res!.status).toBe(422)
+        expect(((await res!.json()) as { problems: string[] }).problems).toHaveLength(1)
+        expect(d.config.hooks).toBeUndefined()
+        await expect(readFile(join(home, 'config.json'), 'utf8')).rejects.toThrow()
+      }
+      const hooks = [{ event: 'PreToolUse', command: 'check.sh', matcher: 'run_command' }]
+      const ok = await put(d, body(hooks))
+      expect(ok!.status).toBe(200)
+      const saved = JSON.parse(await readFile(join(home, 'config.json'), 'utf8')) as QyConfig
+      expect(saved.hooks).toEqual(hooks as QyConfig['hooks'])
+      expect(d.config.hooks).toEqual(hooks as QyConfig['hooks'])
+      expect((await put(d, body([])))!.status).toBe(200)
+      expect(d.config.hooks).toEqual([])
+    } finally {
+      if (prev === undefined) delete process.env.QYWORK_HOME
+      else process.env.QYWORK_HOME = prev
+    }
+  })
+
+  /**
    * 原始失败形状：删除某一类别的最后一个生成模型（默认值随之删除）后，在另一个接口下添加同一个模型，保存被 422 拒绝，
    * 原因是默认生成模型不在配置中。进程内的配置保留了已删除的默认值，GET 将其返回给设置页；设置页发现该类别已有默认值便不再修改，
    * 因此提交了指向已删除模型的默认值。此处按设置页的修改方式执行一次。

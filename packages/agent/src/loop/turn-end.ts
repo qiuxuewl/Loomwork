@@ -7,6 +7,7 @@ import { estimateContent } from '@qywork/ai'
 import type { AgentEvent } from '@qywork/core'
 import { envelopeHeadTokens, log, TODO_BLOCKERS, TODO_FAILURES, todoReason } from '@qywork/core'
 import { DelegatePort } from '../ports/delegate.ts'
+import { HookPort } from '../ports/hooks.ts'
 import { TodoPort } from '../ports/todos.ts'
 import { cycleFingerprint } from '../progress.ts'
 import { envelopeHashOf } from './request.ts'
@@ -345,10 +346,7 @@ export async function* concludeWithoutTools(
   // 已派发的子 agent 仍在运行时，清单未完成是因为它们在执行：本轮结束是正确的，
   // 回执到达后会开始新的一轮。强制模型继续只会得到一段无实际内容的回答。
   const delegated = (ctx.port(DelegatePort)?.inflight().length ?? 0) > 0
-  if (delegated) {
-    run.stopReason = 'completed'
-    return 'stop'
-  }
+  if (delegated) return await endTurn(run, 'completed', undefined)
 
   /*
    * 还有 pending 或 in_progress 时继续执行，不停止。不要把「没有 in_progress」当作受阻：
@@ -381,7 +379,58 @@ export async function* concludeWithoutTools(
     ...todos.filter((todo) => todo.status === 'blocked'),
     ...todos.filter((todo) => todo.status === 'failed'),
   ].flatMap((todo) => todoReason(todo) ?? [])
-  if (reasons.length) run.stopDetail = reasons.join('；')
-  run.stopReason = todos.some((todo) => todo.status === 'blocked') ? 'awaiting_user' : 'completed'
+  return await endTurn(
+    run,
+    todos.some((todo) => todo.status === 'blocked') ? 'awaiting_user' : 'completed',
+    reasons.length ? reasons.join('；') : undefined,
+  )
+}
+
+/**
+ * 一轮中 Stop 钩子要求继续的次数上限。与对话循环中其余不经用户的继续取同一个数：重复无进展连续三次停止
+ * （`progress.ts`），输出连续三次截断停止，目标连续三轮未推进停止。钩子仍要求继续时本轮照常结束，
+ * 由用户发送下一条消息，计数随新的一轮从零开始。
+ */
+export const STOP_HOOK_CONTINUE_LIMIT = 3
+
+/**
+ * 本轮正常结束（completed 或 awaiting_user）：先经 Stop 钩子（`HookPort.beforeStop`）。
+ *
+ * 钩子要求继续且本轮继续次数未达上限时，原因作为执行事实交给模型，开始新的一轮，返回 `continue`；
+ * 否则写入终态。出错、错误停止与用户中断不经过此处：钩子只判定「模型认为已完成」的结束。
+ * 终态只在确定结束时写入，不要提前写入 `run.stopReason`：继续时它须保持缺省的失败闭合值。
+ */
+async function endTurn(
+  run: RunState,
+  reason: 'completed' | 'awaiting_user',
+  detail: string | undefined,
+): Promise<'stop' | 'continue'> {
+  const hooks = run.ctx.port(HookPort)
+  let ended = detail
+  if (hooks) {
+    const verdict = await hooks.beforeStop(
+      { continuations: run.stopContinuations },
+      run.input.signal,
+    )
+    if (run.input.signal.aborted) {
+      run.stopReason = 'user_interrupt'
+      return 'stop'
+    }
+    const continuing =
+      verdict.continueWith !== null && run.stopContinuations < STOP_HOOK_CONTINUE_LIMIT
+    const notes = continuing ? [...verdict.notes, verdict.continueWith!] : verdict.notes
+    if (notes.length) run.notify(notes.join('\n\n'))
+    if (continuing) {
+      run.stopContinuations++
+      return 'continue'
+    }
+    if (verdict.continueWith !== null) {
+      const capped = `Stop 钩子要求继续已达 ${STOP_HOOK_CONTINUE_LIMIT} 次，本轮结束`
+      log.warn('hooks', capped)
+      ended = ended ? `${ended}；${capped}` : capped
+    }
+  }
+  run.stopReason = reason
+  if (ended) run.stopDetail = ended
   return 'stop'
 }

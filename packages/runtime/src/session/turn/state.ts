@@ -40,6 +40,8 @@ export interface TurnPlan {
 export interface AskState extends TurnPlan {
   readonly prompt: string
   readonly options: AskOptions | undefined
+  /** UserPromptSubmit 钩子附加的上下文与出错，本轮开始时以执行事实附在用户消息之后。 */
+  readonly promptNotes: readonly string[]
   readonly run: Run
   readonly userMessageId: Run['userMessageId']
   readonly heartbeat: ReturnType<typeof setInterval>

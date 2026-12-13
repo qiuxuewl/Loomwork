@@ -23,9 +23,11 @@ import {
 } from '@qywork/tools'
 import { listMediaModels } from './config.ts'
 import { releaseExtensions } from './extensions.ts'
+import { submitPromptHooks } from './hooks/port.ts'
 import { instructionsPrompt, readInstructions } from './instructions/files.ts'
 import { makeMcpConfigPort } from './mcp-config-store.ts'
 import { buildSystemPrompt } from './prompt.ts'
+import { hookScope, isUserPrompt } from './session/hooks.ts'
 import { driveLoop } from './session/turn/drive.ts'
 import { buildRunHistory } from './session/turn/history.ts'
 import { openRun } from './session/turn/open-run.ts'
@@ -165,8 +167,22 @@ export class Session {
     options?: AskOptions,
   ): AsyncGenerator<AgentEvent, void, unknown> {
     const session = this.state
+    /*
+     * UserPromptSubmit 在准备阶段之前：拒绝时不创建会话、不写入消息，与未配置模型时同样以抛出结束，
+     * 调用方按启动失败报告（服务端发布不属于任何一轮的 `run.error`，界面显示为错误卡）。
+     */
+    const prompted = isUserPrompt(session, options?.origin)
+      ? await submitPromptHooks(
+          hookScope(session, existing ?? null, null),
+          prompt,
+          session.opts.signal,
+        )
+      : { denied: null, notes: [] }
+    if (prompted.denied !== null) {
+      throw new Error(`用户配置的 UserPromptSubmit 钩子拒绝了本条消息：${prompted.denied}`)
+    }
     const plan = await prepareTurn(session, existing, options)
-    const ask = openRun(session, plan, prompt, options)
+    const ask = openRun(session, plan, prompt, options, prompted.notes)
     // 写入 run 行之后的每一步都在该 try 中：任何一步抛出或生成器被提前关闭，由下方的 catch 与 finally
     // 写入终态。不要把步骤移到 try 之前，否则该步抛出时 run 行停留在 running。
     try {

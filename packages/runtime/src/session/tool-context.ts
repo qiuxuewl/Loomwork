@@ -1,7 +1,7 @@
 /** 本轮的工具上下文：按会话与本轮绑定的端口、只读根、凭证清单与权限裁决。 */
 
 import { isAbsolute, resolve } from 'node:path'
-import { provide, runDensity, TodoPort, type ToolContextBase } from '@qywork/agent'
+import { HookPort, provide, runDensity, TodoPort, type ToolContextBase } from '@qywork/agent'
 import type { LlmAdapter } from '@qywork/ai'
 import type { AgentEvent, ConversationId, RunId } from '@qywork/core'
 import {
@@ -31,11 +31,13 @@ import {
   TodoBroadcast,
 } from '@qywork/tools'
 import { collectSecrets, listMediaModels, type ModelRef } from '../config.ts'
+import { makeHookPort } from '../hooks/port.ts'
 import { makeMediaPort } from '../media.ts'
 import { findPython, officeRebuildCommand } from '../office.ts'
 import { makeSearchPort } from '../search/port.ts'
 import { RuntimeSink } from '../sink.ts'
 import { historyPortFor } from './history-port.ts'
+import { hookScope } from './hooks.ts'
 import { recordMediaSpend } from './media-spend.ts'
 import { decide } from './permission.ts'
 import type { SessionState } from './types.ts'
@@ -167,6 +169,8 @@ export function makeToolContext(
       provide(TodoBroadcast, (todos) => {
         emit({ type: 'todos', runId, todos })
       }),
+      // 用户的钩子：顶层会话、子 agent 与 Agent Team 成员、`qy exec` 都经此装配，工具前后与一轮结束时的钩子在各处一致执行。
+      provide(HookPort, makeHookPort(hookScope(session, conversationId, runId))),
     ]).get,
     signal: session.opts.signal,
     secrets,

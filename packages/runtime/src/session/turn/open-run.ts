@@ -16,6 +16,7 @@ export function openRun(
   plan: TurnPlan,
   prompt: string,
   options: AskOptions | undefined,
+  promptNotes: readonly string[] = [],
 ): AskState {
   const { store } = session.opts
   const { contextSnapshot, conversation, conversationId, model, resolvedTarget, startedAt } = plan
@@ -76,7 +77,17 @@ export function openRun(
   const heartbeat = setInterval(() => touchRun(store, run.id), HEARTBEAT_MS)
   heartbeat.unref?.()
   session.mediaSpends.set(run.id, [])
-  return { ...plan, prompt, options, run, userMessageId, heartbeat, finished: false, failure: null }
+  return {
+    ...plan,
+    prompt,
+    options,
+    promptNotes,
+    run,
+    userMessageId,
+    heartbeat,
+    finished: false,
+    failure: null,
+  }
 }
 
 /** 心跳间隔。回收方按 60 秒判定过期（`store/repos/runs.ts`），留有六倍余量。 */

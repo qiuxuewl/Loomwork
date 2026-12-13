@@ -115,6 +115,8 @@ export class RunState {
   stopReason: StopReason = 'internal_guard'
   /** 停机的具体依据，随 run.finished 发出。 */
   stopDetail: string | undefined
+  /** 本 run 因 Stop 钩子要求而继续的次数，上限见 `turn-end.ts` 的 `STOP_HOOK_CONTINUE_LIMIT`。 */
+  stopContinuations = 0
   /**
    * 溢出恢复是否已使用。这是状态标记，不是重试计数。
    *
