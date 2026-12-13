@@ -27,7 +27,7 @@ export const FileReadPort = definePort<FileReadPort>('reads')
  * 只有按路径编辑文件的工具调用它（`write_file`、`edit_file`、`run_command` 的 `files`、`write_office`、
  * `export_office_pdf`）；命令自身对文件的修改不经过文件工具，不在记录范围内。
  *
- * 可选：未注入时不记录，工具照常写入（没有撤回入口的装配）。
+ * 可选：未注入时不记录，工具照常写入。
  */
 export interface FileCheckpointPort {
   /**
