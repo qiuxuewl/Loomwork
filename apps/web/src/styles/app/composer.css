@@ -140,11 +140,11 @@
   display: flex;
   align-items: center;
   gap: var(--s-2);
-  height: 36px;
+  height: var(--composer-row-h);
 }
 .goal-label {
   flex: none;
-  height: 24px;
+  height: var(--composer-control-h);
   padding: 0 var(--s-1);
   border: 0;
   border-radius: var(--r-xs);
@@ -215,7 +215,7 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  height: 24px;
+  height: var(--composer-control-h);
   padding: 0 var(--s-1);
   border: 0;
   border-radius: var(--r-xs);
@@ -258,7 +258,7 @@
   display: flex;
   align-items: center;
   gap: var(--s-2);
-  height: 36px;
+  height: var(--composer-row-h);
   padding: 0 var(--s-3);
   font-size: var(--fs-sm);
 }
@@ -293,19 +293,19 @@
   color: var(--text-tertiary);
   font-size: var(--fs-xs);
 }
-/* 右侧操作严格共用 24px 高度与同一条中心线，默认不绘制按钮边框与底色。 */
+/* 右侧操作共用 `--composer-control-h` 高度与同一条中心线，默认不绘制按钮边框与底色。 */
 .followup-actions {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: var(--s-1);
-  height: 24px;
+  height: var(--composer-control-h);
 }
 .followup-act {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 24px;
+  height: var(--composer-control-h);
   padding: 0 var(--s-1);
   border: 0;
   border-radius: var(--r-xs);
@@ -320,7 +320,7 @@
   color: var(--text-primary);
 }
 .followup-act.icon {
-  width: 24px;
+  width: var(--composer-control-h);
   padding: 0;
 }
 
