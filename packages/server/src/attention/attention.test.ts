@@ -239,6 +239,19 @@ describe('一轮收尾', () => {
     expect(only?.event.detail).toContain('脚本已用完')
   }, 20_000)
 
+  test('应用更新期间被拒绝的启动：发出 failed，正文为拒绝原因', async () => {
+    const cv = conversation()
+    expect(runs.claimUpdate()).toBe(true)
+    try {
+      await startRun(cv, '做一件事', undefined, deps())
+    } finally {
+      runs.cancelUpdate()
+    }
+    expect(attentions().map((a) => [a.event.reason, a.event.detail])).toEqual([
+      ['failed', '应用正在更新，请稍后重试'],
+    ])
+  })
+
   test('用户停止：不发出；其后正常结束的一轮照常发出', async () => {
     const cv = conversation()
     const held = gate('迟到的回答')

@@ -4,7 +4,8 @@
  * 界面的系统通知与手机推送（`cloud/notify.ts`）都只读取本模块发布的事件。不要在消费方另行判定 run 事件：
  * 两处各自判定时，同一轮在电脑上与手机上得到不同的结论。
  *
- * 调用点：一轮收尾（`run-control.ts` 的 `startRun`，经 `roundAttention` 归类）与目标停止（`run-control.ts` 的 `stopGoal`）。
+ * 调用点都在 `run-control.ts`：一轮收尾（`startRun` 的 finally，经 `roundAttention` 归类）、应用更新期间被拒绝的启动
+ * （`startRun` 占位失败时）与目标停止（`stopGoal`）。
  * 模型向用户提问的能力接入时，由其服务端端口在问题等待回答时调用 `raiseAttention`，`reason` 为 `awaiting_user`，
  * `detail` 为问题正文；不要另设事件类型。
  */

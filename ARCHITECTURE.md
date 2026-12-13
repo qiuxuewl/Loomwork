@@ -1594,7 +1594,8 @@ sidecar 运行时是构建机上 Bun 可执行文件的副本，编译后在本�
 ## 43. 需要用户关注的事项只由服务端判定
 
 系统通知（桌面外壳与浏览器）与手机推送读取同一个工作区级事件 `conversation.attention`，唯一的生产者是
-`server/src/attention/attention.ts`，调用点只有两处：一轮的收尾（`run-control.ts` 的 `startRun`）与目标的停止（`stopGoal`）。
+`server/src/attention/attention.ts`，调用点都在 `run-control.ts`：一轮的收尾（`startRun` 的 finally）、应用更新期间被拒绝的启动
+与目标的停止（`stopGoal`）。
 
 - **不在客户端判定。** 客户端只订阅当前会话的 run 事件（`conversation.busy` 是唯一对全部会话广播的运行状态），后台会话与其他项目的
   会话结束时，客户端收不到 `run.finished`；目标是否接管了一轮、跟进消息是否已排为下一轮、子 agent 是否仍在运行，只有收尾处知道。
