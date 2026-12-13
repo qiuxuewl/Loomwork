@@ -220,6 +220,8 @@ export class Store {
     if (!m?.background) return false
     const next = this.db
       .transaction(() => {
+        // 取得写权之后再查询：另一个进程可能刚好完成该迁移并删除了起点，此时不再从 0 重新执行。
+        if (done(m.id)) return null
         const next = m.background!(this.db, content, this.migrationCursor(m.id))
         if (next !== null) {
           this.db

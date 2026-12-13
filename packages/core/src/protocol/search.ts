@@ -6,7 +6,7 @@ import type { ConversationId, MessageId, StepId, WorkspaceId } from '../domain/i
 
 /**
  * 查询中每个词的最短字数（按 Unicode 码点），更短的词不参与查询。两个字的词按索引词表展开为以它开头的 trigram；
- * 单字展开为数百至上千个 trigram，2.7 万条、37 MB 正文上实测单字查询 0.1–4.2 秒，两字 2–80 毫秒。
+ * 单字展开为数百至上千个 trigram，2.7 万条、37 MB 正文上实测单字查询 0.07–2.5 秒，两字 8–153 毫秒（常见英文双字母最慢）。
  */
 export const SEARCH_MIN_CHARS = 2
 

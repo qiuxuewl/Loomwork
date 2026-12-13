@@ -7,8 +7,9 @@ import { type Migration, SCAN_ROWS } from './shared.ts'
  * 被搜索的正文都在主库（`conversations.title`、`messages.content`、`steps.content`），索引放在同一个库中：
  * 触发器只能写入同一个库的表，索引与正文在同一事务中提交，删除会话、撤回经外键级联删除的行同样触发下方的删除触发器。
  *
- * - `search_fts` 是 contentless 的 fts5 表（trigram 分词）：不保存正文副本，命中片段在查询时从来源行截取。
- *   写入一律用 `INSERT OR REPLACE`：普通 INSERT 遇到已有的行号时不报错，而是把两份正文的词项合并到同一行。
+ * - `search_fts` 是 fts5 表（trigram 分词）。命中片段在查询时从来源行截取，不读取索引中的正文。
+ *   不使用 contentless（`content=''`）：删除行需要 `contentless_delete`（SQLite 3.43），macOS 上 Bun 使用系统自带的 SQLite，
+ *   版本随系统；本迁移只依赖 fts5 与 trigram 分词（3.34）。代价是索引另存一份正文。写入用 `INSERT OR REPLACE`：同一行重写时先删除旧行。
  * - `search_docs` 是 FTS 行号与来源行的对应。行号不能取来源表的 rowid：这些表的主键是 TEXT，VACUUM 可能重排 rowid。
  *   使用 AUTOINCREMENT，删除后不复用行号。`size` 是已写入索引的正文字符数：正文只追加，长度不同即需要重写该行。
  * - `search_vocab` 是索引的词表（fts5vocab）：两个字的查询据此展开为以它开头的 trigram。
@@ -80,7 +81,7 @@ const SOURCES: readonly Source[] = [TITLE, MESSAGE, STEP]
  *
  * 来源行必须是外层循环：写入索引用 CROSS JOIN 固定顺序，记录长度用 upsert 而不是 `UPDATE … FROM`。
  * 两处按普通写法时查询计划以 `search_docs` 为外层，每执行一次扫描该类的全部索引行，补建的耗时随已补建的行数平方增长
- * （3.7 万条、37 MB 正文实测 278 秒，单批最长 8.4 秒）。
+ * （2.7 万条、37 MB 正文实测 278 秒，单批最长 8.4 秒）。
  */
 function refresh(source: Source, where: string): string[] {
   const rows = source.rows(where)
@@ -93,7 +94,7 @@ function refresh(source: Source, where: string): string[] {
      WHERE d.size <> length(e.body)`,
     `INSERT INTO search_docs (kind, ref, conversation_id, created_at, size)
      SELECT '${source.kind}', ref, conversation_id, at, length(body) FROM (${rows}) WHERE true
-     ON CONFLICT (kind, ref) DO UPDATE SET size = excluded.size`,
+     ON CONFLICT (kind, ref) DO UPDATE SET size = excluded.size WHERE size <> excluded.size`,
   ]
 }
 
@@ -143,7 +144,7 @@ const PHASE_SPAN = 2 ** 40
 
 /**
  * 每批写入索引的正文字节数上限。批在服务线程上同步执行，上限决定补建期间请求最多等待多久：
- * 37 MB 正文的账本实测每批中位数 93 毫秒、最长 0.25 秒，共 58 秒（2026-12-13，本机另有负载）。
+ * 37 MB 正文的账本实测每批中位数 95 毫秒、最长 0.25 秒，共 56 秒（2026-12-13，本机另有负载）。
  * 不要按行数分批：一条 text step 的正文从数十字节到数十 KB，5000 行一批实测耗时 3.6 秒。
  * 单行超过上限时该批只含这一行。
  */
@@ -159,7 +160,7 @@ function backfill(db: Database, after: number): number | null {
     let end = from + SCAN_ROWS
     const sizes = db
       .query<{ ord: number; bytes: number }, [{ $from: number; $end: number }]>(
-        `SELECT ord, octet_length(body) AS bytes FROM (${source.rows(range)}) ORDER BY ord`,
+        `SELECT ord, length(CAST(body AS BLOB)) AS bytes FROM (${source.rows(range)}) ORDER BY ord`,
       )
       .all({ $from: from, $end: end })
     for (const row of sizes) {
@@ -206,7 +207,7 @@ CREATE TABLE search_docs (
   size            INTEGER NOT NULL,
   UNIQUE (kind, ref)
 );
-CREATE VIRTUAL TABLE search_fts USING fts5(body, tokenize = 'trigram', content = '', contentless_delete = 1);
+CREATE VIRTUAL TABLE search_fts USING fts5(body, tokenize = 'trigram');
 CREATE VIRTUAL TABLE search_vocab USING fts5vocab(search_fts, 'row');
 `,
   apply: (db) => {

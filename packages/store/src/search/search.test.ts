@@ -444,8 +444,8 @@ describe('查询耗时', () => {
       }
       const bytes = store.db
         .query<{ n: number }, []>(
-          `SELECT (SELECT SUM(octet_length(content)) FROM messages)
-                + (SELECT SUM(octet_length(content)) FROM steps) AS n`,
+          `SELECT (SELECT SUM(length(CAST(content AS BLOB))) FROM messages)
+                + (SELECT SUM(length(CAST(content AS BLOB))) FROM steps) AS n`,
         )
         .get()?.n
       console.log('查询耗时（毫秒，三次的中位数）', timings, {
