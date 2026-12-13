@@ -27,6 +27,7 @@ import { IconCanvas, IconChevron, IconPanel, IconPlus } from './Icons.tsx'
 import { NewProjectDialog } from './NewProjectDialog.tsx'
 import { ProjectRow } from './ProjectRow.tsx'
 import { SettingsEntry } from './SettingsEntry.tsx'
+import { SearchEntry } from './search/SearchEntry.tsx'
 import { SquareEntry } from './square/SquareEntry.tsx'
 
 /**
@@ -243,6 +244,7 @@ export function Sidebar(props: { onClose?: () => void }) {
           它会移出视野，用户会误认为该功能已移除。
           切换失败的提示同理：它对应刚点击的按钮，必须与按钮放在一起。 */}
       <div class="sidebar-lead">
+        <SearchEntry onOpened={() => props.onClose?.()} onError={setError} />
         <button class="new-work" type="button" onClick={() => setCreating(true)}>
           <IconPlus size={14} />
           新建工作区

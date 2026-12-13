@@ -562,6 +562,27 @@
   box-shadow: var(--shadow-md);
 }
 
+/* 「搜索」入口：位于「新建工作区」上方，外观与左栏的导航项相同。左内距 `--s-2`，图标与下方各行对齐（见上方说明）。 */
+.search-entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin-bottom: var(--s-1);
+  padding: 6px var(--s-2);
+  border-radius: var(--r-xs);
+  color: var(--text-secondary);
+  font-size: var(--fs-md);
+  text-align: left;
+  transition:
+    background var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
+}
+.search-entry:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
 /*
  * 项目行是容器 div，**本身不设内边距**，内边距全部设在内部的
  * `.project-open` 上（button 不能嵌套，浏览器会把内层 button 移到外层之外，

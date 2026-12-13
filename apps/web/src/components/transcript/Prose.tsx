@@ -24,7 +24,7 @@ import { RowStream } from './row-stream.ts'
  * 整段替换 `innerHTML` 的代价不止重建节点：33KB 的 HTML 实测 7.8ms、66KB 为 15.5ms
  * （2026-08-20，真实 Chromium），且流式输出期间用户选中的文字每档被清除一次，无法复制。
  */
-export function Prose(props: { item: TranscriptItem }) {
+export function Prose(props: { id: string; item: TranscriptItem }) {
   const row = useContext(RowStream)
   /*
    * 必须使用 memo，不能使用普通取值函数。
@@ -101,8 +101,9 @@ export function Prose(props: { item: TranscriptItem }) {
     lastCost = performance.now() - t0
   })
 
+  // `data-step` 供搜索结果按 step id 定位到该行（`conversation-scroll.ts` 的 `reveal`）。
   return (
-    <div class="row assistant">
+    <div class="row assistant" data-step={props.id}>
       <div class="prose markdown" ref={host} />
     </div>
   )
