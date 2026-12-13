@@ -2199,7 +2199,7 @@ describe('迁移 94：账本的种类增加目标评估', () => {
 })
 
 describe('迁移 95：文件检查点', () => {
-  test('建在已有轮次的库上：同一轮同一路径只有一行，删除轮次或会话时检查点随之删除', () => {
+  test('建在已有轮次的库上：同一轮同一段同一路径只有一行，删除轮次或会话时检查点随之删除', () => {
     const db = dbBefore(95)
     db.exec(`
       INSERT INTO workspaces (id, name, root_path, last_opened_at, created_at) VALUES ('ws', 'w', '/w', 1, 1);
@@ -2209,22 +2209,26 @@ describe('迁移 95：文件检查点', () => {
     `)
     applyOne(db, 95)
     db.exec('PRAGMA foreign_keys = ON')
-    const insert = (runId: string, path: string, hash: string | null) =>
+    const insert = (runId: string, segment: number, path: string, hash: string | null) =>
       db
         .query(
-          'INSERT INTO file_checkpoints (run_id, path, content_hash, captured_at) VALUES (?, ?, ?, 1)',
+          'INSERT INTO file_checkpoints (run_id, segment, path, content_hash, captured_at) VALUES (?, ?, ?, ?, 1)',
         )
-        .run(runId, path, hash)
-    insert('rn_1', '/w/a.txt', 'sha256:a')
-    insert('rn_1', '/w/b.txt', null)
-    insert('rn_2', '/w/a.txt', 'sha256:a2')
-    expect(() => insert('rn_1', '/w/a.txt', 'sha256:x')).toThrow()
-    expect(() => insert('rn_missing', '/w/a.txt', null)).toThrow()
+        .run(runId, segment, path, hash)
+    insert('rn_1', 0, '/w/a.txt', 'sha256:a')
+    insert('rn_1', 0, '/w/b.txt', null)
+    // 同一轮的另一段（注入的用户输入之后）各有一行。
+    insert('rn_1', 5, '/w/a.txt', 'sha256:a1')
+    insert('rn_2', 0, '/w/a.txt', 'sha256:a2')
+    expect(() => insert('rn_1', 0, '/w/a.txt', 'sha256:x')).toThrow()
+    expect(() => insert('rn_missing', 0, '/w/a.txt', null)).toThrow()
     const rows = () =>
-      db.query('SELECT run_id, path FROM file_checkpoints ORDER BY run_id, path').all()
+      db
+        .query('SELECT run_id, segment, path FROM file_checkpoints ORDER BY run_id, segment, path')
+        .all()
 
     db.exec("DELETE FROM runs WHERE id = 'rn_1'")
-    expect(rows()).toEqual([{ run_id: 'rn_2', path: '/w/a.txt' }])
+    expect(rows()).toEqual([{ run_id: 'rn_2', segment: 0, path: '/w/a.txt' }])
     db.exec("DELETE FROM conversations WHERE id = 'cv'")
     expect(rows()).toEqual([])
     db.close()

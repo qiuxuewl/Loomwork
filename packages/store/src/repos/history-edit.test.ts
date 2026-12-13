@@ -1,15 +1,17 @@
 /**
- * 会话历史的整体修改。覆盖范围：`repos/history-edit.ts` 的 `rewindConversation`。
+ * 会话历史的整体修改。覆盖范围：`repos/history-edit.ts` 的 `rewindConversation`：撤回到消息（整轮），与撤回到运行中注入的用户输入（截断该轮）。
  */
 
 import { expect, test } from 'bun:test'
 import type { ConversationId, MessageId, RunId, StepId, WorkspaceId } from '@qywork/core'
 import { Store } from '../db.ts'
+import { registerResource } from '../resources.ts'
 import { createConversation, getConversation, listChildConversations } from './conversations.ts'
 import { fileReadHash, recordFileRead } from './file-reads.ts'
 import { rewindConversation } from './history-edit.ts'
 import { appendMessage, listMessages } from './messages.ts'
-import { createRun, finishRun, listRuns } from './runs.ts'
+import { listProviderRequests, openProviderRequest } from './provider-requests.ts'
+import { appendRunMedia, createRun, finishRun, getRun, listRuns, updateRunUsage } from './runs.ts'
 import { appendStep, listSteps } from './steps.ts'
 import { upsertWorkspace } from './workspaces.ts'
 
@@ -74,7 +76,7 @@ const count = (store: Store, sql: string, ...params: string[]): number =>
   store.db.query<{ n: number }, string[]>(`SELECT COUNT(*) AS n FROM ${sql}`).get(...params)?.n ?? 0
 
 /** 原始失败形状：一轮出错或走偏之后只能新开会话，已有的历史无法截断。 */
-test('撤回：删除该消息与其后的消息、轮次和步骤，返回被撤回的消息；此前的内容不变', async () => {
+test('撤回：删除该消息与其后的消息、轮次和步骤，返回被撤回的正文与附件；此前的内容不变', async () => {
   const { store, ws, cv } = fresh()
   try {
     const first = await turn(store, cv.id, ws.id, '第一问')
@@ -84,7 +86,7 @@ test('撤回：删除该消息与其后的消息、轮次和步骤，返回被�
     await turn(store, cv.id, ws.id, '第三问')
 
     const taken = rewindConversation(store, cv.id, second.message)
-    expect(taken).toMatchObject({ id: second.message, content: '第二问' })
+    expect(taken).toEqual({ content: '第二问', attachments: [] })
 
     expect(listMessages(store, cv.id).map((m) => m.content)).toEqual(['第一问'])
     expect(listRuns(store, cv.id).map((r) => r.id)).toEqual([first.run])
@@ -172,6 +174,228 @@ test('撤回：压缩投影引用了被删除的记录时清空，只引用保�
     manifest(second.message)
     rewindConversation(store, cv.id, second.message)
     expect(getConversation(store, cv.id)?.compactionManifest).toBeNull()
+  } finally {
+    store.close()
+  }
+})
+
+/**
+ * 一轮中途注入一条用户输入：注入之前有回复与一次派发，之后有回复、一次派发、请求、资源、评估与读取记录，
+ * 用量与生成花费各有注入前后的一笔；该轮以出错结束，之后另有一轮。
+ */
+async function injectedTurn(
+  store: Store,
+  conversationId: ConversationId,
+  workspaceId: WorkspaceId,
+) {
+  const first = await turn(store, conversationId, workspaceId, '第一问')
+  await clockPast(Date.now())
+  const message = appendMessage(store, { conversationId, role: 'user', content: '做一个页面' })
+  const run = createRun(store, {
+    conversationId,
+    workspaceId,
+    provider: 'p',
+    model: 'm',
+    clientRequestId: crypto.randomUUID(),
+    userMessageId: message.id,
+    messageIdUpperBound: message.id,
+    contextSnapshot: [],
+  })
+  const request = (turnIndex: number) =>
+    openProviderRequest(store, {
+      runId: run.id,
+      turnIndex,
+      retryIndex: 0,
+      model: 'm',
+      measuredInputTokens: 1,
+      sentCategories: {} as never,
+      omittedCategories: {} as never,
+      payloadHash: `h${turnIndex}`,
+    }).id
+  const usageTurn = (turnIndex: number, at: number) => ({
+    turnIndex,
+    input: 100,
+    output: 10,
+    cached: turnIndex === 0 ? null : 40,
+    cacheWrite: null,
+    reasoning: 1,
+    source: 'provider' as const,
+    usageStatus: 'ok' as const,
+    costUsd: 0.25,
+    at,
+  })
+  const spend = (at: number) => ({
+    kind: 'image' as never,
+    provider: 'p',
+    model: 'img',
+    output: 'image' as never,
+    quantity: 1,
+    cost: 0.5,
+    currency: 'USD' as const,
+    at,
+  })
+  const before = request(0)
+  appendStep(store, { runId: run.id, seq: 0, kind: 'text', content: '先搭框架' })
+  const dispatchBefore = appendStep(store, {
+    runId: run.id,
+    seq: 1,
+    kind: 'tool_action',
+    toolName: 'task',
+  })
+  const beforeAt = Date.now()
+  appendRunMedia(store, run.id, spend(beforeAt))
+  recordFileRead(store, conversationId, 'before.md', 'h-before')
+  await clockPast(Date.now())
+  const injected = appendStep(store, {
+    runId: run.id,
+    seq: 2,
+    kind: 'user',
+    content: '改成蓝色',
+    payload: {
+      kind: 'user',
+      attachments: [{ type: 'file', path: 'a.png', name: 'a.png', mime: 'image/png', size: 1 }],
+    },
+  })
+  await clockPast(injected.createdAt)
+  const after = request(1)
+  appendStep(store, { runId: run.id, seq: 3, kind: 'text', content: '已改成蓝色' })
+  const dispatchAfter = appendStep(store, {
+    runId: run.id,
+    seq: 4,
+    kind: 'tool_action',
+    toolName: 'task',
+  })
+  registerResource(store, {
+    runId: run.id,
+    toolName: 'run_command',
+    sourceType: 'stdout',
+    status: 'complete',
+  })
+  store.db
+    .query(
+      `INSERT INTO goal_checks (id, goal_id, conversation_id, run_id, verdict, reason, provider, model, created_at)
+       VALUES ('gc_after', 'gl', ?, ?, 'not_met', '', 'p', 'm', ?)`,
+    )
+    .run(conversationId, run.id, Date.now())
+  const afterAt = Date.now()
+  appendRunMedia(store, run.id, spend(afterAt))
+  recordFileRead(store, conversationId, 'after.md', 'h-after')
+  updateRunUsage(store, run.id, {
+    inputTokens: 200,
+    outputTokens: 20,
+    cachedTokens: 40,
+    cacheWriteTokens: null,
+    reasoningTokens: 2,
+    cost: 0.5,
+    currency: 'USD',
+    turns: [usageTurn(0, beforeAt), usageTurn(1, afterAt)],
+  })
+  finishRun(store, run.id, {
+    status: 'failed',
+    stopReason: 'provider_error',
+    errorMessage: '服务出错',
+  })
+  const child = (title: string) =>
+    createConversation(store, {
+      workspaceId,
+      provider: 'p',
+      model: 'm',
+      parentConversationId: conversationId,
+      title,
+    })
+  const kept = await turn(store, child('注入前派发').id, workspaceId, '子任务一', {
+    stepId: dispatchBefore.id,
+    nodeId: 'n1',
+  })
+  const droppedChild = child('注入后派发')
+  await turn(store, droppedChild.id, workspaceId, '子任务二', {
+    stepId: dispatchAfter.id,
+    nodeId: 'n1',
+  })
+  const later = await turn(store, conversationId, workspaceId, '第三问')
+  return {
+    first,
+    message: message.id,
+    run: run.id,
+    injected,
+    before,
+    after,
+    kept,
+    droppedChild,
+    later,
+    beforeAt,
+  }
+}
+
+/**
+ * 原始失败形状：运行中注入的输入在会话流中显示为用户气泡，但撤回只接受消息 id，该行无法撤回并编辑。
+ */
+test('撤回到运行中注入的输入：该轮截断于该输入，其后的记录与之后的轮次删除，轮次行按保留部分重写', async () => {
+  const { store, ws, cv } = fresh()
+  try {
+    const t = await injectedTurn(store, cv.id, ws.id)
+
+    expect(rewindConversation(store, cv.id, t.injected.id)).toEqual({
+      content: '改成蓝色',
+      attachments: [{ type: 'file', path: 'a.png', name: 'a.png', mime: 'image/png', size: 1 }],
+    })
+
+    expect(listMessages(store, cv.id).map((m) => m.content)).toEqual(['第一问', '做一个页面'])
+    expect(listRuns(store, cv.id).map((r) => r.id)).toEqual([t.first.run, t.run])
+    expect(listSteps(store, t.run).map((s) => s.seq)).toEqual([0, 1])
+    expect(listProviderRequests(store, t.run).map((r) => r.id)).toEqual([t.before])
+    expect(count(store, 'intermediate_resources WHERE run_id = ?', t.run)).toBe(0)
+    expect(count(store, 'goal_checks WHERE run_id = ?', t.run)).toBe(0)
+    // 注入之前派发的子会话轮次保留，之后派发的子会话整条删除。
+    expect(count(store, 'runs WHERE id = ?', t.kept.run)).toBe(1)
+    expect(getConversation(store, t.droppedChild.id)).toBeNull()
+    expect(fileReadHash(store, cv.id, 'before.md')).toBe('h-before')
+    expect(fileReadHash(store, cv.id, 'after.md')).toBeNull()
+
+    const run = getRun(store, t.run)!
+    expect(run).toMatchObject({
+      status: 'interrupted',
+      stopReason: 'user_interrupt',
+      errorMessage: null,
+      errorCode: null,
+      stepCount: 2,
+      finishedAt: t.injected.createdAt,
+    })
+    expect(run.usage).toMatchObject({
+      inputTokens: 100,
+      outputTokens: 10,
+      cachedTokens: null,
+      reasoningTokens: 1,
+      cost: 0.25,
+      turns: [{ turnIndex: 0, at: t.beforeAt }],
+      media: [{ at: t.beforeAt }],
+    })
+  } finally {
+    store.close()
+  }
+})
+
+test('撤回点只接受本会话的消息与注入的用户输入：工具步骤、回执、执行事实与其他会话的步骤返回 null，不修改记录', async () => {
+  const { store, ws, cv } = fresh()
+  try {
+    const t = await injectedTurn(store, cv.id, ws.id)
+    const land = (seq: number, payload: Record<string, unknown>) =>
+      appendStep(store, {
+        runId: t.run,
+        seq,
+        kind: 'user',
+        content: '回执',
+        payload: payload as never,
+      }).id
+    const receipt = land(10, { kind: 'user', origin: { kind: 'subagent', id: 'cv_x' } })
+    const notice = land(11, { kind: 'user', notice: true })
+    const other = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
+    for (const id of [t.first.tool, t.first.reply, receipt, notice]) {
+      expect(rewindConversation(store, cv.id, id as StepId)).toBeNull()
+    }
+    expect(rewindConversation(store, other.id, t.injected.id)).toBeNull()
+    expect(listSteps(store, t.run)).toHaveLength(7)
+    expect(listRuns(store, cv.id)).toHaveLength(3)
   } finally {
     store.close()
   }

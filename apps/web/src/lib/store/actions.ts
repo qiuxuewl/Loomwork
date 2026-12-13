@@ -670,11 +670,19 @@ export function checkMessageModel(): boolean {
 }
 
 /**
- * 只有发起一轮的用户消息可以作为撤回或分叉的位置：它是账本 `messages` 表中的一行，id 以 `ms_` 开头。
- * 运行中途追加的输入是该轮的一个步骤；尚未得到服务端确认的消息使用本机生成的 id。两者都不是一轮的边界。
+ * 发起一轮的用户消息：账本 `messages` 表中的一行，id 以 `ms_` 开头。只有它可以作为分叉的位置：分叉复制整轮，
+ * 不在一轮的中间截断。尚未得到服务端确认的消息使用本机生成的 id，不是任何位置。
  */
 export function isTurnMessage(id: string): boolean {
   return id.startsWith('ms_')
+}
+
+/**
+ * 可以撤回到的用户输入：发起一轮的消息，或运行中注入当前轮次的输入（会话流中的用户气泡，id 是步骤 id，以 `st_` 开头；
+ * 回执与执行事实不显示为用户气泡）。撤回到注入的输入时，服务端在该处截断这一轮。
+ */
+export function isRewindPoint(id: string): boolean {
+  return isTurnMessage(id) || id.startsWith('st_')
 }
 
 /**

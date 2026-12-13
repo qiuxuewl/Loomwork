@@ -18,6 +18,7 @@ import { DEFAULT_DENSITY } from '@qywork/ai'
 import type { ConversationId, MessageId, RunId, WorkspaceId } from '@qywork/core'
 import {
   appendMessage,
+  appendStep,
   ContentStore,
   createConversation,
   createRun,
@@ -66,8 +67,8 @@ async function setup(root = '/tmp/ws') {
     store,
     workspaceId: ws.id,
     workspaceRoot: root,
-    runs: { isBusy: (id: string) => busy.has(id) },
-    bus: { publish: (ev: { type: string }) => void events.push(ev) },
+    runs: { isBusy: (id: string) => busy.has(id), currentRunId: () => null },
+    bus: { publish: (ev: { type: string }) => void events.push(ev), currentSeq: 0 },
     collectGarbage: () => {
       collected++
       return { removed: 0 }
@@ -446,4 +447,72 @@ test('工作区以 8.3 短路径打开（Windows）：文件工具写入后撤�
     // 卷上关闭了短文件名时短路径与原路径相同，本用例即退化为上一条的普通路径情形。
     return short || real
   })
+})
+
+/**
+ * 原始失败形状：运行中注入的输入（「调整方向」等）在会话流中是用户气泡，id 是步骤 id；撤回接口只接受消息 id，返回 404，
+ * 该行无法撤回并编辑。修改后按该步骤截断该轮；文件还原到注入那一刻：注入之前的修改保留，之后的修改撤销。
+ */
+test('撤回到运行中注入的输入：接受该步骤 id，文件还原到注入那一刻，刷新后的历史中撤回点之后没有内容', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'qywork-rewind-injected-')))
+  dirs.push(root)
+  const { store, content, ws, cv, deps, post, close } = await setup(root)
+  const get = async (path: string) => {
+    const url = new URL(`http://x${path}`)
+    return handleConversationsApi(url, new Request(url.href), deps)
+  }
+  try {
+    await writeFile(join(root, 'a.txt'), 'a0')
+    await writeFile(join(root, 'b.txt'), 'b0')
+    const first = await turn(store, cv.id, ws.id, '做一个页面')
+    const run = listRuns(store, cv.id).at(-1)!.id
+    const registry = new ToolRegistry()
+    registerBuiltinTools(registry)
+    const ctx = toolContext(store, content, root, run)
+    const edit = async (path: string, from: string, to: string) => {
+      await registry.execute('read_file', { path }, ctx)
+      const edits = [{ old_string: from, new_string: to }]
+      expect((await registry.execute('edit_file', { path, edits }, ctx)).status).toBe('success')
+    }
+    appendStep(store, { runId: run, seq: 0, kind: 'text', content: '先改 a' })
+    await edit('a.txt', 'a0', 'a1')
+    const injected = appendStep(store, {
+      runId: run,
+      seq: 1,
+      kind: 'user',
+      content: '改成蓝色',
+      payload: { kind: 'user' },
+    })
+    const tool = appendStep(store, { runId: run, seq: 2, kind: 'text', content: '已改成蓝色' })
+    await edit('a.txt', 'a1', 'a2')
+    await edit('b.txt', 'b0', 'b1')
+    const created = { path: 'new.txt', content: 'n' }
+    expect((await registry.execute('write_file', created, ctx)).status).toBe('success')
+
+    const rewind = `/api/conversations/${cv.id}/rewind`
+    expect((await get(`${rewind}?messageId=${tool.id}`))?.status).toBe(404)
+    expect((await post(rewind, { messageId: tool.id, restoreFiles: true }))?.status).toBe(404)
+    expect(await (await get(`${rewind}?messageId=${injected.id}`))?.json()).toEqual({ files: 3 })
+
+    const res = await post(rewind, { messageId: injected.id, restoreFiles: true })
+    expect(res?.status).toBe(200)
+    expect(await res?.json()).toEqual({
+      ok: true,
+      message: { content: '改成蓝色', attachments: [] },
+      files: { restored: 3, failed: [] },
+    })
+    expect(await readFile(join(root, 'a.txt'), 'utf8')).toBe('a1')
+    expect(await readFile(join(root, 'b.txt'), 'utf8')).toBe('b0')
+    expect(existsSync(join(root, 'new.txt'))).toBe(false)
+
+    const history = (await (await get(`/api/conversations/${cv.id}/history`))?.json()) as {
+      messages: { content: string }[]
+      steps: { runId: string; content: string | null }[]
+    }
+    expect(history.messages.map((m) => m.content)).toEqual(['做一个页面'])
+    expect(history.steps.filter((s) => s.runId === run).map((s) => s.content)).toEqual(['先改 a'])
+    expect(first).toBe(listMessages(store, cv.id)[0]!.id)
+  } finally {
+    close()
+  }
 })

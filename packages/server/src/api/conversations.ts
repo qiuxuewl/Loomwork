@@ -579,12 +579,13 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
   }
 
   /*
-   * 撤回到一条用户消息之前（`store` 的 `repos/history-edit.ts`）。
+   * 撤回到一条用户输入之前（`store` 的 `repos/history-edit.ts`）。`messageId` 是用户消息的 id，或运行中注入当前轮次的
+   * 用户输入的步骤 id（会话流中的用户气泡二者都有）；字段名沿用消息，其他步骤 id 返回 404。撤回到注入的输入时该轮在此截断。
    *
    * 运行中的会话返回 409：撤回读取并改写轮次与步骤，运行中的轮次仍在向这些行写入。子会话不支持：
    * 它的历史由派发它的会话决定。
    *
-   * 撤回是硬删除。被撤回的消息在响应中返回，由界面放回输入框；它的附件文件保留在会话的附件目录中，
+   * 撤回是硬删除。被撤回的正文与附件在响应中返回，由界面放回输入框；它的附件文件保留在会话的附件目录中，
    * 重新发送时仍可引用。
    *
    * `restoreFiles: true` 时同时把文件工具在被撤回的轮次中修改过的文件还原到撤回点之前（`checkpoints/restore.ts`），
@@ -596,7 +597,7 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
     const conversation = getConversation(d.store, id)
     if (!conversation) return json({ error: 'conversation not found', message: '会话不存在' }, 404)
     if (conversation.parentConversationId) return json({ error: '子会话不支持该操作' }, 422)
-    const files = rewindFiles(d.store, id, (url.searchParams.get('messageId') ?? '') as MessageId)
+    const files = rewindFiles(d.store, id, (url.searchParams.get('messageId') ?? '') as StepId)
     if (!files) return json({ error: 'message not found', message: '消息不存在' }, 404)
     return json({ files: files.length })
   }
@@ -612,7 +613,9 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
     if (conversation.parentConversationId) return json({ error: '子会话不支持该操作' }, 422)
     if (d.runs.isBusy(id)) return json({ error: '该会话正在执行，请先中断' }, 409)
     const messageId =
-      typeof body.messageId === 'string' && body.messageId ? (body.messageId as MessageId) : null
+      typeof body.messageId === 'string' && body.messageId
+        ? (body.messageId as MessageId | StepId)
+        : null
     if (!messageId) return json({ error: '缺少 messageId' }, 422)
     // 还原在删除记录之前、与忙碌检查在同一个同步段中完成，理由见 `restoreFiles`。
     let files: RestoreReport | null = null

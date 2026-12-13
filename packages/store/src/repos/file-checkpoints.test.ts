@@ -1,5 +1,5 @@
 /**
- * 文件检查点的账本一侧。覆盖范围：`repos/file-checkpoints.ts`、`repos/history-edit.ts` 的 `rewindFiles` 与撤回时的级联删除、
+ * 文件检查点的账本一侧。覆盖范围：`repos/file-checkpoints.ts`（含按注入输入分段）、`repos/history-edit.ts` 的 `rewindFiles` 与撤回时的删除、
  * `resources.ts` 的 `referencedContentHashes`（检查点引用的正文不被回收）、`fork/conversation.ts` 复制检查点。
  * 工作区文件的还原由 `server/src/checkpoints/restore.test.ts` 覆盖。
  */
@@ -202,6 +202,66 @@ test('分叉复制检查点：副本撤回得到同样的还原内容，删除�
     expect(
       rewindFiles(store, fork.id, forkSecond)?.map((c) => text(content, c.contentHash)),
     ).toEqual(['a0', null])
+  } finally {
+    close()
+  }
+})
+
+/**
+ * 原始失败形状（按轮记录时）：一轮中注入输入之前与之后各修改一次同一文件，撤回到注入点只能取得该轮开始时的内容，
+ * 注入之前的修改被一并撤销。按段记录后取得的是注入那一刻的内容。
+ */
+test('按段记录：撤回到注入的输入时取该点之后各段最早的记录，撤回到消息时仍取整轮最早的记录', async () => {
+  const { store, content, ws, cv, close } = fresh()
+  try {
+    const t = await turn(store, cv.id, ws.id, '做页面')
+    const inject = (seq: number, payload: Record<string, unknown> = { kind: 'user' }) =>
+      appendStep(store, {
+        runId: t.run,
+        seq,
+        kind: 'user',
+        content: '改',
+        payload: payload as never,
+      })
+    recordFileCheckpoint(store, content, t.run, '/w/a.txt', bytes('a0'))
+    // 回执与执行事实不开新段。
+    inject(1, { kind: 'user', origin: { kind: 'subagent', id: 'cv_x' } })
+    inject(2, { kind: 'user', notice: true })
+    recordFileCheckpoint(store, content, t.run, '/w/a.txt', bytes('仍属第 0 段'))
+    const first = inject(3)
+    recordFileCheckpoint(store, content, t.run, '/w/a.txt', bytes('a1'))
+    recordFileCheckpoint(store, content, t.run, '/w/new.txt', null)
+    const second = inject(6)
+    recordFileCheckpoint(store, content, t.run, '/w/a.txt', bytes('a2'))
+    recordFileCheckpoint(store, content, t.run, '/w/b.txt', bytes('b0'))
+    const next = await turn(store, cv.id, ws.id, '下一问')
+    recordFileCheckpoint(store, content, next.run, '/w/c.txt', bytes('c0'))
+
+    const plan = (id: string) =>
+      rewindFiles(store, cv.id, id as StepId)?.map((c) => [c.path, text(content, c.contentHash)])
+    expect(plan(first.id)).toEqual([
+      ['/w/a.txt', 'a1'],
+      ['/w/b.txt', 'b0'],
+      ['/w/c.txt', 'c0'],
+      ['/w/new.txt', null],
+    ])
+    expect(plan(second.id)).toEqual([
+      ['/w/a.txt', 'a2'],
+      ['/w/b.txt', 'b0'],
+      ['/w/c.txt', 'c0'],
+    ])
+    expect(plan(t.message)).toEqual([
+      ['/w/a.txt', 'a0'],
+      ['/w/b.txt', 'b0'],
+      ['/w/c.txt', 'c0'],
+      ['/w/new.txt', null],
+    ])
+
+    // 撤回到第一条注入输入：该轮注入之前的记录保留，之后各段与之后的轮次一并删除。
+    rewindConversation(store, cv.id, first.id as StepId)
+    expect(
+      earliestCheckpoints(store, [t.run]).map((c) => [c.path, text(content, c.contentHash)]),
+    ).toEqual([['/w/a.txt', 'a0']])
   } finally {
     close()
   }

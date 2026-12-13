@@ -3,6 +3,7 @@ import { createSignal, createUniqueId, For, onCleanup, onMount, Show, useContext
 import {
   fontScale,
   forkAt,
+  isRewindPoint,
   isRunning,
   isTurnMessage,
   requestRewind,
@@ -58,8 +59,11 @@ export function UserRow(props: { id: string; item: TranscriptItem }) {
         <Show when={props.item.text}>
           <UserBubble text={props.item.text} />
         </Show>
-        {/* 撤回与分叉只对主会话中发起一轮的消息提供，会话执行期间不提供：两者都改写该会话的轮次记录。 */}
-        <Show when={inMain && isTurnMessage(props.id) && !isRunning()}>
+        {/*
+         * 撤回与分叉只在主会话中提供，会话执行期间不提供：两者都改写该会话的轮次记录。撤回对发起一轮的消息与运行中注入的输入
+         * 都提供；分叉只对发起一轮的消息提供：分叉复制整轮，注入的输入在一轮的中间。
+         */}
+        <Show when={inMain && isRewindPoint(props.id) && !isRunning()}>
           <div class="user-actions">
             <button
               class="icon-btn"
@@ -70,15 +74,17 @@ export function UserRow(props: { id: string; item: TranscriptItem }) {
             >
               <IconPencil size={13} />
             </button>
-            <button
-              class="icon-btn"
-              type="button"
-              aria-label="从此处分叉"
-              data-tip="从此处分叉"
-              onClick={() => void forkAt(props.id)}
-            >
-              <IconBranch size={13} />
-            </button>
+            <Show when={isTurnMessage(props.id)}>
+              <button
+                class="icon-btn"
+                type="button"
+                aria-label="从此处分叉"
+                data-tip="从此处分叉"
+                onClick={() => void forkAt(props.id)}
+              >
+                <IconBranch size={13} />
+              </button>
+            </Show>
           </div>
         </Show>
       </div>
