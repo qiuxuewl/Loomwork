@@ -32,7 +32,8 @@ export class FailureLimiter {
       return
     }
     if (this.entries.size >= PRUNE_AT) {
-      for (const [k, v] of this.entries) if (now - v.since >= FAILURE_WINDOW_MS) this.entries.delete(k)
+      for (const [k, v] of this.entries)
+        if (now - v.since >= FAILURE_WINDOW_MS) this.entries.delete(k)
     }
     this.entries.set(key, { count: 1, since: now })
   }
