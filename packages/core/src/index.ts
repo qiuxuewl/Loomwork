@@ -695,6 +695,21 @@ export {
   type ConversationSearchResponse,
   SEARCH_MIN_CHARS,
 } from './protocol/search.ts'
+// 模型在一轮之中向用户提出的带选项问题与回答（`ask_user`）
+export {
+  ASK_USER_TOOL,
+  answerProblem,
+  OPTIONS_MAX,
+  OPTIONS_MIN,
+  parseQuestions,
+  QUESTIONS_MAX,
+  type QuestionAnswer,
+  type QuestionAnswerCommand,
+  type QuestionOption,
+  type QuestionReply,
+  type QuestionResult,
+  type UserQuestion,
+} from './protocol/questions.ts'
 // 客户端 → 服务端的指令、握手与配对
 export {
   type BrowserCapability,

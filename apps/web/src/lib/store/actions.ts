@@ -19,6 +19,7 @@ import { ApiError } from '../client.ts'
 import { readSession, writeSession } from '../session.ts'
 import { client } from './client.ts'
 import { report } from './client-log.ts'
+import { pendingQuestion } from './questions.ts'
 import {
   addWorkspace,
   loadServerConfig,
@@ -821,6 +822,9 @@ export function sendMessage(content: string, attachments?: Attachment[], steer =
   )
     return false
   const queued = hasRun()
+  // 本轮在等待问题的回答时，服务端把这条消息作为回答（`message.send`），回答随 `tool.finished` 显示在问题卡片中，
+  // 不乐观呈现：它既不进入队列，也不开始新一轮。服务端判定已不在等待时照常排队或开始一轮，由其事件呈现。
+  const answering = pendingQuestion(id) !== null
   setState(
     produce((s) => {
       const v = s.views[id]
@@ -838,8 +842,10 @@ export function sendMessage(content: string, attachments?: Attachment[], steer =
         ...(attachments?.length ? { attachments } : {}),
         steer,
       }
-      if (queued) s.followUps.push(message)
-      else beginRoundDraft(s, id, message)
+      if (!answering) {
+        if (queued) s.followUps.push(message)
+        else beginRoundDraft(s, id, message)
+      }
       if (v) v.error = null
     }),
   )

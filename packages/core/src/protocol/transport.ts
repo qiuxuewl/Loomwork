@@ -9,6 +9,7 @@ import type { ConversationId } from '../domain/ids.ts'
 import type { Attachment, PermissionMode } from '../domain/model.ts'
 import type { BrowserPresentation, BrowserUnavailableReason } from './native-browser.ts'
 import type { DesktopGrant } from './native-desktop.ts'
+import type { QuestionAnswerCommand } from './questions.ts'
 
 // ─────────────────────────────── 握手 ───────────────────────────────
 
@@ -246,6 +247,7 @@ export type ClientCommand =
   | FollowUpDropCommand
   | CommandStopCommand
   | SubagentStopCommand
+  | QuestionAnswerCommand
 
 export interface SendMessageCommand {
   type: 'message.send'

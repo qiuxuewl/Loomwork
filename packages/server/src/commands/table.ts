@@ -8,6 +8,7 @@ import { conversationCommands } from './conversation.ts'
 import { goalCommands } from './goals.ts'
 import type { CommandHandlers } from './handler.ts'
 import { messageCommands } from './messages.ts'
+import { questionCommands } from './questions.ts'
 
 type Table = Partial<CommandHandlers>
 
@@ -39,4 +40,5 @@ export const COMMAND_HANDLERS: CommandHandlers = merge(
   messageCommands,
   goalCommands,
   controlCommands,
+  questionCommands,
 )

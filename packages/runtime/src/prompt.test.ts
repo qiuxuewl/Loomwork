@@ -500,7 +500,7 @@ describe('完成、停下等待用户与执行失败的判定', () => {
     for (const kind of TODO_BLOCKERS) expect(prompt.split(`- ${kind}：`)).toHaveLength(2)
     expect(prompt).not.toContain('- service：')
     expect(prompt).toContain(
-      '停下等待用户只有一种方式：用 write_todos 把该项标为 blocked（步骤不多于三个的任务同样如此）',
+      '结束本轮等待用户只有一种方式：用 write_todos 把该项标为 blocked（步骤不多于三个的任务同样如此）',
     )
     expect(prompt).toContain('受阻只有以下四类，每一类都是在等待用户')
     expect(prompt).toContain(
@@ -568,6 +568,43 @@ describe('完成、停下等待用户与执行失败的判定', () => {
   test('写记忆在完成纠正所要求的修改之后', () => {
     const withMemory = buildSystemPrompt(new Set(['write_memory']))
     expect(withMemory).toContain('先完成本次纠正所要求的修改，再写入记忆。')
+  })
+})
+
+/**
+ * 轮内提问（`ask_user`）与受阻的分工只写在一处：受阻结束本轮，用于需要用户在对话之外完成的操作；
+ * 提问不结束本轮，用于用户在几个选项之间的选择。两处都写「停下等待用户」时，同一情形有两条可选的规则。
+ */
+describe('轮内提问与受阻的分工', () => {
+  const withAsk = buildSystemPrompt(new Set(['run_command', 'ask_user']))
+  const line = withAsk.split('\n').find((l) => l.startsWith('- 向用户提问：')) ?? ''
+
+  test('有 ask_user 时能力段写明何时提问；没有时不提及', () => {
+    expect(line).toContain('ask_user 在本轮之中提出带选项的问题，用户作答后继续执行，不结束本轮')
+    expect(line).toContain(
+      '几种做法得到的交付物明显不同，且无法依据已有信息判断哪一种更接近用户意图',
+    )
+    expect(line).toContain('能判断哪一种更接近用户意图时直接执行，不提问')
+    expect(buildSystemPrompt(new Set(['run_command']))).not.toContain('ask_user')
+  })
+
+  test('选择用提问、对话之外的操作用受阻，受阻四类按此分到两侧', () => {
+    expect(line).toContain('spend 中是否同意一项花费；irreversible 中操作的对象')
+    expect(line).toContain(
+      '需要用户在对话之外完成的操作或提供的内容（user_only 中的扫码、验证码、密码、登录、开关与用户本人的文件）以及 review，仍用 write_todos 标为 blocked',
+    )
+  })
+
+  test('受阻是结束本轮等待用户的唯一方式，不再写为停下等待用户的唯一方式', () => {
+    expect(withAsk).toContain('结束本轮等待用户只有一种方式：用 write_todos 把该项标为 blocked')
+    expect(withAsk).toContain('只在「工作方式」所列的受阻情形中结束本轮等待用户')
+    expect(withAsk).not.toContain('停下等待用户')
+  })
+
+  test('写明目标自动继续的轮次中提问时的行为', () => {
+    expect(line).toContain(
+      '目标自动继续的轮次中提问时，本轮同样等待作答，作答之前目标不推进；用户停止本轮时目标转为暂停',
+    )
   })
 })
 

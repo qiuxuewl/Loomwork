@@ -136,6 +136,26 @@
   padding: 0 var(--s-3);
   font-size: var(--fs-sm);
 }
+/* 待回答的问题：单行，高度与目标行相同；整行是一个按钮，点击滚动到问题卡片。 */
+.question-chip {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 var(--s-3);
+  font-size: var(--fs-sm);
+}
+.question-jump {
+  height: 24px;
+  padding: 0 var(--s-1);
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--fs-sm);
+}
+.question-jump:hover {
+  background: var(--bg-hover);
+}
 .goal-line {
   display: flex;
   align-items: center;
@@ -251,7 +271,9 @@
   background: transparent;
 }
 .goal-chip + .followup-cards,
-.followup-cards + .followup-cards {
+.followup-cards + .followup-cards,
+.question-chip + .goal-chip,
+.question-chip + .followup-cards {
   border-top: 1px solid var(--border-subtle);
 }
 .followup-card {

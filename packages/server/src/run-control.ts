@@ -84,6 +84,7 @@ import {
   workspaceOf,
 } from '@qywork/store'
 import {
+  AskUserPort,
   BrowserPort,
   BrowserSearchPort,
   CanvasPort,
@@ -204,6 +205,8 @@ function topLevelPorts(
     // 皮肤库与宠物库只交给顶层会话：切换由界面在当前会话执行，成员会话（`team-run.ts`）不提供。
     provide(PersonalizationPort, personalizationPort(deps.bus)),
     provide(PetPort, petPort(deps.bus)),
+    // 提问由界面作答，只交给顶层会话：成员会话（`team-run.ts`）没有面向用户的界面。
+    ...(deps.questions ? [provide(AskUserPort, deps.questions.portFor(conversationId))] : []),
   ])
 }
 
