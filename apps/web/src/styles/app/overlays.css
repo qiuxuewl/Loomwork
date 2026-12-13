@@ -588,6 +588,68 @@
   gap: 14px;
 }
 
+/* 配对页（`PairGate.tsx`）：经远程访问打开、尚未配对时覆盖整个窗口。 */
+.pair-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: var(--safe-top) var(--s-4) 0;
+  background: var(--bg-app);
+}
+
+/* 尺寸固定（B9）：错误行留有固定高度，出现错误时卡片不变形，按钮位置不变。 */
+.pair-gate-card {
+  width: min(320px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.pair-gate-title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  text-align: center;
+  color: var(--text-primary);
+}
+
+.pair-gate-code {
+  padding: 10px var(--s-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-xs);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 24px;
+  letter-spacing: 0.3em;
+  text-align: center;
+}
+
+.pair-gate-code:focus {
+  outline: none;
+  border-color: var(--border-focus);
+}
+
+.pair-gate-card .btn-primary {
+  min-height: 40px;
+  justify-content: center;
+}
+
+.pair-gate-error {
+  min-height: 1.5em;
+  max-height: 1.5em;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  font-size: var(--fs-sm);
+  color: var(--danger);
+}
+
 /* 已发送消息中的图片附件（`AttachmentViewer.tsx`）。尺寸固定（CLAUDE.md B9），图片在框内等比缩放。 */
 .attachment-viewer {
   width: min(960px, calc(100vw - 32px));

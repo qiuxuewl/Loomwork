@@ -25,6 +25,7 @@ import type { ServerWebSocket } from 'bun'
 import pkg from '../package.json' with { type: 'json' }
 import type { EventBus, Subscriber } from './bus.ts'
 import type { SocketData } from './deps.ts'
+import type { Caller } from './pairing.ts'
 import type { RunManager } from './runs.ts'
 
 /**
@@ -80,8 +81,8 @@ export function handleHello(
   frame: HelloFrame,
   deps: {
     bus: EventBus
-    /** 令牌校验，即 `Pairing.verify`：鉴权只有这一个实现。 */
-    verify(candidate: string | null | undefined): boolean
+    /** 令牌校验，即按该连接的 `scope` 调用的 `Pairing.verify`：鉴权只有这一个实现。 */
+    verify(candidate: string | null | undefined): Caller | null
     unsubscribers: Map<string, () => void>
     /** 传入的是运行中的配置（`/api/config` 的 PUT 会就地修改它），不是启动时的快照。 */
     config: QyConfig
@@ -116,13 +117,15 @@ export function handleHello(
     announcePanelTabs(): void
   },
 ) {
-  if (!deps.verify(frame.token)) {
+  const caller = deps.verify(frame.token)
+  if (!caller) {
     log.warn('ws', '握手被拒绝：令牌无效', { id: ws.data.id, origin: frame.origin })
     ws.send(JSON.stringify({ type: 'hello.err', reason: 'bad_token', message: '令牌无效' }))
     ws.close(1008, 'unauthorized')
     return
   }
   ws.data.authed = true
+  ws.data.device = caller.device
   ws.data.origin = frame.origin
 
   /*

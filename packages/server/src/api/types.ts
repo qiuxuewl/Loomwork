@@ -19,6 +19,7 @@ import type { CanvasService } from '../canvas/service.ts'
 import type { CloudAccount } from '../cloud/account.ts'
 import type { RemoteAccess } from '../cloud/remote.ts'
 import type { CommandTaskTable } from '../command-tasks/table.ts'
+import type { LanAccess } from '../lan/access.ts'
 import type { Pairing } from '../pairing.ts'
 import type { RenderQueue } from '../render/queue.ts'
 import type { RunManager } from '../runs.ts'
@@ -39,8 +40,10 @@ export interface ApiDeps {
   port: number
   /** 云端账号；未配置云端地址时为 null。 */
   cloud: CloudAccount | null
-  /** 远程访问的开关与隧道状态。 */
+  /** 经云端远程访问的开关与隧道状态。 */
   remote: RemoteAccess
+  /** 远程访问（局域网直连）的设置、配对码与设备清单。 */
+  lan: LanAccess
   /** 顶层会话换模型时，按本轮可用的工具估算，不以无端口的工具表代替。 */
   topLevelEnvelope?(
     id: ConversationId,

@@ -163,6 +163,11 @@ export interface QyConfig {
    */
   remote?: boolean
   /**
+   * 远程访问（局域网直连）：已配对的设备经局域网或用户自建的反向代理访问本机，不经云端。
+   * 缺省或 `enabled` 不为 true 时不监听局域网，见 `server` 的 `lan/access.ts`。
+   */
+  lanAccess?: LanAccessConfig
+  /**
    * Office 工具使用的 Python 解释器绝对路径。缺省时在 PATH 中查找 `python`，排除 Windows 商店别名。
    */
   officePython?: string
@@ -235,6 +240,17 @@ export interface QyConfig {
    * 设置页保存后即生效，无需重启。
    */
   hooks?: HookEntry[]
+}
+
+/** 远程访问（局域网直连）的设置。各项缺省时的取值由 `server` 的 `lan/access.ts` 决定。 */
+export interface LanAccessConfig {
+  enabled?: boolean
+  /** 局域网监听器的端口，1–65535 的整数。 */
+  port?: number
+  /** 访问地址与二维码使用的本机 IPv4 地址；不在本机当前的地址中时按排序取第一个。 */
+  address?: string
+  /** 用户自建的反向代理或隧道的外部地址（只含协议、主机与端口），填写后二维码使用它。 */
+  externalUrl?: string
 }
 
 /**
@@ -1065,6 +1081,49 @@ function mediaBaseProblem(spec: object, kind: MediaKind): string | null {
 }
 
 /**
+ * 远程访问设置的问题。外部地址只接受来源（`https://example.com`）：界面的请求路径都以 `/` 开头，
+ * 反向代理挂在子路径下时页面无法加载。
+ */
+function lanAccessProblems(value: unknown): string[] {
+  if (value === undefined) return []
+  if (!isRecord(value)) return ['远程访问设置必须是对象']
+  const problems: string[] = []
+  const { enabled, port, address, externalUrl } = value
+  if (enabled !== undefined && typeof enabled !== 'boolean') {
+    problems.push('远程访问的开关必须是 true 或 false')
+  }
+  if (
+    port !== undefined &&
+    !(Number.isInteger(port) && Number(port) >= 1 && Number(port) <= 65535)
+  ) {
+    problems.push('远程访问的端口必须是 1 至 65535 之间的整数')
+  }
+  if (
+    address !== undefined &&
+    !(
+      typeof address === 'string' &&
+      /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(address) &&
+      address.split('.').every((n) => Number(n) <= 255)
+    )
+  ) {
+    problems.push('远程访问的地址必须是 IPv4 地址')
+  }
+  if (externalUrl !== undefined) {
+    const parsed = typeof externalUrl === 'string' ? URL.parse(externalUrl) : null
+    if (
+      !parsed ||
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.origin !== externalUrl
+    ) {
+      problems.push(
+        '外部地址必须是 http 或 https 地址，只含协议、主机与端口，例如 https://example.com',
+      )
+    }
+  }
+  return problems
+}
+
+/**
  * 配置合规性检查：仅检出结构性错误——此类配置落盘后会静默破坏后续请求。包含两类：
  * 思考档位与模型库枚举值须在允许集合内（越界值将原样发送至 provider 并返回 400，或导致
  * 对应字段不再发送）；`active` 须指向已存在的接口。两类均阻止保存（返回 422 且不落盘）。
@@ -1106,6 +1165,7 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
   if (cfg.remote !== undefined && typeof cfg.remote !== 'boolean') {
     problems.push('remote 必须是 true 或 false')
   }
+  problems.push(...lanAccessProblems(cfg.lanAccess))
   if (cfg.idleCompaction !== undefined && typeof cfg.idleCompaction !== 'boolean') {
     problems.push('idleCompaction 必须是 true 或 false')
   }

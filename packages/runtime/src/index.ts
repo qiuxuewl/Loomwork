@@ -53,6 +53,7 @@ export {
   diagnoseConfig,
   diagnoseRunnable,
   idleCompactionMinTokensFor,
+  type LanAccessConfig,
   listMediaModels,
   loadConfig,
   type MediaModelEntry,

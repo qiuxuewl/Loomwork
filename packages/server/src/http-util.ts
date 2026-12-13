@@ -81,6 +81,19 @@ export function bytesResponse(
   })
 }
 
+/**
+ * 模型可写入的文件（工作区文件、宠物帧图）按原字节返回时附带的响应头，对所有监听器相同。
+ *
+ * 这类文件可以是带脚本的 SVG 或 HTML。以顶层页面打开时（如手机上长按图片后在新标签页打开），页面与界面同源，
+ * 脚本可以读取 localStorage 中的设备令牌；直链的查询串中也带着令牌。`sandbox` 使页面成为不透明源且不执行脚本。
+ * 不要加入 `allow-scripts`：不透明源中的脚本仍能从自身地址读取令牌并发往外部。
+ * 该头只作用于文档：`<img>`、`<video>`、`<audio>` 与 `fetch` 读取时不受影响，界面中这些位置照常显示。
+ */
+export const UNTRUSTED_FILE_HEADERS: Readonly<Record<string, string>> = {
+  'content-security-policy': 'sandbox',
+  'x-content-type-options': 'nosniff',
+}
+
 export function withCors(res: Response): Response {
   for (const [k, v] of Object.entries(CORS_HEADERS)) res.headers.set(k, v)
   return res

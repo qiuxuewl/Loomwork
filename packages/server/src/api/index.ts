@@ -23,6 +23,7 @@ import { handleFontsApi } from './fonts.ts'
 import { handleGitApi } from './git.ts'
 import { handleHostApi } from './host.ts'
 import { handleInstructionsApi } from './instructions.ts'
+import { handleLanApi } from './lan.ts'
 import { handleMcpApi } from './mcp.ts'
 import { handleMemoryApi } from './memory.ts'
 import { handlePairingApi } from './pairing.ts'
@@ -66,6 +67,7 @@ function resolveWorkspace(store: Store, url: URL): { id: string; root: string } 
 
 const HANDLERS: ApiHandler[] = [
   handlePairingApi,
+  handleLanApi,
   handleRenderApi,
   handleWorkspaceApi,
   handleConfigApi,

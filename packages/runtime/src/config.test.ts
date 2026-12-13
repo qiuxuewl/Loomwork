@@ -522,6 +522,30 @@ describe('配置诊断', () => {
     ])
   })
 
+  test('远程访问设置：端口为整数，地址为 IPv4，外部地址只含来源', () => {
+    const ok = {
+      enabled: true,
+      port: 7718,
+      address: '192.168.1.5',
+      externalUrl: 'https://qy.example.com',
+    }
+    expect(diagnoseConfig(cfg({ lanAccess: ok }))).toEqual([])
+    expect(diagnoseConfig(cfg({ lanAccess: { ...ok, port: 70000 } }))).toEqual([
+      '远程访问的端口必须是 1 至 65535 之间的整数',
+    ])
+    expect(diagnoseConfig(cfg({ lanAccess: { ...ok, address: '192.168.1.256' } }))).toEqual([
+      '远程访问的地址必须是 IPv4 地址',
+    ])
+    for (const externalUrl of ['https://qy.example.com/app', 'ftp://qy.example.com', 'qy']) {
+      expect(diagnoseConfig(cfg({ lanAccess: { ...ok, externalUrl } }))).toEqual([
+        '外部地址必须是 http 或 https 地址，只含协议、主机与端口，例如 https://example.com',
+      ])
+    }
+    expect(
+      diagnoseConfig(cfg({ lanAccess: { ...ok, enabled: 'yes' as unknown as boolean } })),
+    ).toEqual(['远程访问的开关必须是 true 或 false'])
+  })
+
   test('没有任何接口时不崩溃', () => {
     expect(diagnoseConfig({ active: { provider: 'x', model: 'm' }, providers: {} })).toHaveLength(1)
   })

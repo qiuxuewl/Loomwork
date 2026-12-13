@@ -4,8 +4,8 @@
  * 桌面端与手机端连接同一个服务、使用同一套协议。桌面端不经由 Tauri IPC 取得数据，
  * 它是本服务的一个 Web 客户端：手机端因此无需第二套后端，两端的能力也不会出现差异。
  *
- * 绑定地址由调用方决定（`qy serve` 默认 127.0.0.1）。手机经云端隧道访问（`cloud/remote.ts`），
- * 不直接连接本服务。任何监听地址上令牌鉴权都是强制的（见 pairing.ts）。
+ * 绑定地址由调用方决定（`qy serve` 默认 127.0.0.1）。其他设备经远程监听器访问：局域网直连（`lan/access.ts`）
+ * 或云端隧道（`cloud/remote.ts`），不连接主监听器。任何监听地址上令牌鉴权都是强制的（见 pairing.ts）。
  */
 
 import { mkdirSync } from 'node:fs'
@@ -53,6 +53,7 @@ import type { ServerWebSocket } from 'bun'
 import { uiMediaPort } from './api/canvas.ts'
 import { PROVIDER_KEY_PATH, watchConfig } from './api/config.ts'
 import { handleApi, json } from './api/index.ts'
+import { LAN_API_PATH } from './api/lan.ts'
 import { publishPanelTabs } from './api/panel.ts'
 import { serveArt } from './art.ts'
 import { BrowserBridge } from './browser/bridge.ts'
@@ -82,7 +83,9 @@ import { createGitWatch } from './git-watch.ts'
 import { handleHello, parseClientFrame } from './handshake.ts'
 import { CORS_HEADERS, hostLabel, type WebSource, withCors } from './http-util.ts'
 import { startIdleCompaction } from './idle-compaction.ts'
-import { extractToken, Pairing, timingSafeEqual } from './pairing.ts'
+import { LanAccess } from './lan/access.ts'
+import { DeviceRegistry } from './lan/devices.ts'
+import { type AuthScope, extractToken, Pairing, timingSafeEqual } from './pairing.ts'
 import { servePluginUi } from './plugin-ui.ts'
 import { type PowerPort, startPowerGuard } from './power.ts'
 import { sanitizeProcessExitObservation } from './process-exit.ts'
@@ -161,6 +164,15 @@ export interface ServeOptions {
    * 连接后云端会关闭桌面端正在使用的隧道（同一设备只保留一条）。
    */
   remote?: boolean
+  /**
+   * 远程访问（局域网直连）的监听地址。只有 `qy serve` 传入，为 `0.0.0.0`（全部 IPv4 接口）：只绑定选定的地址时，
+   * 该地址经 DHCP 改变后监听失效。
+   *
+   * 未传入时不监听，设置照常读写。理由同 `remote`：测试与脚本启动的服务常读取用户的真实配置，
+   * 配置开启了远程访问时会在局域网上监听。回归测试传入 127.0.0.1：不在局域网接口上监听，
+   * Windows 上也不弹出防火墙询问。
+   */
+  lanHost?: string
   /** 浏览器动作之后等待页面静默的两个上限，毫秒。缺省为 `NETWORK_IDLE_MS` 与 `SETTLE_CEILING_MS`，仅用于回归测试。 */
   browserSettle?: { networkIdleMs?: number; ceilingMs?: number }
 }
@@ -214,7 +226,10 @@ function bootstrapWorkspace(store: Store, explicitRoot?: string): string {
 
 export function serve(opts: ServeOptions) {
   const bus = new EventBus()
-  watchConfig(opts.config, () => bus.publish({ type: 'config.changed' }))
+  watchConfig(opts.config, () => {
+    bus.publish({ type: 'config.changed' })
+    lan.sync()
+  })
   // 运行中的子 agent 与 run 同级：它们的生命周期跟随会话，而非派发它们的那一轮。
   const subagents = new SubagentRegistry()
   const runs = new RunManager(opts.store, bus, subagents)
@@ -318,9 +333,11 @@ export function serve(opts: ServeOptions) {
    */
   const renders = new RenderQueue(Boolean(opts.hostKey))
   const gitWatch = createGitWatch(opts.store, bus, opts.config)
-  // 令牌只有这一个持有者。外部注入的令牌也传给它，使鉴权只有一条路径。
+  // 令牌只有这一个持有者。外部注入的令牌也传给它，使鉴权只有一条路径。设备令牌由它经设备清单校验。
+  const devices = new DeviceRegistry(join(configDir(), 'lan-devices.json'))
   const pairing = new Pairing({
     deviceName: hostLabel(),
+    devices,
     ...(opts.token ? { token: opts.token } : {}),
   })
   const token = pairing.token
@@ -582,38 +599,48 @@ export function serve(opts: ServeOptions) {
       : null
 
   /**
-   * 远程监听器：只绑定 127.0.0.1 的随机端口，隧道客户端把手机的请求转发给它（`cloud/tunnel.ts`）。
+   * 远程监听器，两个实例：云端隧道转发的请求（127.0.0.1 的随机端口，`cloud/tunnel.ts`，进程令牌）与
+   * 局域网直连（`lan/access.ts`，设备令牌）。
    *
    * 与主监听器分开的原因：
-   * - 关闭远程访问时 `stop(true)` 断开全部手机连接，主监听器上的桌面端连接不受影响；
-   * - 经隧道到达的请求在本机看来都来自回环地址，而 `/internal/*` 与原生宿主路径只凭回环地址与宿主凭据判定，
-   *   因此这里对它们一律返回 404；取回已保存的 API Key 的路径同样返回 404。
+   * - 关闭远程访问时 `stop(true)` 断开全部远程连接，主监听器上的桌面端连接不受影响；
+   * - 经隧道或本机反向代理到达的请求在本机看来都来自回环地址，而 `/internal/*` 与原生宿主路径只凭回环地址与宿主凭据判定，
+   *   因此这里对它们一律返回 404；取回已保存的 API Key 的路径与远程访问的管理接口同样返回 404。
    *
-   * 两个监听器共用同一份 handler，因此共用同一个 bus / runs / store。handler 在下方定义，这里经后赋值的引用使用它。
+   * 各监听器共用同一份 handler，因此共用同一个 bus / runs / store。handler 在下方定义，这里经后赋值的引用使用它。
    */
+  const serveRemote = (hostname: string, port: number, scope: AuthScope) =>
+    Bun.serve<SocketData>({
+      ...handlers,
+      async fetch(req: Request, srv: Bun.Server<SocketData>) {
+        const { pathname } = new URL(req.url)
+        if (
+          pathname.startsWith('/internal/') ||
+          pathname === NATIVE_BROWSER_PATH ||
+          pathname === NATIVE_DESKTOP_PATH ||
+          // 已保存的 API Key 的明文只提供给本机的界面。
+          pathname === PROVIDER_KEY_PATH ||
+          // 已配对的设备不能生成配对码、吊销设备或修改远程访问的设置（`api/lan.ts`）。
+          pathname === LAN_API_PATH ||
+          pathname.startsWith(`${LAN_API_PATH}/`)
+        ) {
+          return new Response('not found', { status: 404 })
+        }
+        const forward = () => handlers.fetch(req, srv, scope)
+        const res =
+          scope === 'device'
+            ? await lan.handle(req, srv.requestIP(req)?.address ?? '', forward)
+            : await forward()
+        return res && remoteTransfer(req, res)
+      },
+      port,
+      hostname,
+    })
   let remoteServer: ReturnType<typeof Bun.serve<SocketData>> | null = null
   let boundPort = opts.port
   const remoteListener = {
     start: (): number => {
-      remoteServer ??= Bun.serve<SocketData>({
-        ...handlers,
-        async fetch(req: Request, srv: Bun.Server<SocketData>) {
-          const { pathname } = new URL(req.url)
-          if (
-            pathname.startsWith('/internal/') ||
-            pathname === NATIVE_BROWSER_PATH ||
-            pathname === NATIVE_DESKTOP_PATH ||
-            // 已保存的 API Key 的明文只提供给本机的界面。
-            pathname === PROVIDER_KEY_PATH
-          ) {
-            return new Response('not found', { status: 404 })
-          }
-          const res = await handlers.fetch(req, srv)
-          return res && remoteTransfer(req, res)
-        },
-        port: 0,
-        hostname: '127.0.0.1',
-      })
+      remoteServer ??= serveRemote('127.0.0.1', 0, 'process')
       return remoteServer.port ?? 0
     },
     stop: (): void => {
@@ -621,6 +648,23 @@ export function serve(opts: ServeOptions) {
       remoteServer = null
     },
   }
+
+  /*
+   * 远程访问（局域网直连），监听地址见 `ServeOptions.lanHost`。
+   * 配置每次落盘后按新值启停（`watchConfig`），首次启动在主监听器就绪之后。
+   */
+  const lanHost = opts.lanHost
+  const lan: LanAccess = new LanAccess({
+    config: opts.config,
+    devices,
+    hostName: pairing.deviceName,
+    listen: lanHost
+      ? (port) => {
+          const server = serveRemote(lanHost, port, 'device')
+          return { stop: () => server.stop(true) }
+        }
+      : null,
+  })
 
   /*
    * 云端账号与远程访问。未配置云端地址时账号为 null（`/api/cloud/state` 回答 unavailable），远程访问始终不可用。
@@ -653,7 +697,7 @@ export function serve(opts: ServeOptions) {
     remote.notify(event, conversationId, title),
   )
 
-  // handler 单独定义，供两个监听器共用。
+  // handler 单独定义，供各监听器共用。
   // 只写第一个类型参数：Bun 的签名是 serve<WebSocketData, R extends string>，
   // 第二个参数是路由表的路径键，此处经由 fetch 手动分派，没有路由表。
   const handlers = {
@@ -661,7 +705,11 @@ export function serve(opts: ServeOptions) {
     idleTimeout: 255,
     maxRequestBodySize: MAX_HTTP_REQUEST_BODY_BYTES,
 
-    async fetch(req: Request, srv: Bun.Server<SocketData>) {
+    /**
+     * 请求的分派，各监听器共用。`scope` 是请求到达的监听器所接受的凭据，原样交给 `Pairing.verify`：
+     * Bun 调用时只传入前两个参数，主监听器因此取缺省值，按进程令牌鉴权；远程监听器显式传入（`serveRemote`）。
+     */
+    async fetch(req: Request, srv: Bun.Server<SocketData>, scope: AuthScope = 'process') {
       const url = new URL(req.url)
 
       if (url.pathname === '/internal/app-update') {
@@ -718,6 +766,9 @@ export function serve(opts: ServeOptions) {
             native: kind,
             view: null,
             openedAt: Date.now(),
+            scope,
+            device: null,
+            peer: srv.requestIP(req)?.address ?? '',
           },
         })
         return ok ? undefined : new Response('upgrade failed', { status: 400 })
@@ -738,6 +789,9 @@ export function serve(opts: ServeOptions) {
             native: null,
             view: null,
             openedAt: Date.now(),
+            scope,
+            device: null,
+            peer: srv.requestIP(req)?.address ?? '',
           },
         })
         return ok ? undefined : new Response('upgrade failed', { status: 400 })
@@ -750,9 +804,8 @@ export function serve(opts: ServeOptions) {
        */
       if (url.pathname === BROWSER_VIEW_PATH) {
         const tabId = url.searchParams.get('tabId') ?? ''
-        if (!pairing.verify(url.searchParams.get('token') ?? '')) {
-          return new Response('unauthorized', { status: 401 })
-        }
+        const caller = pairing.verify(url.searchParams.get('token') ?? '', scope)
+        if (!caller) return new Response('unauthorized', { status: 401 })
         if (!browserBridge?.tab(tabId)) return new Response('not found', { status: 404 })
         const ok = srv.upgrade(req, {
           data: {
@@ -762,6 +815,9 @@ export function serve(opts: ServeOptions) {
             native: null,
             view: tabId,
             openedAt: Date.now(),
+            scope,
+            device: caller.device,
+            peer: srv.requestIP(req)?.address ?? '',
           },
         })
         return ok ? undefined : new Response('upgrade failed', { status: 400 })
@@ -780,7 +836,7 @@ export function serve(opts: ServeOptions) {
       }
 
       if (url.pathname.startsWith('/api/')) {
-        if (!pairing.verify(extractToken(req))) {
+        if (!pairing.verify(extractToken(req), scope)) {
           return withCors(json({ error: 'unauthorized', message: '令牌无效' }, 401))
         }
         try {
@@ -797,6 +853,7 @@ export function serve(opts: ServeOptions) {
             port: srv.port ?? opts.port,
             cloud,
             remote,
+            lan,
             // 定时任务的「立即运行」经由此处，与自动触发使用同一个函数。
             // 以注入方式提供而不由 api 模块 import：后者会形成循环依赖（server → api → server）。
             //
@@ -877,7 +934,11 @@ export function serve(opts: ServeOptions) {
         if (frame.type === 'hello') {
           handleHello(ws, frame, {
             bus,
-            verify: (candidate) => pairing.verify(candidate),
+            verify: (candidate) => {
+              const caller = pairing.verify(candidate, ws.data.scope)
+              if (!caller && ws.data.scope === 'device') lan.failed(ws.data.peer)
+              return caller
+            },
             unsubscribers,
             config: opts.config,
             runs,
@@ -923,6 +984,7 @@ export function serve(opts: ServeOptions) {
       },
       open(ws: ServerWebSocket<SocketData>) {
         if (ws.data.view !== null && browserBridge) {
+          if (ws.data.scope === 'device') lan.attach(ws)
           const view = new BrowserView(ws, browserBridge, ws.data.view)
           browserViews.set(ws.data.id, view)
           void view.start()
@@ -935,6 +997,7 @@ export function serve(opts: ServeOptions) {
           log.info('ws', 'open', { id: ws.data.id, origin: `native-${ws.data.native}` })
           return
         }
+        if (ws.data.scope === 'device') lan.attach(ws)
         log.info('ws', 'open', { id: ws.data.id, origin: ws.data.origin })
       },
       /*
@@ -951,6 +1014,7 @@ export function serve(opts: ServeOptions) {
           reason,
           seconds: Math.round((Date.now() - ws.data.openedAt) / 1000),
         })
+        lan.detach(ws)
         if (ws.data.view !== null) {
           browserViews.get(ws.data.id)?.close()
           browserViews.delete(ws.data.id)
@@ -980,6 +1044,7 @@ export function serve(opts: ServeOptions) {
     streamId: bus.streamId,
   })
   remote.sync()
+  lan.sync()
 
   // 分支名跟随 `.git/HEAD`，理由与边界见 `git-watch.ts`。
   gitWatch.retarget()
@@ -1028,6 +1093,7 @@ export function serve(opts: ServeOptions) {
     // 此时由 bootstrapWorkspace 决定，只有此处知道结果。
     workspaceRoot,
     remote,
+    lan,
     async stop() {
       log.info('server', '停止服务', { port: boundPort })
       clearTimeout(migrationTimer)
@@ -1055,6 +1121,7 @@ export function serve(opts: ServeOptions) {
       await Promise.all([runs.idle(), subagents.idle()])
       offRunNotify()
       remote.stop()
+      lan.stop()
       server.stop(true)
       // 插件是子进程，不显式关闭会留下孤儿进程；sidecar 与截图脚本遵循同一约束。
       const ext = await extensionsReady

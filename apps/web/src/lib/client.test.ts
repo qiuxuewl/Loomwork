@@ -11,7 +11,7 @@
 
 import { describe, expect, jest, test } from 'bun:test'
 import type { AgentEvent, CommandRejectedFrame, ConversationId, EventEnvelope } from '@qywork/core'
-import { API_TIMEOUT_MS, ApiError, QyClient, type SocketLike } from './client.ts'
+import { API_TIMEOUT_MS, ApiError, DEVICE_TOKEN_KEY, QyClient, type SocketLike } from './client.ts'
 
 class FakeSocket implements SocketLike {
   readonly sent: string[] = []
@@ -38,7 +38,7 @@ class FakeSocket implements SocketLike {
   }
 }
 
-function client(token = 'tk') {
+function client(token = 'tk', device = false) {
   const sockets: FakeSocket[] = []
   const states: { state: string; detail?: string }[] = []
   const frames: EventEnvelope<AgentEvent>[] = []
@@ -58,7 +58,7 @@ function client(token = 'tk') {
       onRequest: () => {},
     },
     {
-      endpoint: { base: 'http://127.0.0.1:7717', token, origin: 'desktop' },
+      endpoint: { base: 'http://127.0.0.1:7717', token, origin: 'desktop', device },
       open: () => {
         const s = new FakeSocket()
         sockets.push(s)
@@ -180,6 +180,39 @@ describe('握手被拒是终态', () => {
     // 「连接已断开」而不是「令牌无效」，而只有后者能指明下一步操作。
     expect(states.at(-1)?.state).toBe('unauthorized')
     expect(states.at(-1)?.detail).toBe('令牌无效')
+  })
+
+  /**
+   * 设备令牌被拒即设备已被吊销：清除浏览器中保存的设备令牌，页面回到配对页。
+   * 不清除时每次打开页面都以同一个已吊销的令牌握手，配对页永远不会出现。
+   */
+  test('设备令牌被拒时从浏览器中清除；其他令牌被拒时不清除', () => {
+    const saved = new Map<string, string>()
+    const storage = {
+      getItem: (k: string) => saved.get(k) ?? null,
+      setItem: (k: string, v: string) => void saved.set(k, v),
+      removeItem: (k: string) => void saved.delete(k),
+    }
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
+    try {
+      saved.set(DEVICE_TOKEN_KEY, 'revoked')
+      const other = client('tk', false)
+      other.c.connect()
+      other.sockets[0]!.fire('open')
+      other.sockets[0]!.deliver({ type: 'hello.err', reason: 'bad_token', message: '令牌无效' })
+      expect(saved.get(DEVICE_TOKEN_KEY)).toBe('revoked')
+
+      const device = client('revoked', true)
+      device.c.connect()
+      device.sockets[0]!.fire('open')
+      device.sockets[0]!.deliver({ type: 'hello.err', reason: 'bad_token', message: '令牌无效' })
+      expect(saved.has(DEVICE_TOKEN_KEY)).toBe(false)
+      expect(device.states.at(-1)?.state).toBe('unauthorized')
+    } finally {
+      if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+      else Reflect.deleteProperty(globalThis, 'localStorage')
+    }
   })
 
   /** 拒绝原因须原样显示给用户：只显示「连接失败」时，用户只能自行推测原因。 */
