@@ -2,7 +2,8 @@
  * 与 `qy serve` 的连接层。
  *
  * 桌面 WebView 与手机浏览器使用同一份代码，区别只有两处：
- * - 令牌来源：桌面从注入的全局变量读取，远程页面从云端打开设备时地址的 fragment 读取。
+ * - 令牌来源：桌面从注入的全局变量读取；经远程访问打开的页面读取配对时保存的设备令牌（`DEVICE_TOKEN_KEY`），
+ *   或云端打开设备时地址的 fragment。
  * - `origin` 字段：仅用于审计与「谁批准了权限」的跨端提示，不影响能力。
  *
  * 主要复杂度在重连。移动网络断线是常态，因此：
@@ -96,6 +97,28 @@ interface Endpoint {
   base: string
   token: string
   origin: ClientOrigin
+  /** 令牌是本设备配对时取得的设备令牌。握手被拒（设备已被吊销）时从浏览器中清除，页面回到配对页。 */
+  device: boolean
+}
+
+/**
+ * 设备令牌在浏览器中的保存位置。用 localStorage 而不是 sessionStorage：配对一次后，关闭浏览器再打开仍可使用。
+ * localStorage 按来源（协议、主机与端口）区分，经局域网地址与经外部地址打开是两个来源，各自配对。
+ */
+export const DEVICE_TOKEN_KEY = 'qywork.device'
+
+/** 保存配对取得的设备令牌。 */
+export function saveDeviceToken(token: string): void {
+  localStorage.setItem(DEVICE_TOKEN_KEY, token)
+}
+
+function storedDeviceToken(): string {
+  try {
+    return localStorage.getItem(DEVICE_TOKEN_KEY) ?? ''
+  } catch {
+    // 隐私模式下 localStorage 可能不可用；此时按未配对处理。
+    return ''
+  }
 }
 
 /**
@@ -151,7 +174,7 @@ export function frameFileUrl(url: string, at: number): string {
 /**
  * 解析接入点。
  *
- * 优先级：URL fragment（扫码进入）> 注入的全局变量（Tauri）> 同源加空令牌。
+ * 优先级：URL fragment（扫码进入）> 注入的全局变量（Tauri）> 设备令牌 > 同源加空令牌。
  * fragment 读取后立即从地址栏清除：令牌留在地址栏中会随分享、截图与浏览器历史记录泄露。
  */
 export function resolveEndpoint(): Endpoint {
@@ -168,13 +191,26 @@ export function resolveEndpoint(): Endpoint {
       } catch {
         // 隐私模式下 sessionStorage 可能不可用；影响仅限于刷新后需要重新扫码。
       }
-      return { base: decoded.url || location.origin, token: decoded.token, origin: 'mobile' }
+      return {
+        base: decoded.url || location.origin,
+        token: decoded.token,
+        origin: 'mobile',
+        device: false,
+      }
     }
   }
 
   if (injected?.token) {
-    return { base: injected.base ?? location.origin, token: injected.token, origin: 'desktop' }
+    return {
+      base: injected.base ?? location.origin,
+      token: injected.token,
+      origin: 'desktop',
+      device: false,
+    }
   }
+
+  const device = storedDeviceToken()
+  if (device) return { base: location.origin, token: device, origin: 'mobile', device: true }
 
   let stored = ''
   try {
@@ -186,6 +222,7 @@ export function resolveEndpoint(): Endpoint {
     base: location.origin,
     token: stored,
     origin: isMobileViewport() ? 'mobile' : 'desktop',
+    device: false,
   }
 }
 
@@ -388,6 +425,8 @@ export class QyClient {
         return
       }
       if (msg.type === 'hello.err') {
+        // 设备令牌被拒即设备已被吊销：清除后页面显示配对页，重新配对后刷新。
+        if (this.endpoint.device) localStorage.removeItem(DEVICE_TOKEN_KEY)
         this.opts.onState('unauthorized', (msg as HelloErrFrame).message)
         this.terminalReported = true
         // 握手被拒是终态，不按 reason 分支。

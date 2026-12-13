@@ -40,6 +40,7 @@ const AnnouncementsDialog = lazy(() => import('./components/AnnouncementsDialog.
 
 import { IconCheck, IconDownload, IconMenu, IconPanel } from './components/Icons.tsx'
 import { LoginGate } from './components/LoginGate.tsx'
+import { PairGate } from './components/PairGate.tsx'
 import { WindowControls } from './components/WindowControls.tsx'
 import { announcementsOpen, loadAnnouncements } from './lib/store/announcements.ts'
 import { observeClientErrors, report } from './lib/store/client-log.ts'
@@ -471,6 +472,7 @@ export function App() {
         </Suspense>
       </Show>
       <LoginGate />
+      <PairGate />
     </div>
   )
 }

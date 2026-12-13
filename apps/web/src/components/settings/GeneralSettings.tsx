@@ -48,6 +48,7 @@ import {
   environmentSettled,
   reloadEnvironment,
 } from './environmentStore.ts'
+import { LanSettings } from './LanSettings.tsx'
 import { LoadState } from './LoadState.tsx'
 import { OnOff } from './OnOff.tsx'
 import { PersonalizationDialog } from './PersonalizationDialog.tsx'
@@ -295,8 +296,9 @@ function EnvironmentRows() {
  * 修改的对象是应用本身，而不是 agent 的某个模块：外观、本机是否缺少依赖、
  * 配置和会话的存储位置、其他设备如何接入。
  *
- * 手机接入按此判据归入本页：它涉及应用的访问方式，与主题、安装位置同类，
- * 而不是 agent 的一项能力；后者全部位于「模块」页。
+ * 远程访问按此判据归入本页：它涉及应用的访问方式，与主题、安装位置同类，
+ * 而不是 agent 的一项能力；后者全部位于「模块」页。它只在本机的界面中出现（`client.origin` 为 desktop），
+ * 理由与 API Key 的「显示」相同：管理接口在远程监听器上返回 404。
  *
  * 模型和命令边界各自独立成页：它们条目多，每次修改都需要阅读说明，放在本页会使
  * 上述各项被淹没。
@@ -465,6 +467,10 @@ export function GeneralSettings() {
           <EnvironmentRows />
         </div>
       </section>
+
+      <Show when={client.origin === 'desktop'}>
+        <LanSettings />
+      </Show>
 
       <Show
         when={config()}

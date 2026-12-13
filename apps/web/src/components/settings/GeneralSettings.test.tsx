@@ -47,6 +47,21 @@ beforeAll(async () => {
     if (path === '/api/models')
       return { providers: [], media: [], mediaLibrary: [], library: [] } as T
     if (path === '/api/pairing') return { available: false, enabled: false, tunnel: null } as T
+    // 「远程访问」一节在本机界面中显示（`LanSettings.tsx`），关闭状态。
+    if (path === '/api/lan') {
+      return {
+        enabled: false,
+        port: 7718,
+        listening: false,
+        error: null,
+        addresses: [],
+        address: null,
+        externalUrl: null,
+        url: null,
+        code: null,
+        devices: [],
+      } as T
+    }
     // 「运行环境」一节在页面显示时获取检测结果（`environmentStore.ts`）。
     if (path === '/api/host/environment') return { environment: [] } as T
     if (path === '/api/preferences') {
