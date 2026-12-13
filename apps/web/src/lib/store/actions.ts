@@ -677,10 +677,44 @@ export function isTurnMessage(id: string): boolean {
 }
 
 /**
- * 等待确认的撤回（消息 id），没有时为 null。确认框由会话流渲染在各行之外：各行带有 `content-visibility`，
- * 行内固定定位的浮层以该行为包含块并被裁切。
+ * 等待确认的撤回：消息 id 与撤回时可还原的文件数，没有时为 null。确认框由会话流渲染在各行之外：各行带有
+ * `content-visibility`，行内固定定位的浮层以该行为包含块并被裁切。
  */
-export const [pendingRewind, setPendingRewind] = createSignal<string | null>(null)
+export const [pendingRewind, setPendingRewind] = createSignal<{
+  id: string
+  files: number
+} | null>(null)
+
+/**
+ * 打开撤回的确认框：先向服务端取得可还原的文件数，再打开。不要先打开、取得后再补上「还原文件」一项：
+ * 确认框绘制之后尺寸不得变化（按钮位置随之移动）。
+ */
+export async function requestRewind(messageId: string): Promise<void> {
+  const id = state.activeConversation
+  if (!id) return
+  try {
+    const { files } = await client.api<{ files: number }>(
+      `/api/conversations/${encodeURIComponent(id)}/rewind?messageId=${encodeURIComponent(messageId)}`,
+    )
+    if (state.activeConversation === id) setPendingRewind({ id: messageId, files })
+  } catch (e) {
+    reportEditFailure(id, '撤回', e)
+  }
+}
+
+/** 撤回时还原文件的结果，写入可关闭的提示。 */
+function reportRestore(files: {
+  restored: number
+  failed: { path: string; reason: string }[]
+}): void {
+  const failed = files.failed.map((f) => `${f.path}（${f.reason}）`).join('、')
+  setState('notice', {
+    reason: 'rewind_files',
+    message: files.failed.length
+      ? `已还原 ${files.restored} 个文件，${files.failed.length} 个未还原：${failed}`
+      : `已还原 ${files.restored} 个文件`,
+  })
+}
 
 /**
  * 撤回或分叉失败时写入发起操作的会话的错误，与打开会话失败的显示位置相同。
@@ -705,20 +739,26 @@ function reportEditFailure(id: string, action: string, error: unknown): void {
  * 请求返回时用户可能已切换到另一条会话：放回的内容写入发起撤回的会话的草稿，不写入当前会话；
  * 该会话的视图已移除，切回时重新读取，此处不再读取。
  * 重新读取之前先清空视图中的条目：历史加载按 id 合并已有条目，不清空时被撤回的条目仍留在会话流中。
+ *
+ * `restoreFiles` 时服务端同时把文件还原到该消息之前，结果写入提示；请求期间已切换会话时同样写入，还原已经发生。
  */
-export async function rewindTo(messageId: string): Promise<void> {
+export async function rewindTo(messageId: string, restoreFiles = false): Promise<void> {
   const id = state.activeConversation
   if (!id) return
-  let res: { message: { content: string; attachments?: Attachment[] } }
+  let res: {
+    message: { content: string; attachments?: Attachment[] }
+    files?: { restored: number; failed: { path: string; reason: string }[] }
+  }
   try {
     res = await client.api(`/api/conversations/${encodeURIComponent(id)}/rewind`, {
       method: 'POST',
-      body: JSON.stringify({ messageId }),
+      body: JSON.stringify(restoreFiles ? { messageId, restoreFiles } : { messageId }),
     })
   } catch (e) {
     reportEditFailure(id, '撤回', e)
     return
   }
+  if (res.files) reportRestore(res.files)
   setComposerSeed({
     conversationId: id,
     text: res.message.content,

@@ -22,6 +22,8 @@ export function ConfirmDialog(props: {
   /** 仅在操作不可逆时设为 true，按钮显示为危险色。 */
   danger?: boolean
   onConfirm: () => void
+  /** 同一操作的另一种执行方式，排在确认按钮之后，样式相同。打开时即须确定：确认框绘制之后尺寸不得变化。 */
+  alternate?: { label: string; onConfirm: () => void } | undefined
   onCancel: () => void
 }) {
   // 内置浏览器页是原生子视图，渲染在所有 DOM 之上；浮层打开时需先将其移出可视区。
@@ -92,6 +94,18 @@ export function ConfirmDialog(props: {
             >
               {props.confirmLabel}
             </button>
+            <Show when={props.alternate}>
+              {(alt) => (
+                <button
+                  class="btn-primary"
+                  classList={{ danger: props.danger }}
+                  type="button"
+                  onClick={() => alt().onConfirm()}
+                >
+                  {alt().label}
+                </button>
+              )}
+            </Show>
           </div>
         </div>
       </div>

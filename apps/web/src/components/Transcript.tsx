@@ -88,7 +88,7 @@ export function ConversationStream(props: {
   })
   /** 撤回确认框的标题：写出该消息正文的开头，据此分辨是哪一条。只有附件的消息没有正文。 */
   const rewindTitle = () => {
-    const id = pendingRewind()
+    const id = pendingRewind()?.id
     const text = (props.items.find((item) => item.id === id)?.text ?? '')
       .trim()
       .replace(/\s+/g, ' ')
@@ -150,17 +150,34 @@ export function ConversationStream(props: {
           onJump={(id) => void follow.reveal(id)}
         />
         {/* 撤回的确认框位于滚动容器之外：各行带有 `content-visibility`，固定定位的浮层在行内以该行为包含块并被裁切。 */}
+        {/* 文件工具修改过的文件可随撤回还原；命令对文件的修改没有记录，这一句是边界声明（B7）。 */}
         <ConfirmDialog
           open={pendingRewind() !== null}
           title={rewindTitle()}
-          message="该消息及其后的全部内容将被删除，正文与附件放回输入框；已写入的文件不会还原。"
-          confirmLabel="撤回"
+          message={
+            pendingRewind()?.files
+              ? '该消息及其后的全部内容将被删除，正文与附件放回输入框。命令行对文件的修改不会还原。'
+              : '该消息及其后的全部内容将被删除，正文与附件放回输入框；已写入的文件不会还原。'
+          }
+          confirmLabel="撤回对话"
           danger
           onConfirm={() => {
-            const id = pendingRewind()
+            const pending = pendingRewind()
             setPendingRewind(null)
-            if (id) void rewindTo(id)
+            if (pending) void rewindTo(pending.id)
           }}
+          alternate={
+            pendingRewind()?.files
+              ? {
+                  label: `撤回对话并还原文件（${pendingRewind()?.files} 个文件）`,
+                  onConfirm: () => {
+                    const pending = pendingRewind()
+                    setPendingRewind(null)
+                    if (pending) void rewindTo(pending.id, true)
+                  },
+                }
+              : undefined
+          }
           onCancel={() => setPendingRewind(null)}
         />
       </Show>

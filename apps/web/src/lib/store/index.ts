@@ -34,6 +34,7 @@ export {
   openConversationIn,
   pendingRewind,
   renameConversation,
+  requestRewind,
   resumeGoal,
   rewindTo,
   selectConversation,
