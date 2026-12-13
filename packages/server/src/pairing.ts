@@ -4,9 +4,14 @@
  * 云端账号只决定谁能取得令牌，**不替代令牌**：经隧道转发的请求与本机请求一样由 `verify` 校验。
  * 没有令牌时，任何知道设备页面地址的人都能对本机的工作区执行命令。
  *
+ * 两种凭据，按到达的监听器区分（`AuthScope`）：
+ * - 进程令牌：主监听器与云端隧道的远程监听器接受。桌面外壳经标准输入交付，云端经隧道取得（`pair.request`）。
+ * - 设备令牌：只有局域网监听器接受，每台已配对的设备一个，由设备清单（`lan/devices.ts`）校验并可逐个吊销。
+ *   局域网监听器不接受进程令牌：进程令牌无法吊销，接受它时吊销设备不能撤销全部远程访问。
+ *
  * 设计取舍：
- * - 令牌随进程生成，不落盘。桌面外壳启动 sidecar 时经标准输入交付，手机端经 console 打开设备时由隧道取得（`pair.request`）。
- * - **令牌的有效期即进程的生命周期，没有单独的 TTL。** 不要添加写入二维码
+ * - 进程令牌随进程生成，不落盘。
+ * - **进程令牌的有效期即进程的生命周期，没有单独的 TTL。** 不要添加写入二维码
  *   却无人校验的 `expiresAt`；而实际加入校验会使桌面端也无法连接（其 sidecar
  *   连续运行一整天很常见）。实现有效期需要配套的重新配对流程，不在本模块范围内。
  * - 令牌放在 URL fragment（`#t=...`）而不是 query：fragment 不会进入服务端访问日志、
@@ -14,27 +19,42 @@
  * - 比较使用定长时间算法，避免逐字符提前返回而泄露前缀。
  */
 
+import type { DeviceRegistry } from './lan/devices.ts'
+
+/** 请求到达的监听器所接受的凭据：`process` 为进程令牌，`device` 为已配对设备的令牌。 */
+export type AuthScope = 'process' | 'device'
+
+/** 鉴权通过的调用方：`device` 为设备 id，进程令牌的持有方为 null。 */
+export interface Caller {
+  device: string | null
+}
+
 export class Pairing {
   readonly token: string
   readonly deviceName: string
+  private readonly devices: DeviceRegistry | null
 
-  /** `token` 由外部提供（桌面外壳经标准输入交付），未提供时随进程生成。 */
-  constructor(opts: { token?: string; deviceName?: string } = {}) {
+  /** `token` 由外部提供（桌面外壳经标准输入交付），未提供时随进程生成。没有设备清单时设备令牌一律无效。 */
+  constructor(opts: { token?: string; deviceName?: string; devices?: DeviceRegistry } = {}) {
     this.token = opts.token || generateToken()
     this.deviceName = opts.deviceName ?? 'Loomwork'
+    this.devices = opts.devices ?? null
   }
 
   /**
    * 校验令牌。**这是唯一的鉴权入口**，不要在其他位置另写一份：存在两份实现时，实际被
    * `/stream` 与 `/api` 调用的只有其中一份，另一份的判断条件全部不生效。
    */
-  verify(candidate: string | null | undefined): boolean {
-    if (!candidate) return false
-    return timingSafeEqual(candidate, this.token)
+  verify(candidate: string | null | undefined, scope: AuthScope, now = Date.now()): Caller | null {
+    if (!candidate) return null
+    if (scope === 'process') return timingSafeEqual(candidate, this.token) ? { device: null } : null
+    const device = this.devices?.verify(candidate, now) ?? null
+    return device ? { device } : null
   }
 }
 
-function generateToken(): string {
+/** 32 字节随机数的十六进制写法，用作进程令牌与设备令牌。 */
+export function generateToken(): string {
   const bytes = new Uint8Array(32)
   crypto.getRandomValues(bytes)
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')

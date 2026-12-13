@@ -16,6 +16,7 @@ import type { EventBus } from './bus.ts'
 import type { CanvasService } from './canvas/service.ts'
 import type { CommandTaskTable } from './command-tasks/table.ts'
 import type { DesktopCoordinator } from './desktop/coordinator.ts'
+import type { AuthScope } from './pairing.ts'
 import type { RenderQueue } from './render/queue.ts'
 import type { RunManager } from './runs.ts'
 import type { SubagentRegistry } from './subagents.ts'
@@ -133,4 +134,10 @@ export interface SocketData {
   view: string | null
   /** 升级成功的时刻，关闭时用于计算连接的持续时长。 */
   openedAt: number
+  /** 连接到达的监听器所接受的凭据，hello 帧的令牌按它校验（`Pairing.verify`）。 */
+  scope: AuthScope
+  /** 鉴权通过的已配对设备；进程令牌的连接与尚未握手的连接为 null。吊销设备时按它关闭连接。 */
+  device: string | null
+  /** 对端地址。局域网监听器上握手失败时按它计入限速（`lan/limiter.ts`）。 */
+  peer: string
 }

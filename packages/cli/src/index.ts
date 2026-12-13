@@ -552,6 +552,8 @@ async function runServe(args: string[]): Promise<number> {
     // 备份放在全局数据目录中，与数据库同一磁盘：复制不跨盘，设置页的开关见配置 `dataBackup`。
     backupDir: join(configDir(), 'backups'),
     remote: true,
+    // 远程访问（局域网直连）在全部 IPv4 接口上监听，是否开启由配置 `lanAccess` 决定。
+    lanHost: '0.0.0.0',
   })
   startupStage('发送就绪回执')
 

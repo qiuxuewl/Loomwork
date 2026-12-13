@@ -60,7 +60,7 @@ function helloDeps(
 ): Parameters<typeof handleHello>[2] {
   return {
     bus,
-    verify: (candidate) => candidate === 'tk',
+    verify: (candidate) => (candidate === 'tk' ? { device: null } : null),
     unsubscribers,
     config: { active: { provider: 'p', model: 'm' }, providers: {} },
     runs,
@@ -186,6 +186,9 @@ function wsServer(bus: EventBus) {
         native: null,
         view: null,
         openedAt: Date.now(),
+        scope: 'process',
+        device: null,
+        peer: '',
       }
       return srv.upgrade(req, { data })
         ? undefined
