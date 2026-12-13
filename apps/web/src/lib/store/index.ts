@@ -137,6 +137,12 @@ export {
   setFileSelectRequest,
   togglePanelTarget,
 } from './files.ts'
+export {
+  notifyBlocked,
+  notifyEnabled,
+  notifySupported,
+  setNotifyEnabled,
+} from './notify.ts'
 // 共享页签与最近查看的文件：清单的权威在电脑上，打开与关闭经此通知服务端
 export {
   closePanelTab,

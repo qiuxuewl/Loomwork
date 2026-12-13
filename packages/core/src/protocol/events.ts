@@ -10,7 +10,7 @@
  */
 
 import type { UiPreferences } from '../domain/appearance/preferences.ts'
-import type { ConversationId, MessageId, RunId, StepId } from '../domain/ids.ts'
+import type { ConversationId, MessageId, RunId, StepId, WorkspaceId } from '../domain/ids.ts'
 import type {
   Attachment,
   BackgroundCommand,
@@ -60,6 +60,7 @@ export type AgentEvent =
   | ConversationUpdatedEvent
   | ConversationDeletedEvent
   | ConversationBusyEvent
+  | ConversationAttentionEvent
   // ── run 生命周期 ──
   | RunStartedEvent
   | RunRequestEvent
@@ -173,6 +174,39 @@ export interface ConversationBusyEvent {
   conversationId: ConversationId
   busy: boolean
 }
+
+/**
+ * 需要用户关注的事项：顶层会话的一轮结束、目标结束、等待用户处理。
+ *
+ * - `finished` / `failed`：一轮正常结束或出错结束。用户停止的一轮不发出。
+ * - `awaiting_user`：等待用户处理，`detail` 为需要用户处理的内容（待办受阻的条件）。
+ * - `goal_completed` / `goal_stopped`：目标经评估达成，或因受阻而停止，`detail` 为停止原因。用户停止或清除的目标不发出。
+ *
+ * 工作区级事件：信封上不带 `conversationId`，理由同 `conversation.busy`：需要它的是任一端，不限于打开该会话的客户端。
+ * 唯一的生产者是服务端的 `attention/attention.ts`；界面的系统通知与手机推送（`cloud/notify.ts`）都只读取本事件，
+ * 不再各自判定 run 事件，否则两处对同一轮给出不同的结论。
+ */
+export interface ConversationAttentionEvent {
+  type: 'conversation.attention'
+  conversationId: ConversationId
+  /** 会话所在的项目。点击通知时据此切换项目，其他项目的会话不在当前列表中。 */
+  workspace: { id: WorkspaceId; rootPath: string; name: string }
+  title: string
+  reason: AttentionReason
+  detail?: string
+  /**
+   * 本轮结束之后由服务端自动开始下一轮：目标仍在执行、跟进消息已排为下一轮，或子 agent 运行中、其回执会开始下一轮。
+   * 界面不为这样的一轮发出通知：用户此时无需处理，结果由之后的一轮或目标的结束给出。
+   */
+  continuing?: true
+}
+
+export type AttentionReason =
+  | 'finished'
+  | 'failed'
+  | 'awaiting_user'
+  | 'goal_completed'
+  | 'goal_stopped'
 
 // ─────────────────────────────── 跟进消息 ───────────────────────────────
 

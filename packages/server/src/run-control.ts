@@ -96,6 +96,7 @@ import {
   redactSecrets,
 } from '@qywork/tools'
 import { personalizationPort, petPort } from './appearance.ts'
+import { type RoundStatus, raiseAttention, roundAttention } from './attention/attention.ts'
 import { artRenderOf, canvasPort } from './canvas/port.ts'
 import { commandPortOf } from './command-tasks/table.ts'
 import { conversationPortOf } from './conversations/open.ts'
@@ -319,15 +320,12 @@ export async function startRun(
       )
       return
     }
+    const message = '应用正在更新，请稍后重试'
     deps.bus.publish(
-      {
-        type: 'run.error',
-        runId: '' as RunId,
-        code: 'internal_error',
-        message: '应用正在更新，请稍后重试',
-      },
+      { type: 'run.error', runId: '' as RunId, code: 'internal_error', message },
       conversationId,
     )
+    raiseAttention(deps, conversationId, { reason: 'failed', detail: message })
     return
   }
   /*
@@ -367,6 +365,8 @@ export async function startRun(
      * 违反「不自动重试异常」规则。
      */
     let stopReason: StopReason | null = null
+    // `run.finished` 的状态，供收尾时归类需要用户关注的事项（`roundAttention`）。
+    let status: RoundStatus | null = null
     let failure: string | null = null
     let failureCode: string | null = null
     // 停止依据（待办受阻的条件、无进展的判据），写入目标的受阻原因。
@@ -482,6 +482,7 @@ export async function startRun(
         if (ev.type === 'run.finished') {
           stopReason = ev.stopReason
           stopDetail = ev.stopDetail ?? null
+          status = ev.status
         }
         if (ev.type === 'run.error') {
           failure = ev.message
@@ -544,7 +545,7 @@ export async function startRun(
         fireFollowUpRound(conversationId, deps)
       // 判定位于 dispose **之后**：占位与扩展均已释放，本轮才真正完成，
       // 下一轮启动时不会与上一轮的子进程重叠。
-      settleGoalAfterRun({
+      const goalOwns = settleGoalAfterRun({
         conversationId,
         deps,
         interrupted,
@@ -554,6 +555,21 @@ export async function startRun(
         runId: currentRunId,
         skipResume: fired,
       })
+      /*
+       * 位于目标判定之后：目标由本轮停止时，目标的事项先于本轮发出。目标接管的一轮由目标的结束给出结果；
+       * 正常结束的一轮另在跟进消息已排为下一轮、或子 agent 仍在运行（回执会开始下一轮）时由之后的一轮给出。
+       * 后台命令不在此列：常驻的命令（开发服务）没有回执。
+       */
+      const round = roundAttention({
+        interrupted,
+        status,
+        stopReason,
+        detail: failure ?? stopDetail,
+      })
+      if (round) {
+        const later = round.reason === 'finished' && (fired || deps.subagents.has(conversationId))
+        raiseAttention(deps, conversationId, { ...round, continuing: goalOwns || later })
+      }
       // 未查到项目目录时没有可广播的工作区，本轮也未访问任何文件。
       if (ws) void publishGitState(ws.rootPath, ws.id, deps.bus, deps.config)
     }
@@ -657,6 +673,8 @@ interface RoundEnd {
  * 用户消息、回执与自动继续发起的一轮同样评估。进程重启后标记为空，该会话的下一轮结束时重新接管，
  * 计数从此刻开始。
  *
+ * 返回目标是否接管了本轮的结束：接管后本轮的结果由目标的停止或之后的一轮给出（`raiseAttention`）。
+ *
  * 出口：
  * - 被中断 → paused；
  * - 未正常结束 → 需要用户处理的错误转为 blocked，其余错误自动重新发起，连续超过 `GOAL_RETRY_LIMIT` 次转为 blocked；
@@ -665,42 +683,44 @@ interface RoundEnd {
  *   `goalWaitMs` 之后仍在等待时发起一轮检查；
  * - 其余 → 评估（`evaluateRound`），按结论结束目标或发起下一轮。
  */
-function settleGoalAfterRun(input: RoundEnd): void {
+function settleGoalAfterRun(input: RoundEnd): boolean {
   const { conversationId, deps } = input
   try {
     const goal = currentGoal(deps.store, conversationId)
     if (!goal || goal.status !== 'active') {
       deps.runs.disarm(conversationId)
-      return
+      return false
     }
     const armed = deps.runs.armedOf(conversationId)
     // 手动压缩不是一轮执行：不在其后接管目标，否则重启之后一次压缩就会开始自动循环。
-    if (!input.runId && (!armed || armed.goalId !== goal.id)) return
+    if (!input.runId && (!armed || armed.goalId !== goal.id)) return false
     const arm = engage(deps, conversationId, goal)
     if (input.interrupted) {
       stopGoal(deps, conversationId, arm, { action: 'pause' })
-      return
+      return true
     }
     if (!input.stopReason || !CONTINUABLE.includes(input.stopReason)) {
       retryOrBlock(input, arm, goal)
-      return
+      return true
     }
     arm.failures = 0
-    if (input.skipResume) return
+    if (input.skipResume) return true
     if (!input.runId) {
       queueGoalRound(conversationId, deps, goal)
-      return
+      return true
     }
     if (backgroundWork(deps, conversationId)) {
       deps.runs.waitForGoal(conversationId, () => remindGoal(conversationId, deps))
-      return
+      return true
     }
     const toolCalls = listSteps(deps.store, input.runId).filter(
       (s) => s.kind === 'tool_action',
     ).length
     void evaluateRound(conversationId, deps, input.runId, toolCalls)
+    return true
   } catch (err) {
     abortGoalLoop(conversationId, deps, err)
+    return false
   }
 }
 
@@ -868,7 +888,13 @@ function stopGoal(
       ? { action: 'blocked' as const, blockedCode: how.code, blockedReason: how.reason }
       : { action: how.action }),
   })
-  if (result.ok) publishGoal(deps, result.goal)
+  if (!result.ok) return
+  publishGoal(deps, result.goal)
+  // 暂停只来自用户的停止，用户此时在场，不发出。
+  if (how.action === 'complete') raiseAttention(deps, conversationId, { reason: 'goal_completed' })
+  if (how.action === 'blocked') {
+    raiseAttention(deps, conversationId, { reason: 'goal_stopped', detail: how.reason })
+  }
 }
 
 /**

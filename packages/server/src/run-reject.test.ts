@@ -106,14 +106,21 @@ function conversation(model = 'deepseek-v4-flash'): ConversationId {
   }).id
 }
 
-/** 将收到的事件压缩为可比较的一行：忙闲事件附带布尔值，错误附带错误码与 runId。 */
+/**
+ * 将收到的事件压缩为可比较的一行：忙闲事件附带布尔值，错误附带错误码与 runId。
+ *
+ * 不含 `conversation.attention`：它在收尾的 dispose 之后发出，可能晚于同一用例中下一次启动的 `busy=true`，
+ * 不属于本文件断言的序列；它的发出规则由 `attention/attention.test.ts` 覆盖。
+ */
 function trace(): string[] {
-  return events.map((frame) => {
-    const e = frame.event
-    if (e.type === 'conversation.busy') return `busy=${e.busy}`
-    if (e.type === 'run.error') return `run.error ${e.code} runId=${JSON.stringify(e.runId)}`
-    return e.type
-  })
+  return events
+    .flatMap((frame) => (frame.event.type === 'conversation.attention' ? [] : [frame]))
+    .map((frame) => {
+      const e = frame.event
+      if (e.type === 'conversation.busy') return `busy=${e.busy}`
+      if (e.type === 'run.error') return `run.error ${e.code} runId=${JSON.stringify(e.runId)}`
+      return e.type
+    })
 }
 
 /** 等待当前会话的收尾广播，不以固定时长推断后台准备已经完成。 */

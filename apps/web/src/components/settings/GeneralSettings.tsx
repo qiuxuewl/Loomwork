@@ -49,6 +49,7 @@ import {
   reloadEnvironment,
 } from './environmentStore.ts'
 import { LoadState } from './LoadState.tsx'
+import { NotifyRow } from './NotifyRow.tsx'
 import { OnOff } from './OnOff.tsx'
 import { PersonalizationDialog } from './PersonalizationDialog.tsx'
 import { PetPicker } from './PetPicker.tsx'
@@ -386,6 +387,7 @@ export function GeneralSettings() {
             </Row>
             <Show when={petError()}>{(e) => <div class="settings-error">{e()}</div>}</Show>
           </Show>
+          <NotifyRow />
           {/* 会话运行中发出的消息默认采用的处理方式。
               放在设置中而不是输入框旁：它很少修改；若常驻主界面，run 每次启动和停止
               都会增减一个控件，相邻的主按钮随之移位。单条消息需要使用另一种方式时按

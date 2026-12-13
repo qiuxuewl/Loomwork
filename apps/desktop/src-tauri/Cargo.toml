@@ -35,6 +35,10 @@ tauri = { version = "2", features = ["tray-icon", "unstable"] }
 tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+# 系统通知：由 Rust 侧的 `system_notify` 命令调用，见 notify.rs。
+# Cargo.lock 中它的依赖 notify-rust 为 4.11.7，不要随 `cargo update` 升级：4.18.2 的 Windows 后端
+# （tauri-winrt-notification 0.8）依赖 windows 0.62，与 tauri 的 0.61 不同，同一套 Win32 类型会编译出两份。
+tauri-plugin-notification = "2"
 tauri-plugin-updater = "2.11"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }

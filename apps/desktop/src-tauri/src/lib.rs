@@ -26,6 +26,7 @@ mod exit;
 mod file_drop;
 mod hostkey;
 mod logfile;
+mod notify;
 mod pet;
 mod render;
 mod restart;
@@ -712,7 +713,8 @@ fn host_key(dev: Option<&sidecar::DevLaunch>) -> Option<String> {
 /// Tauri 把插件的初始化脚本注入每个 WebView，包括内置浏览器的页。shell 与 opener 的脚本取消
 /// `target="_blank"` 链接的点击（opener 另含按住 Ctrl 或 Shift 的点击），改为调用未授权给任何 WebView 的命令，
 /// 网页中的这类链接因此没有任何效果。dialog 的脚本把 `window.alert` 与 `window.confirm` 改为调用同样未授权的命令，
-/// 网页中的 `confirm()` 不显示对话框而返回 Promise，按真值判断时等同于确定。
+/// 网页中的 `confirm()` 不显示对话框而返回 Promise，按真值判断时等同于确定。notification 的脚本替换
+/// `window.Notification`，改为调用同样未授权的命令，网页中的通知不再显示。
 /// `Plugin` 新增方法时须在此处转发，否则被包装插件的该项行为不生效。
 struct WithoutScript<P>(P);
 
@@ -782,11 +784,11 @@ pub fn run() {
     }
 
     /*
-     * 这三个插件供 **Rust 侧**使用，不供 WebView 中的 JS 使用。
+     * 这四个插件供 **Rust 侧**使用，不供 WebView 中的 JS 使用。
      *
      * 因此 `capabilities/default.json` 中除本应用的命令外，只保留 `core:default` 与拖动标题栏两条。
      * **不要向 capability 中添加 `shell:allow-spawn`、`dialog:allow-open/save`、
-     * `opener:allow-open-url`、devtools 切换等条目**：它们都没有前端调用方
+     * `opener:allow-open-url`、`notification:default`、devtools 切换等条目**：它们都没有前端调用方
      * （`apps/web` 中没有 `@tauri-apps` 依赖，只经由 `__TAURI_INTERNALS__`
      * 调用本 crate 注册的命令），唯一能使用它们的主体是被注入的脚本。
      * 其中 `shell:allow-spawn` 的 `--host` 校验放行 `0.0.0.0`、`--cwd` 校验为 `.+`，
@@ -801,6 +803,7 @@ pub fn run() {
         .plugin(WithoutScript(tauri_plugin_shell::init()))
         .plugin(WithoutScript(tauri_plugin_dialog::init()))
         .plugin(WithoutScript(tauri_plugin_opener::init()))
+        .plugin(WithoutScript(tauri_plugin_notification::init()))
         .manage(sidecar::SidecarHandle::default())
         .manage(terminal::TerminalHandle::default())
         .invoke_handler(tauri::generate_handler![
@@ -834,6 +837,7 @@ pub fn run() {
             pet::pet_window_resize,
             pet::pet_box_place,
             pet::pet_open_main,
+            notify::system_notify,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

@@ -1,40 +1,34 @@
 /**
  * 一轮结束时经隧道上送通知，云端据此向手机推送。
  *
- * - 只为顶层会话上送：子 agent 的一轮同样产生 `run.finished`，否则一次带子 agent 的任务会产生多条通知。
- * - 每轮至多一条：轮内出错时依次产生 `run.error` 与 `run.finished`（failed），只上送前者；
- *   开始之前被拒绝时只有 `run.error`（`runId` 为空），同样上送。用户主动停止的一轮不上送。
+ * 只读取 `conversation.attention`（`attention/attention.ts`），不自行判定 run 事件：顶层会话、每轮一条与
+ * 用户停止的一轮不上送都由生产方保证。云端只识别一轮的完成与出错两种推送：等待用户处理的一轮按完成上送；
+ * 目标的结束不上送，目标接管的每一轮照常上送（`continuing` 不影响手机推送）。
  */
 
-import type { ConversationId, TunnelNotifyEvent } from '@qywork/core'
-import { getConversation, type Store } from '@qywork/store'
+import type { AttentionReason, TunnelNotifyEvent } from '@qywork/core'
 import type { EventBus } from '../bus.ts'
 
 export type NotifySink = (event: TunnelNotifyEvent, conversationId: string, title: string) => void
 
-export function watchRunEnds(bus: EventBus, store: Store, send: NotifySink): () => void {
-  const errored = new Set<string>()
-  const report = (event: TunnelNotifyEvent, id: ConversationId) => {
-    const conversation = getConversation(store, id)
-    if (!conversation || conversation.parentConversationId) return
-    send(event, id, conversation.title || '新对话')
-  }
+const TUNNEL_EVENT: Record<AttentionReason, TunnelNotifyEvent | null> = {
+  finished: 'run.finished',
+  awaiting_user: 'run.finished',
+  failed: 'run.error',
+  goal_completed: null,
+  goal_stopped: null,
+}
+
+export function watchRunEnds(bus: EventBus, send: NotifySink): () => void {
   return bus.subscribe({
     id: `run-notify-${crypto.randomUUID()}`,
     origin: 'cli',
     conversations: null,
     send(frame) {
       const event = frame.event
-      const id = frame.conversationId
-      if (!id) return
-      if (event.type === 'run.error') {
-        if (event.runId) errored.add(event.runId)
-        report('run.error', id)
-        return
-      }
-      if (event.type !== 'run.finished' || errored.delete(event.runId)) return
-      if (event.status === 'done') report('run.finished', id)
-      else if (event.status === 'failed') report('run.error', id)
+      if (event.type !== 'conversation.attention') return
+      const tunnel = TUNNEL_EVENT[event.reason]
+      if (tunnel) send(tunnel, event.conversationId, event.title)
     },
   })
 }
