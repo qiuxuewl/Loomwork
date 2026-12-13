@@ -73,6 +73,8 @@
   margin-bottom: var(--composer-stack-gap);
   display: flex;
   justify-content: center;
+  /* 本轮的状态与运行计数（`RunningCount`）两个 chip 并排时的间距。 */
+  gap: var(--s-2);
   pointer-events: none;
 }
 .changes-chip {

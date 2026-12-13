@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "主窗口 WebView（main）中页面脚本可调用的权限，只包含主界面实际调用的命令。插件权限只保留 core:default 与拖动标题栏：dialog、shell、opener 插件由 Rust 侧直接调用，不经过这层授权，授予 WebView 只会使被注入的脚本获得这些能力。按 webview 而不是按 window 授权：主窗口下附加着浏览器宿主的外部网页子视图，按 window 授权时它们同样获得这些权限。",
+  "description": "主窗口 WebView（main）中页面脚本可调用的权限，只包含主界面实际调用的命令。插件权限只保留 core:default 与拖动标题栏：dialog、shell、opener、notification 插件由 Rust 侧直接调用，不经过这层授权，授予 WebView 只会使被注入的脚本获得这些能力。按 webview 而不是按 window 授权：主窗口下附加着浏览器宿主的外部网页子视图，按 window 授权时它们同样获得这些权限。",
   "webviews": ["main"],
   "permissions": [
     "allow-app-update",
@@ -32,6 +32,7 @@
     "allow-browser-activate",
     "allow-browser-layout",
     "allow-pet-window-show",
-    "allow-pet-window-hide"
+    "allow-pet-window-hide",
+    "allow-system-notify"
   ]
 }

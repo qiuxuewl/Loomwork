@@ -14,6 +14,7 @@ import { projectRemoteTabs } from '../browser.ts'
 import { setExportRequests } from '../canvas.ts'
 import { client } from '../client.ts'
 import { openFileInPanel } from '../files.ts'
+import { noteAttention } from '../notify.ts'
 import { setConfigChange } from '../settings.ts'
 import { setState, settleBusy, state } from '../state.ts'
 import { supportChanged } from '../support.ts'
@@ -98,6 +99,12 @@ export const globalEvents = handlers({
   'conversation.busy': {
     process(ev) {
       settleBusy(ev.conversationId, ev.busy)
+    },
+  },
+  // 需要用户关注的事项：任一会话、任一项目，窗口不在前台时显示为系统通知。
+  'conversation.attention': {
+    process(ev) {
+      noteAttention(ev)
     },
   },
   /*

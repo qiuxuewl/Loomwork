@@ -649,7 +649,7 @@ export function serve(opts: ServeOptions) {
     'announcements.changed': () => bus.publish({ type: 'announcements.changed' }),
   }
   // 一轮结束时经隧道上送通知；隧道未连接时不发送。
-  const offRunNotify = watchRunEnds(bus, opts.store, (event, conversationId, title) =>
+  const offRunNotify = watchRunEnds(bus, (event, conversationId, title) =>
     remote.notify(event, conversationId, title),
   )
 

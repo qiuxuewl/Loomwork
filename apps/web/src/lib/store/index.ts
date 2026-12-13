@@ -87,6 +87,7 @@ export {
   observePreferences,
   preferencesError,
 } from './appearance/preferences.ts'
+export { conversationBoard, runningBackground, watchBoardDetail } from './board.ts'
 export {
   browserPresentation,
   browserReady,
@@ -138,6 +139,12 @@ export {
   setFileSelectRequest,
   togglePanelTarget,
 } from './files.ts'
+export {
+  notifyBlocked,
+  notifyEnabled,
+  notifySupported,
+  setNotifyEnabled,
+} from './notify.ts'
 // 共享页签与最近查看的文件：清单的权威在电脑上，打开与关闭经此通知服务端
 export {
   closePanelTab,

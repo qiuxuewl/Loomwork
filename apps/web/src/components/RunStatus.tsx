@@ -5,9 +5,11 @@ import {
   hasRunStatus,
   openPanel,
   runFileChanges,
+  runningBackground,
   state,
 } from '../lib/store/index.ts'
 import { IconSpinner } from './Icons.tsx'
+import { RunningCount, runningCountText } from './RunningCount.tsx'
 
 /**
  * 本轮的执行状态：进度与改动量。
@@ -41,6 +43,8 @@ import { IconSpinner } from './Icons.tsx'
  *   移动了用户的指针、占用了键盘或切换了前台窗口即为前台；读取、控件接口与窗口消息为后台。
  * - **进度**：是否还有未完成的条目，而不是清单是否非空。全部完成后不显示：它回答的是剩余进度。
  * - **文件**：本轮的读数，`run.started` 时清空。新建后又删除的文件不计入，与变更页一致。
+ *
+ * 运行中的子 agent 与后台任务的数量（`RunningCount`）在同一行另成一个 chip，不受上述判据约束：本轮结束之后仍显示。
  */
 export function RunStatus() {
   const todos = () => state.todos
@@ -52,57 +56,60 @@ export function RunStatus() {
   const deletions = () => files().reduce((s, c) => s + c.deletions, 0)
 
   return (
-    <Show when={hasRunStatus()}>
+    <Show when={hasRunStatus() || runningCountText(runningBackground())}>
       <div class="run-status">
-        <div class="changes-chip">
-          {/* 目标应用没有可跳转的页面，因此显示为文字而不是按钮。 */}
-          <Show when={activeDesktopTarget()}>
-            {(target) => (
-              <span>
-                {target().foreground ? '正在前台操作' : '正在后台操作'} {target().app}
+        <Show when={hasRunStatus()}>
+          <div class="changes-chip">
+            {/* 目标应用没有可跳转的页面，因此显示为文字而不是按钮。 */}
+            <Show when={activeDesktopTarget()}>
+              {(target) => (
+                <span>
+                  {target().foreground ? '正在前台操作' : '正在后台操作'} {target().app}
+                </span>
+              )}
+            </Show>
+            <Show when={activeDesktopTarget() && (inProgress() || files().length > 0)}>
+              <span class="sep" aria-hidden="true">
+                ·
               </span>
-            )}
-          </Show>
-          <Show when={activeDesktopTarget() && (inProgress() || files().length > 0)}>
-            <span class="sep" aria-hidden="true">
-              ·
-            </span>
-          </Show>
-          <Show when={inProgress()}>
-            <IconSpinner size={12} />
-            {/* 完整清单在右侧面板，此处只显示进度；显示的数值必须能跳转到对应明细。 */}
-            <button
-              class="run-jump"
-              type="button"
-              data-tip="查看完整待办"
-              onClick={() => openPanel('todos')}
-            >
-              已完成 {progress().done} / {progress().total}
-            </button>
-          </Show>
-          {/* 两段同时显示时才显示分隔点；只有一段时分隔点会孤立显示。 */}
-          <Show when={inProgress() && files().length > 0}>
-            <span class="sep" aria-hidden="true">
-              ·
-            </span>
-          </Show>
-          <Show when={files().length > 0}>
-            <button
-              class="run-jump"
-              type="button"
-              data-tip="查看本会话的变更"
-              onClick={() => openPanel('changes')}
-            >
-              {files().length} 个文件
-              {/* 与变更页相同：没有任何文件带行数时不显示增删数。Office、画布与命令写入的文件没有行数，
+            </Show>
+            <Show when={inProgress()}>
+              <IconSpinner size={12} />
+              {/* 完整清单在右侧面板，此处只显示进度；显示的数值必须能跳转到对应明细。 */}
+              <button
+                class="run-jump"
+                type="button"
+                data-tip="查看完整待办"
+                onClick={() => openPanel('todos')}
+              >
+                已完成 {progress().done} / {progress().total}
+              </button>
+            </Show>
+            {/* 两段同时显示时才显示分隔点；只有一段时分隔点会孤立显示。 */}
+            <Show when={inProgress() && files().length > 0}>
+              <span class="sep" aria-hidden="true">
+                ·
+              </span>
+            </Show>
+            <Show when={files().length > 0}>
+              <button
+                class="run-jump"
+                type="button"
+                data-tip="查看本会话的变更"
+                onClick={() => openPanel('changes')}
+              >
+                {files().length} 个文件
+                {/* 与变更页相同：没有任何文件带行数时不显示增删数。Office、画布与命令写入的文件没有行数，
                   显示为 +0 -0 会被理解为没有任何修改。 */}
-              <Show when={files().some((f) => f.counted)}>
-                <span class="add">+{additions()}</span>
-                <span class="del">-{deletions()}</span>
-              </Show>
-            </button>
-          </Show>
-        </div>
+                <Show when={files().some((f) => f.counted)}>
+                  <span class="add">+{additions()}</span>
+                  <span class="del">-{deletions()}</span>
+                </Show>
+              </button>
+            </Show>
+          </div>
+        </Show>
+        <RunningCount />
       </div>
     </Show>
   )
