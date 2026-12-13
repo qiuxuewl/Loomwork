@@ -272,7 +272,8 @@ describe('迁移 70：已有执行记录中的图像字节移入正文库', () =
       done(85),
       done(86),
       done(87),
-    ]).toEqual([false, false, false, false, false, false, false, false, false])
+      done(96),
+    ]).toEqual([false, false, false, false, false, false, false, false, false, false])
     const content = new ContentStore(':memory:')
     expect(store.migrateInBackground(content)).toBe(true)
     expect(store.migrateInBackground(content)).toBe(true)
@@ -282,8 +283,10 @@ describe('迁移 70：已有执行记录中的图像字节移入正文库', () =
     expect(store.migrateInBackground(content)).toBe(true)
     expect(store.migrateInBackground(content)).toBe(true)
     expect(store.migrateInBackground(content)).toBe(true)
+    expect(store.migrateInBackground(content)).toBe(true)
     expect(store.migrateInBackground(content)).toBe(false)
-    expect([done(70), done(72), done(81), done(82), done(83)]).toEqual([
+    expect([done(70), done(72), done(81), done(82), done(83), done(96)]).toEqual([
+      true,
       true,
       true,
       true,

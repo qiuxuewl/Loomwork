@@ -137,6 +137,10 @@ export class Store {
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS _migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)',
     )
+    // 分批迁移的下一批起点，见 `migrateInBackground`。有行表示该迁移的打开时部分已执行、分批部分尚未完成。
+    this.db.exec(
+      'CREATE TABLE IF NOT EXISTS _migration_cursors (id INTEGER PRIMARY KEY, after INTEGER NOT NULL)',
+    )
     const applied = new Set(
       this.db
         .query<{ id: number }, []>('SELECT id FROM _migrations')
@@ -161,8 +165,12 @@ export class Store {
     }
     for (const m of MIGRATIONS) {
       // 上方读取的列表只用于跳过：已登记的迁移不会被撤销，跳过它总是正确的。
-      // 分批迁移不在此执行，见 `migrateInBackground`。
-      if (applied.has(m.id) || m.background) continue
+      if (applied.has(m.id)) continue
+      // 分批迁移的数据部分不在此执行，见 `migrateInBackground`；它的 `sql` / `apply` 在此执行一次。
+      if (m.background) {
+        if (m.sql || m.apply) this.openBackground(m)
+        continue
+      }
       // 每条迁移一个事务：失败时整条回滚，不留下迁移到一半的状态。
       // IMMEDIATE 在进入回调前取得写权：`apply()` 可能先读后写，DEFERRED 下的升级在另一个
       // 实例同时初始化时直接返回 SQLITE_BUSY，不经过 busy_timeout。
@@ -180,27 +188,51 @@ export class Store {
     }
   }
 
-  /** 分批迁移在本进程中的进度：迁移 id → 下一批的 rowid 起点。进程重启后从头扫描，已迁移的行不再改写。 */
-  private readonly backgroundCursor = new Map<number, number>()
+  /**
+   * 执行分批迁移的打开时部分（`sql` / `apply`），并写入起点 0。已有起点即已执行过，不再执行：
+   * 该迁移在分批部分完成之前不登记，不能只凭 `_migrations` 判断。
+   */
+  private openBackground(m: (typeof MIGRATIONS)[number]): void {
+    this.db
+      .transaction(() => {
+        // 取得写权之后再查询，理由同 `migrate` 中的同步迁移：另一个进程可能刚好执行完。
+        if (this.db.query('SELECT 1 FROM _migrations WHERE id = ?').get(m.id)) return
+        if (this.db.query('SELECT 1 FROM _migration_cursors WHERE id = ?').get(m.id)) return
+        executeMigration(this.db, m)
+        this.db.query('INSERT INTO _migration_cursors (id, after) VALUES (?, 0)').run(m.id)
+      })
+      .immediate()
+  }
 
   /**
    * 执行一批尚未完成的分批迁移（`Migration.background`），返回是否仍有未完成的分批迁移。
    *
-   * 每批一个 IMMEDIATE 事务，批与批之间由调用方让出事件循环。声明 `vacuum` 的迁移在最后一批完成后执行 VACUUM
-   * 收回空间，成功之后才登记该迁移：VACUUM 因其他连接占用而失败时不登记，下次启动重新扫描（已迁移的行很小）并再次整理。
+   * 每批一个 IMMEDIATE 事务，批与批之间由调用方让出事件循环。下一批的起点在同一事务中写入 `_migration_cursors`：
+   * 进程在两批之间退出时，下次启动从该起点继续，已提交的批不重复执行。起点可以是 rowid：只有一条迁移全部完成后
+   * 才执行 VACUUM（它可能重排没有 INTEGER PRIMARY KEY 的表的 rowid），两批之间不执行。
+   *
+   * 声明 `vacuum` 的迁移在最后一批完成后执行 VACUUM 收回空间，成功之后才登记该迁移：VACUUM 因其他连接占用而失败时不登记，
+   * 下次从最后一批的起点重新执行（该批的行已迁移，不再改写）并再次整理。
    */
   migrateInBackground(content: ContentStore): boolean {
     const done = (id: number) => !!this.db.query('SELECT 1 FROM _migrations WHERE id = ?').get(id)
     const m = MIGRATIONS.find((x) => x.background && !done(x.id))
     if (!m?.background) return false
     const next = this.db
-      .transaction(() => m.background!(this.db, content, this.backgroundCursor.get(m.id) ?? 0))
+      .transaction(() => {
+        const next = m.background!(this.db, content, this.migrationCursor(m.id))
+        if (next !== null) {
+          this.db
+            .query(
+              `INSERT INTO _migration_cursors (id, after) VALUES (?, ?)
+               ON CONFLICT (id) DO UPDATE SET after = excluded.after`,
+            )
+            .run(m.id, next)
+        }
+        return next
+      })
       .immediate()
-    if (next !== null) {
-      this.backgroundCursor.set(m.id, next)
-      return true
-    }
-    this.backgroundCursor.delete(m.id)
+    if (next !== null) return true
     if (m.vacuum) {
       // 截断 WAL：VACUUM 经 WAL 写入整个新文件，不截断时 -wal 文件保持该大小。
       this.db.exec('VACUUM')
@@ -213,9 +245,32 @@ export class Store {
             .query('INSERT INTO _migrations (id, name, applied_at) VALUES (?, ?, ?)')
             .run(m.id, m.name, Date.now())
         }
+        this.db.query('DELETE FROM _migration_cursors WHERE id = ?').run(m.id)
       })
       .immediate()
     return MIGRATIONS.some((x) => x.background && !done(x.id))
+  }
+
+  /** 分批迁移的下一批起点；尚未开始时为 0。 */
+  private migrationCursor(id: number): number {
+    return (
+      this.db
+        .query<{ after: number }, [number]>('SELECT after FROM _migration_cursors WHERE id = ?')
+        .get(id)?.after ?? 0
+    )
+  }
+
+  /**
+   * 一条迁移是否已完成（已登记），以及已处理的比例（0–1）：已登记为 1；分批迁移按其 `progress` 与当前起点估算，
+   * 未完成时不超过 0.99，不与已完成混淆。
+   */
+  migrationState(id: number): { complete: boolean; progress: number } {
+    if (this.db.query('SELECT 1 FROM _migrations WHERE id = ?').get(id)) {
+      return { complete: true, progress: 1 }
+    }
+    const m = MIGRATIONS.find((x) => x.id === id)
+    const progress = m?.progress ? m.progress(this.db, this.migrationCursor(id)) : 0
+    return { complete: false, progress: Math.min(0.99, progress) }
   }
 
   /**
