@@ -86,6 +86,7 @@ import { extractToken, Pairing, timingSafeEqual } from './pairing.ts'
 import { servePluginUi } from './plugin-ui.ts'
 import { type PowerPort, startPowerGuard } from './power.ts'
 import { sanitizeProcessExitObservation } from './process-exit.ts'
+import { QuestionTable } from './questions/table.ts'
 import { RenderQueue } from './render/queue.ts'
 import { compactConversation, submitMessage, topLevelPanelEnvelope } from './run-control.ts'
 import { RunManager } from './runs.ts'
@@ -222,6 +223,8 @@ export function serve(opts: ServeOptions) {
     (event, conversationId) => bus.publish(event, conversationId),
     opts.store,
   )
+  // 等待回答的问题同样只在进程内：等待与提问的那一轮同生命期。
+  const questions = new QuestionTable()
   // 画布的写入与画布上的生成仅经由此实例；事件不带会话 id，推送给所有客户端。
   // 使用对话模型的类别（art、text）参数表与指代写法是固定的，不查生成目录；模型须配置在接口下，与生成时同一判定（`resolveChatModel`）。
   const canvas = new CanvasService({
@@ -464,6 +467,7 @@ export function serve(opts: ServeOptions) {
     runs,
     subagents,
     commands,
+    questions,
     canvas,
     office,
     renders,
@@ -525,6 +529,7 @@ export function serve(opts: ServeOptions) {
             runs,
             subagents,
             commands,
+            questions,
             canvas,
             office,
             renders,

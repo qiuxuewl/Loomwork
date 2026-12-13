@@ -16,6 +16,7 @@ import type { EventBus } from './bus.ts'
 import type { CanvasService } from './canvas/service.ts'
 import type { CommandTaskTable } from './command-tasks/table.ts'
 import type { DesktopCoordinator } from './desktop/coordinator.ts'
+import type { QuestionTable } from './questions/table.ts'
 import type { RenderQueue } from './render/queue.ts'
 import type { RunManager } from './runs.ts'
 import type { SubagentRegistry } from './subagents.ts'
@@ -42,6 +43,8 @@ export interface CommandDeps {
    * 未传入时会话中的 `run_command` 没有 `background` 参数，前台等待不会提前结束。
    */
   commands?: CommandTaskTable
+  /** 等待回答的问题。未传入时会话中没有 `ask_user`。 */
+  questions?: QuestionTable
   /**
    * 内置浏览器的控制协调器。**没有原生宿主时不传入**：会话装配据此决定
    * 本轮是否提供浏览器能力，不提供必然报错的端口。

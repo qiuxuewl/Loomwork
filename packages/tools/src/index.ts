@@ -7,6 +7,7 @@
  */
 
 import { Ports, provide, type ToolRegistry, type ToolSpec } from '@qywork/agent'
+import { askUserTool } from './ask/tool.ts'
 import { browserTools } from './browser.ts'
 import { CanvasPort } from './canvas/port.ts'
 import { newConversationTool } from './conversation/new-conversation.ts'
@@ -27,6 +28,7 @@ import { webFetchTool, webSearchTool } from './web.ts'
 
 // 端口：接口与键定义在使用它的工具所在的目录，装配方（runtime、server、cli）据此提供实现
 export { PersonalizationPort, PetPort } from './appearance/port.ts'
+export { AskUserPort } from './ask/port.ts'
 export {
   BROWSER_DIALOG_NAMES,
   type BrowserActInput,
@@ -360,6 +362,8 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
     readHistoryTool,
     writeTodosTool,
     readGoalTool,
+    // 提问由界面作答：成员会话没有面向用户的界面，端口也只提供给顶层会话（B5）。
+    ...(user ? [askUserTool] : []),
     webFetchTool,
     webSearchTool,
     ...browserTools.map(withDeferredControl),

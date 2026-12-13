@@ -16,6 +16,9 @@ export const messageCommands = handlers({
        * 该段必须是同一个同步块（理由见该函数的注释与 `runs.ts` 的 `reserve`）。
        */
       if (rejectChildConversation(deps, cmd.type, cmd.conversationId, cmd.clientRequestId)) return
+      // 本轮在等待模型提出的问题的回答时，用户发送的消息即回答，交给等待表，不进入队列：
+      // 进入队列时它要等本轮的下一个 step 边界才注入，而本轮停在提问处，没有下一个边界。回执不经过本指令，不会被当作回答。
+      if (deps.questions?.reply(cmd.conversationId, cmd.content, cmd.attachments)) return
       // 最近查看的文件由服务端按工作区记录（任一客户端的面板显示画布或文件时更新），不由发送端附带：
       // 手机上的面板覆盖全屏，打字时已收起，发送端附带时手机发出的消息不带电脑上打开的画布。
       const ws = workspaceOf(deps.store, cmd.conversationId)
