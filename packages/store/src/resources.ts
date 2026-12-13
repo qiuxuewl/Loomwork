@@ -114,12 +114,13 @@ export function listResourcesForRun(store: Store, runId: string): IntermediateRe
  * 全量引用集合，供正文库 GC。
  *
  * 必须是全量集合：`ContentStore.collectGarbage` 会删除集合之外的全部正文，
- * 只传某个会话的引用会删除其他会话的全部正文。
+ * 只传某个会话的引用会删除其他会话的全部正文。引用正文的表有两张：中间资源与文件检查点。
  */
 export function referencedContentHashes(store: Store): string[] {
   return store.db
     .query<{ content_hash: string }, []>(
-      'SELECT DISTINCT content_hash FROM intermediate_resources WHERE content_hash IS NOT NULL',
+      `SELECT content_hash FROM intermediate_resources WHERE content_hash IS NOT NULL
+       UNION SELECT content_hash FROM file_checkpoints WHERE content_hash IS NOT NULL`,
     )
     .all()
     .map((r) => r.content_hash)

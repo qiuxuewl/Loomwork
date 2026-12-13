@@ -14,6 +14,7 @@ import { basename, extname, join, resolve } from 'node:path'
 import { chargeImage, type ToolContext, type ToolOutcome, type ToolSpec } from '@qywork/agent'
 import type { FileChange } from '@qywork/core'
 import { imageSizeOf } from '@qywork/core'
+import { FileCheckpointPort } from './files/port.ts'
 import { readHashes } from './files.ts'
 import { userFontDir } from './fonts/roots.ts'
 import { landFiles } from './generate.ts'
@@ -126,10 +127,12 @@ async function write(ctx: ToolContext, port: OfficePort, args: Record<string, un
   const seen = readHashes(ctx)
   const outputs: { path: string; expected_sha256: string | null }[] = []
   const existed = new Set<string>()
+  const before: [string, Uint8Array | null][] = []
   for (const p of outputArgs) {
     const abs = await resolveWritablePath(roots, p)
     if (!formatOf(abs)) return failArgs(`${p} 不是 .docx、.pptx 或 .xlsx 文件`)
     const current = await readFile(abs).catch(() => null)
+    before.push([abs, current && new Uint8Array(current)])
     if (current === null) {
       outputs.push({ path: abs, expected_sha256: null })
       continue
@@ -153,6 +156,8 @@ async function write(ctx: ToolContext, port: OfficePort, args: Record<string, un
     update_toc: args.update_toc === true,
     pdf: [],
   }
+  // 全部输出校验通过之后才记录：校验失败时不写入任何文件。脚本写入输出之外的文件与命令相同，不记录。
+  for (const [abs, bytes] of before) ctx.port(FileCheckpointPort)?.capture(abs, bytes)
   const run = await runWorker(ctx, port, request, WRITE_TIMEOUT_MS)
   if (!run.response) return noResponse(run)
   const res = run.response
@@ -241,13 +246,9 @@ async function exportPdf(ctx: ToolContext, port: OfficePort, args: Record<string
       : `${abs.slice(0, -extname(abs).length)}.pdf`
   if (extname(rawOut).toLowerCase() !== '.pdf') return failArgs('output 必须以 .pdf 结尾')
   const dst = await resolveWritablePath(roots, rawOut)
-  let existed = false
-  try {
-    await stat(dst)
-    existed = true
-  } catch {
-    existed = false
-  }
+  const current = await readFile(dst).catch(() => null)
+  const existed = current !== null
+  ctx.port(FileCheckpointPort)?.capture(dst, current && new Uint8Array(current))
   const run = await runWorker(
     ctx,
     port,

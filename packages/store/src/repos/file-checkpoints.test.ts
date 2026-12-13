@@ -1,0 +1,208 @@
+/**
+ * 文件检查点的账本一侧。覆盖范围：`repos/file-checkpoints.ts`、`repos/history-edit.ts` 的 `rewindFiles` 与撤回时的级联删除、
+ * `resources.ts` 的 `referencedContentHashes`（检查点引用的正文不被回收）、`fork/conversation.ts` 复制检查点。
+ * 工作区文件的还原由 `server/src/checkpoints/restore.test.ts` 覆盖。
+ */
+
+import { expect, test } from 'bun:test'
+import type { ConversationId, MessageId, RunId, StepId, WorkspaceId } from '@qywork/core'
+import { ContentStore } from '../content.ts'
+import { Store } from '../db.ts'
+import { forkConversation } from '../fork/conversation.ts'
+import { referencedContentHashes } from '../resources.ts'
+import { createConversation, deleteConversation } from './conversations.ts'
+import { earliestCheckpoints, recordFileCheckpoint } from './file-checkpoints.ts'
+import { rewindConversation, rewindFiles } from './history-edit.ts'
+import { appendMessage, listMessages } from './messages.ts'
+import { createRun, finishRun, listRuns } from './runs.ts'
+import { appendStep } from './steps.ts'
+import { upsertWorkspace } from './workspaces.ts'
+
+function fresh() {
+  const store = new Store({ path: ':memory:' })
+  const content = new ContentStore(':memory:')
+  const ws = upsertWorkspace(store, '/tmp/ws', 'ws')
+  const cv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
+  const close = () => {
+    store.close()
+    content.close()
+  }
+  return { store, content, ws, cv, close }
+}
+
+async function clockPast(at: number): Promise<void> {
+  while (Date.now() <= at) await Bun.sleep(1)
+}
+
+/** 一轮：一条用户消息与它发起的轮次，另有一个可作为派发来源的工具步骤。各轮之间时刻不同。 */
+async function turn(
+  store: Store,
+  conversationId: ConversationId,
+  workspaceId: WorkspaceId,
+  text: string,
+  dispatch?: { stepId: StepId; nodeId: string },
+): Promise<{ message: MessageId; run: RunId; tool: StepId }> {
+  await clockPast(Date.now())
+  const message = appendMessage(store, { conversationId, role: 'user', content: text })
+  const run = createRun(store, {
+    conversationId,
+    workspaceId,
+    provider: 'p',
+    model: 'm',
+    clientRequestId: crypto.randomUUID(),
+    userMessageId: message.id,
+    messageIdUpperBound: message.id,
+    contextSnapshot: [],
+    ...(dispatch ? { dispatch } : {}),
+  })
+  const tool = appendStep(store, { runId: run.id, seq: 0, kind: 'tool_action', toolName: 'task' })
+  finishRun(store, run.id, { status: 'done', stopReason: 'completed' })
+  return { message: message.id, run: run.id, tool: tool.id }
+}
+
+const bytes = (text: string) => new TextEncoder().encode(text)
+const text = (content: ContentStore, hash: string | null) =>
+  hash === null ? null : new TextDecoder().decode(content.readAll(hash) ?? new Uint8Array())
+
+test('同一轮只保留首次修改之前的内容，不存在的文件记为 null', async () => {
+  const { store, content, ws, cv, close } = fresh()
+  try {
+    const t = await turn(store, cv.id, ws.id, '改')
+    recordFileCheckpoint(store, content, t.run, '/w/a.txt', bytes('原文'))
+    recordFileCheckpoint(store, content, t.run, '/w/a.txt', bytes('第一次修改之后'))
+    recordFileCheckpoint(store, content, t.run, '/w/new.txt', null)
+    const got = earliestCheckpoints(store, [t.run])
+    expect(got.map((c) => [c.path, text(content, c.contentHash)])).toEqual([
+      ['/w/a.txt', '原文'],
+      ['/w/new.txt', null],
+    ])
+  } finally {
+    close()
+  }
+})
+
+/** 原始失败形状：撤回只删除消息与轮次，模型改过的文件停留在撤回之后的状态。 */
+test('撤回范围：目标消息及之后各轮修改过的路径取最早的原内容，目标之前的轮次不计入', async () => {
+  const { store, content, ws, cv, close } = fresh()
+  try {
+    const first = await turn(store, cv.id, ws.id, '第一问')
+    recordFileCheckpoint(store, content, first.run, '/w/a.txt', bytes('a0'))
+    const second = await turn(store, cv.id, ws.id, '第二问')
+    recordFileCheckpoint(store, content, second.run, '/w/a.txt', bytes('a1'))
+    recordFileCheckpoint(store, content, second.run, '/w/b.txt', null)
+    const third = await turn(store, cv.id, ws.id, '第三问')
+    recordFileCheckpoint(store, content, third.run, '/w/a.txt', bytes('a2'))
+    recordFileCheckpoint(store, content, third.run, '/w/b.txt', bytes('b1'))
+    recordFileCheckpoint(store, content, third.run, '/w/c.txt', bytes('c0'))
+
+    const plan = rewindFiles(store, cv.id, second.message)
+    expect(plan?.map((c) => [c.path, text(content, c.contentHash)])).toEqual([
+      ['/w/a.txt', 'a1'],
+      ['/w/b.txt', null],
+      ['/w/c.txt', 'c0'],
+    ])
+    expect(rewindFiles(store, cv.id, third.message)?.map((c) => c.path)).toEqual([
+      '/w/a.txt',
+      '/w/b.txt',
+      '/w/c.txt',
+    ])
+    expect(rewindFiles(store, cv.id, 'ms_missing' as MessageId)).toBeNull()
+  } finally {
+    close()
+  }
+})
+
+test('撤回范围包含被删除的步骤派发出的子会话轮次，最早按记录时刻而不是按轮次', async () => {
+  const { store, content, ws, cv, close } = fresh()
+  try {
+    const first = await turn(store, cv.id, ws.id, '第一问')
+    const sub = createConversation(store, {
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      parentConversationId: cv.id,
+    })
+    const child = await turn(store, sub.id, ws.id, '子任务', { stepId: first.tool, nodeId: 'n1' })
+    // 子会话轮次创建在父轮之后，却先修改了文件；父轮随后再次修改同一文件。
+    recordFileCheckpoint(store, content, child.run, '/w/shared.txt', bytes('原文'))
+    await clockPast(Date.now())
+    recordFileCheckpoint(store, content, first.run, '/w/shared.txt', bytes('子任务改过之后'))
+    recordFileCheckpoint(store, content, child.run, '/w/child-only.txt', null)
+
+    const plan = rewindFiles(store, cv.id, first.message)
+    expect(plan?.map((c) => [c.path, text(content, c.contentHash)])).toEqual([
+      ['/w/child-only.txt', null],
+      ['/w/shared.txt', '原文'],
+    ])
+  } finally {
+    close()
+  }
+})
+
+test('撤回删除被撤回轮次的检查点，之前轮次的保留；回收只删除不再被引用的正文', async () => {
+  const { store, content, ws, cv, close } = fresh()
+  try {
+    const first = await turn(store, cv.id, ws.id, '第一问')
+    recordFileCheckpoint(store, content, first.run, '/w/a.txt', bytes('保留'))
+    const second = await turn(store, cv.id, ws.id, '第二问')
+    recordFileCheckpoint(store, content, second.run, '/w/b.txt', bytes('撤回后回收'))
+    const kept = earliestCheckpoints(store, [first.run])[0]!.contentHash!
+    const dropped = earliestCheckpoints(store, [second.run])[0]!.contentHash!
+
+    rewindConversation(store, cv.id, second.message)
+    expect(listRuns(store, cv.id).map((r) => r.id)).toEqual([first.run])
+    expect(earliestCheckpoints(store, [second.run])).toEqual([])
+    expect(earliestCheckpoints(store, [first.run]).map((c) => c.path)).toEqual(['/w/a.txt'])
+
+    content.collectGarbage(referencedContentHashes(store))
+    expect(content.info(kept)).not.toBeNull()
+    expect(content.info(dropped)).toBeNull()
+  } finally {
+    close()
+  }
+})
+
+test('删除会话后检查点随之删除，回收删除其正文', async () => {
+  const { store, content, ws, cv, close } = fresh()
+  try {
+    const t = await turn(store, cv.id, ws.id, '改')
+    recordFileCheckpoint(store, content, t.run, '/w/a.txt', bytes('只属于这条会话'))
+    const hash = earliestCheckpoints(store, [t.run])[0]!.contentHash!
+    content.collectGarbage(referencedContentHashes(store))
+    expect(content.info(hash)).not.toBeNull()
+
+    deleteConversation(store, cv.id)
+    const rows = store.db.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM file_checkpoints')
+    expect(rows.get()?.n).toBe(0)
+    content.collectGarbage(referencedContentHashes(store))
+    expect(content.info(hash)).toBeNull()
+  } finally {
+    close()
+  }
+})
+
+test('分叉复制检查点：副本撤回得到同样的还原内容，删除原会话后副本的正文仍保留', async () => {
+  const { store, content, ws, cv, close } = fresh()
+  try {
+    await turn(store, cv.id, ws.id, '第一问')
+    const second = await turn(store, cv.id, ws.id, '第二问')
+    recordFileCheckpoint(store, content, second.run, '/w/a.txt', bytes('a0'))
+    recordFileCheckpoint(store, content, second.run, '/w/new.txt', null)
+
+    const fork = forkConversation(store, cv.id, '分支')
+    const forkSecond = listMessages(store, fork.id)[1]!.id
+    const plan = rewindFiles(store, fork.id, forkSecond)
+    expect(plan?.map((c) => [c.path, text(content, c.contentHash)])).toEqual([
+      ['/w/a.txt', 'a0'],
+      ['/w/new.txt', null],
+    ])
+
+    deleteConversation(store, cv.id)
+    content.collectGarbage(referencedContentHashes(store))
+    expect(
+      rewindFiles(store, fork.id, forkSecond)?.map((c) => text(content, c.contentHash)),
+    ).toEqual(['a0', null])
+  } finally {
+    close()
+  }
+})

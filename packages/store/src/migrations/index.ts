@@ -110,6 +110,7 @@ import { migration091 } from './091-message-origin-goal.ts'
 import { migration092 } from './092-goal-checks.ts'
 import { migration093 } from './093-provider-request-purpose-goal-check.ts'
 import { migration094 } from './094-usage-kind-goal-check.ts'
+import { migration095 } from './095-file-checkpoints.ts'
 import type { Migration } from './shared.ts'
 
 export const MIGRATIONS: Migration[] = [
@@ -207,6 +208,7 @@ export const MIGRATIONS: Migration[] = [
   migration092,
   migration093,
   migration094,
+  migration095,
 ]
 
 /**

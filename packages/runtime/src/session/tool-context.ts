@@ -13,12 +13,14 @@ import {
   latestTodos,
   listMessages,
   listSchedules,
+  recordFileCheckpoint,
   recordFileRead,
 } from '@qywork/store'
 import {
   AssignableModelsPort,
   BrowserSearchPort,
   CanvasPort,
+  FileCheckpointPort,
   FileReadPort,
   GoalPort,
   HistoryPort,
@@ -92,6 +94,14 @@ export function makeToolContext(
       provide(FileReadPort, {
         seen: (path) => fileReadHash(store, conversationId, path),
         mark: (path, hash) => recordFileRead(store, conversationId, path, hash),
+      }),
+      /*
+       * 文件检查点绑定到本轮：撤回按轮次求出删除范围（含子会话的轮次），轮次删除时记录经外键一并删除。
+       * 原内容写入正文库，与 sink 是同一个库。
+       */
+      provide(FileCheckpointPort, {
+        capture: (path, before) =>
+          recordFileCheckpoint(store, session.opts.content, runId, path, before),
       }),
       /*
        * 待办同样绑定到会话，且只读：父会话的整表提交与子任务的待验收回执

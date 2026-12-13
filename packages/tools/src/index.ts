@@ -75,7 +75,7 @@ export {
   type DesktopWaitResult,
   type DesktopWindowInfo,
 } from './desktop/port.ts'
-export { FileReadPort } from './files/port.ts'
+export { FileCheckpointPort, FileReadPort } from './files/port.ts'
 // 附件说明按读取工具的投递格式写出估算大小，两处共用同一个函数
 export { readTokens } from './files/read-size.ts'
 // 文件内容版本哈希：与 read_file / edit_file / read_office 写入 file_reads 的口径一致，供同模型父子交接核对

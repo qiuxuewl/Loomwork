@@ -64,10 +64,12 @@ export {
   setConversationModel,
   setConversationTitle,
 } from './repos/conversations.ts'
+// 文件检查点：文件工具在一轮中首次修改一个路径之前的原内容，撤回时据此还原
+export { type FileCheckpoint, recordFileCheckpoint } from './repos/file-checkpoints.ts'
 // 会话读取文件时的内容哈希：写入前的新鲜度校验
 export { fileReadHash, recordFileRead } from './repos/file-reads.ts'
-// 会话历史的整体修改：撤回到一条用户消息之前
-export { rewindConversation } from './repos/history-edit.ts'
+// 会话历史的整体修改：撤回到一条用户消息之前，以及撤回时可还原的文件
+export { rewindConversation, rewindFiles } from './repos/history-edit.ts'
 // 读写：消息；以用户消息分页的历史页与变更页
 export {
   appendMessage,

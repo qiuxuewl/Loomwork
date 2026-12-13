@@ -74,6 +74,11 @@ export interface ApiDeps {
    */
   loadToolImages(steps: Step[]): Step[]
   /**
+   * 按内容哈希读取一份正文，不存在时返回 null。撤回时还原文件使用（`checkpoints/restore.ts`）。
+   * 理由同 `collectGarbage`：只提供读取这一种能力。
+   */
+  readContent(contentHash: string): Uint8Array | null
+  /**
    * 关闭一条会话名下的全部内置浏览器 AI 页面。只有删除会话调用它，归档不关闭页面。
    *
    * 归属在原生宿主上按会话记录（见 `browser/coordinator.ts`）；没有内置浏览器时为空操作。

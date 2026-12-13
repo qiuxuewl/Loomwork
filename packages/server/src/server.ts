@@ -815,6 +815,7 @@ export function serve(opts: ServeOptions) {
                 owner === id ? subagents.has(id) : runs.isBusy(owner),
               ),
             loadToolImages: (steps) => loadToolImages(opts.store, content, steps),
+            readContent: (hash) => content.readAll(hash),
             closeBrowserPages: (conversationId) =>
               browser?.closeConversation(conversationId) ?? Promise.resolve(),
             browserPages: browserBridge ? browserPages(browserBridge) : null,
