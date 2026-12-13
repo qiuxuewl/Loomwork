@@ -181,42 +181,43 @@ function conversation(): ConversationId {
   }).id
 }
 
-function seen<T extends AgentEvent['type']>(type: T): Extract<AgentEvent, { type: T }>[] {
-  return events.filter((f) => f.event.type === type).map((f) => f.event) as never
+/** 等待的上限。机器负载较高时一轮的执行可达数秒，上限按此放宽，不影响通过时的耗时。 */
+const WAIT = 30_000
+
+/** 会话 `cv` 收到的该类事件。按会话筛选：上一条用例遗留的轮次仍可能发出事件。 */
+function seen<T extends AgentEvent['type']>(
+  type: T,
+  cv: ConversationId,
+): Extract<AgentEvent, { type: T }>[] {
+  return events
+    .filter((f) => f.conversationId === cv && f.event.type === type)
+    .map((f) => f.event) as never
 }
 
-/** 等到 `ask_user` 开始执行，返回其 step id。 */
+/** 本轮的 `ask_user` step。 */
+function askStep(cv: ConversationId) {
+  const run = listRuns(store, cv).at(-1)
+  return run ? listSteps(store, run.id).find((s) => s.toolName === 'ask_user') : undefined
+}
+
 /**
  * 等到 `ask_user` 进入等待，返回其 step id。`tool.started` 先于执行发出；写入「即将执行」与登记等待在同一个同步段中完成
  * （`tool-wave.ts` 的 `markExecuting` 之后直到端口的 `ask`），因此以前者为判据。
  */
-async function asked(): Promise<string> {
-  await until(
-    () => {
-      const run = listRuns(
-        store,
-        events.find((f) => f.event.type === 'run.started')?.conversationId as never,
-      ).at(-1)
-      return (
-        !!run &&
-        listSteps(store, run.id).some(
-          (s) => s.toolName === 'ask_user' && s.executionStartedAt !== null,
-        )
-      )
-    },
-    'ask_user 进入等待',
-    10_000,
-  )
-  return seen('tool.started').find((e) => e.toolName === 'ask_user')!.stepId
+async function asked(cv: ConversationId): Promise<string> {
+  await until(() => !!askStep(cv)?.executionStartedAt, 'ask_user 进入等待', WAIT)
+  return askStep(cv)!.id
 }
 
-async function finished(): Promise<Extract<AgentEvent, { type: 'run.finished' }>> {
-  await until(() => seen('run.finished').length > 0, '本轮结束', 10_000)
-  return seen('run.finished')[0]!
+async function finished(
+  cv: ConversationId,
+): Promise<Extract<AgentEvent, { type: 'run.finished' }>> {
+  await until(() => seen('run.finished', cv).length > 0, '本轮结束', WAIT)
+  return seen('run.finished', cv)[0]!
 }
 
 async function idle(cv: ConversationId): Promise<void> {
-  await until(() => !runs.isBusy(cv), '会话空闲', 10_000)
+  await until(() => !runs.isBusy(cv), '会话空闲', WAIT)
 }
 
 const DB = {
@@ -237,12 +238,6 @@ const FEATURES = {
   multi_select: true,
 }
 
-/** 本轮的 `ask_user` step。 */
-function askStep(cv: ConversationId) {
-  const run = listRuns(store, cv).at(-1)!
-  return listSteps(store, run.id).find((s) => s.toolName === 'ask_user')!
-}
-
 // ───────────────────────── 用例 ─────────────────────────
 
 describe('提问、回答与继续', () => {
@@ -253,10 +248,10 @@ describe('提问、回答与继续', () => {
       textTurn('按 PostgreSQL 实现。'),
     ]
     void startRun(cv, '搭一个后台', undefined, deps())
-    const stepId = await asked()
+    const stepId = await asked(cv)
     // 等待期间该 step 仍为执行中，参数里有完整的问题：断线重连后重新读取历史的界面据此显示可作答的卡片。
-    expect(askStep(cv).status).toBe('running')
-    expect(askStep(cv).payload).toMatchObject({ args: { questions: [DB, FEATURES] } })
+    expect(askStep(cv)?.status).toBe('running')
+    expect(askStep(cv)?.payload).toMatchObject({ args: { questions: [DB, FEATURES] } })
 
     // 从另一条连接作答，与重连后的界面相同：回答按会话与 step 寻址，不依赖发起本轮的连接。
     const sock = socket()
@@ -270,7 +265,7 @@ describe('提问、回答与继续', () => {
       { ...deps(), ws: sock.ws },
     )
     expect(sock.sent).toEqual([])
-    const end = await finished()
+    const end = await finished(cv)
     expect(end.status).toBe('done')
 
     expect(bodies).toHaveLength(2)
@@ -280,10 +275,10 @@ describe('提问、回答与继续', () => {
     expect(second).toContain('选择：登录、统计')
     expect(second).toContain('用户输入：另加暗色主题')
 
-    const tool = seen('tool.finished').find((e) => e.stepId === stepId)!
+    const tool = seen('tool.finished', cv).find((e) => e.stepId === stepId)!
     expect(tool.status).toBe('success')
     // 历史回看：问题在参数中，回答在结果中，刷新后由同一条 step 重建只读卡片。
-    const step = askStep(cv)
+    const step = askStep(cv)!
     expect(step.status).toBe('success')
     expect(step.payload).toMatchObject({
       kind: 'tool_result',
@@ -298,13 +293,13 @@ describe('提问、回答与继续', () => {
       },
     })
     await idle(cv)
-  }, 20_000)
+  }, 60_000)
 
   test('不合法的回答被拒绝，问题仍可作答；已结束的问题再次作答被拒绝', async () => {
     const cv = conversation()
     script = [callTurn('call_ask', 'ask_user', { questions: [DB] }), textTurn('好的。')]
     void startRun(cv, '选一个数据库', undefined, deps())
-    const stepId = await asked()
+    const stepId = await asked(cv)
     const sock = socket()
     const answer = (answers: unknown) =>
       handleCommand({ type: 'question.answer', conversationId: cv, stepId, answers } as never, {
@@ -320,14 +315,14 @@ describe('提问、回答与继续', () => {
         message: '第 1 个问题只能选择一项',
       },
     ])
-    expect(askStep(cv).status).toBe('running')
+    expect(askStep(cv)?.status).toBe('running')
     await answer([{ selected: [0] }])
-    await finished()
+    await finished(cv)
     await answer([{ selected: [1] }])
     expect(sock.sent.at(-1)).toMatchObject({ reason: 'conflict', message: '该问题已结束' })
     expect(bodies[1]).toContain('选择：SQLite')
     await idle(cv)
-  }, 20_000)
+  }, 60_000)
 })
 
 describe('以普通消息作答', () => {
@@ -335,7 +330,7 @@ describe('以普通消息作答', () => {
     const cv = conversation()
     script = [callTurn('call_ask', 'ask_user', { questions: [DB] }), textTurn('改用 JSON 文件。')]
     void startRun(cv, '选一个数据库', undefined, deps())
-    const stepId = await asked()
+    const stepId = await asked(cv)
     const sock = socket()
     await handleCommand(
       {
@@ -357,17 +352,17 @@ describe('以普通消息作答', () => {
     )
     expect(sock.sent).toEqual([])
     expect(runs.queueOf(cv)).toEqual([])
-    expect(seen('queue.changed')).toEqual([])
-    await finished()
+    expect(seen('queue.changed', cv)).toEqual([])
+    await finished(cv)
     expect(bodies[1]).toContain('用户没有选择选项，在输入框中回复')
     expect(bodies[1]).toContain('先不用数据库，存 JSON 文件')
     expect(bodies[1]).toContain('附件：docs/schema.md')
-    expect(seen('tool.finished').find((e) => e.stepId === stepId)?.outcome.data).toEqual({
+    expect(seen('tool.finished', cv).find((e) => e.stepId === stepId)?.outcome.data).toEqual({
       message: '先不用数据库，存 JSON 文件\n附件：docs/schema.md',
     })
     expect(listMessages(store, cv).map((m) => m.content)).toEqual(['选一个数据库'])
     await idle(cv)
-  }, 20_000)
+  }, 60_000)
 
   test('没有等待回答的问题时，运行中发送的消息照常排入队列', async () => {
     const cv = conversation()
@@ -381,7 +376,7 @@ describe('以普通消息作答', () => {
       textTurn('已处理排队的消息。'),
     ]
     void startRun(cv, '列目录', undefined, deps())
-    await until(() => bodies.length === 2, '第二次请求已发出', 10_000)
+    await until(() => bodies.length === 2, '第二次请求已发出', WAIT)
     const sock = socket()
     await handleCommand(
       { type: 'message.send', clientRequestId: 'req-q', conversationId: cv, content: '排队' },
@@ -390,9 +385,9 @@ describe('以普通消息作答', () => {
     expect(sock.sent).toEqual([])
     expect(runs.queueOf(cv).map((f) => f.content)).toEqual(['排队'])
     release()
-    await until(() => bodies.length === 3, '排队的消息发起下一轮', 10_000)
+    await until(() => bodies.length === 3, '排队的消息发起下一轮', WAIT)
     await idle(cv)
-  }, 20_000)
+  }, 60_000)
 })
 
 describe('停止', () => {
@@ -400,19 +395,19 @@ describe('停止', () => {
     const cv = conversation()
     script = [callTurn('call_ask', 'ask_user', { questions: [DB] })]
     void startRun(cv, '选一个数据库', undefined, deps())
-    const stepId = await asked()
+    const stepId = await asked(cv)
     const sock = socket()
     await handleCommand(
       { type: 'conversation.interrupt', conversationId: cv },
       { ...deps(), ws: sock.ws },
     )
-    const end = await finished()
+    const end = await finished(cv)
     expect(end.status).toBe('interrupted')
     await idle(cv)
-    const tool = seen('tool.finished').find((e) => e.stepId === stepId)!
+    const tool = seen('tool.finished', cv).find((e) => e.stepId === stepId)!
     expect(tool.status).toBe('failure')
     expect(tool.outcome.errorKind).toBe('interrupted')
-    expect(askStep(cv).status).toBe('failure')
+    expect(askStep(cv)?.status).toBe('failure')
     // 卡片按已结束处理：作答被拒绝，输入框的消息不再被当作回答。
     await handleCommand(
       { type: 'question.answer', conversationId: cv, stepId, answers: [{ selected: [0] }] },
@@ -421,7 +416,7 @@ describe('停止', () => {
     expect(sock.sent.at(-1)).toMatchObject({ reason: 'conflict', message: '该问题已结束' })
     expect(questions.reply(cv, '晚到的回答')).toBe(false)
     expect(bodies).toHaveLength(1)
-  }, 20_000)
+  }, 60_000)
 })
 
 describe('只有顶层会话可以提问', () => {
@@ -433,9 +428,9 @@ describe('只有顶层会话可以提问', () => {
       textTurn('收到回执。'),
     ]
     void startRun(cv, '派一个子 agent 核对目录', undefined, deps())
-    await until(() => memberBodies.length > 0, '子 agent 发出请求', 10_000)
+    await until(() => memberBodies.length > 0, '子 agent 发出请求', WAIT)
     expect(toolNames(bodies[0]!)).toContain('ask_user')
     expect(toolNames(memberBodies[0]!)).not.toContain('ask_user')
-    await until(() => !runs.isBusy(cv) && !subagents.has(cv), '会话与子 agent 都已结束', 10_000)
-  }, 20_000)
+    await until(() => !runs.isBusy(cv) && !subagents.has(cv), '会话与子 agent 都已结束', WAIT)
+  }, 60_000)
 })
