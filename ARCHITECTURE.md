@@ -1761,3 +1761,47 @@ sidecar 运行时是构建机上 Bun 可执行文件的副本，编译后在本�
   点击后的行为由操作系统决定；浏览器中 Web Notification 的 `onclick` 打开该会话。插件经 Rust 侧的 `system_notify` 命令调用，
   不注入页面脚本（同 lib.rs 的 `WithoutScript`）。
 - **合并与限频在界面一侧**（`apps/web/src/lib/store/notify.ts`）：服务端对每个事项各发一条，是否在前台、开关与通知的形态属于每一端自身。
+
+## 51. 界面缩放是整页缩放，由外壳设置 WebView 的缩放比例
+
+设置中的「界面缩放」（界面偏好的 `fontScale` 字段，范围 `UI_ZOOM_RANGE` 为 0.9–2，Ctrl 加减号、Ctrl+0 与 Ctrl+滚轮）
+使桌面外壳的主窗口整页缩放：文字、方框、图标与间距一起变化，等同于浏览器的页面缩放。页面经外壳命令 `window_set_zoom`
+（`apps/desktop/src-tauri/src/zoom.rs`）调用 Tauri 的 `Webview::set_zoom`，Windows 上即 WebView2 控制器的 `ZoomFactor`。
+
+- **不按字号缩放。** 此前该设置只把 `tokens.css` 的 `--fs-*` 乘以比例，而全应用的方框、行高与按钮多为固定像素、图标固定 16px。
+  2026-12-13 以真实样式表在浏览器中实测：2 倍字号时输入框上方 28px 的整轮状态条中文字行高 38.4px，状态条与队列行的文字溢出；
+  按样式表静态估算，另有约 50 条固定高度的规则在 1.5 倍与 2 倍时行高超过所在的高度。逐条改为随比例变化的写法需要修改这批规则，
+  且之后新增的固定像素规则同样会溢出。整页缩放由 WebView 换算全部长度，不依赖每条规则的写法；`--font-scale` 与
+  按它计算的高度已全部删除，`apps/web/src/styles/font-tokens.test.ts` 检查它不再出现。
+- **只在桌面外壳中提供。** 浏览器中的页面（`start.bat web`、局域网与远程打开的界面）无法设置浏览器的缩放，浏览器自带页面缩放；
+  设置项与快捷键只在外壳中出现（B5），浏览器中界面偏好的该字段只被记录，不改变页面。宠物窗口与内置浏览器的子视图不缩放：
+  命令只作用于调用方自身的 WebView，且只授权给主窗口（`capabilities/default.json`）。WebView 自带的缩放快捷键保持关闭
+  （主窗口不设置 `zoom_hotkeys_enabled`，Tauri 2.11 的默认值为 false），这组按键由页面处理后调用命令，两者同时生效时一次按键缩放两次。
+- **启动时先缩放再渲染。** 入口等待 `initUiZoom` 之后才 `render()`。Windows 上同步命令在主线程上执行（wry 0.55.1 在 WebView2 的
+  `WebResourceRequested` 回调中直接调用自定义协议的处理，tauri-macros 2.6.3 为同步命令生成的处理在分派处直接调用），主线程上的
+  `set_zoom` 不经事件循环排队，直接设置缩放比例后才返回（tauri-runtime-wry 2.11.4 的 `send_user_message`）。
+  此前页面只有背景色，以 100% 显示的只有空白页。
+  渲染进程收到新比例与收到命令结果的先后没有保证，首帧仍以 100% 绘制的可能未排除，未在真实窗口中观察。
+- **滑块松开时应用。** 整页缩放改变滑块在屏幕上的位置与长度，拖动中即时应用时指针不动而对应的取值改变，比例来回跳动。
+- **窄窗口进入窄屏布局。** 整页缩放后页面的视口宽度为窗口宽度除以比例。窗口最小宽度 1079 逻辑像素（三栏各自下限之和）不随比例放大：
+  随比例放大时 2 倍需要 2158 逻辑像素，超过常见屏幕的宽度。视口不超过 820 CSS 像素时界面按窄屏布局（`@media (max-width: 820px)`），
+  其中窗口按钮（`.win-controls`）不显示：1079 宽的窗口在比例超过约 132% 时、1280 宽的窗口在超过约 156% 时进入窄屏布局。
+
+**子视图与其他坐标换算。** 页面交给外壳的坐标逐处核对如下：
+
+- 内置浏览器与 HTML 预览的子视图（Windows）：页面按 `DOM 矩形 × devicePixelRatio` 给出客户区物理像素（`lib/browser.ts` 的 `viewRect`），
+  外壳以物理像素摆放（`browser/webview2.rs` 的 `place`）。不需要修改：CSSOM View 规范把 `devicePixelRatio` 定义为「当前页面缩放下」
+  一个 CSS 像素与一个设备像素之比，Chromium 的页面缩放计入其中（凭记忆，未核实），而 WebView2 的 `ZoomFactor` 与用户按 Ctrl+滚轮
+  的页面缩放是同一项（用户缩放时触发 `ZoomFactorChanged`，见 `webview2.rs` 的 `register_zoom`）。缩放变化时视口宽度改变，
+  页面收到 `resize` 并重新报告矩形（`BrowserPanel.tsx`、`HtmlPreview.tsx`）。macOS 与 Linux 的页面位于独立窗口，不经此换算。
+- `webview2.rs` 的 `park` 按窗口 `scale_factor` 把逻辑坐标 (-8000, -8000) 换算为物理像素，只用于移出可视区，任何足够远的位置都满足，
+  不乘以缩放比例。子视图有各自的 WebView2 控制器与用户数据目录，主窗口的比例不作用于它们。
+- 系统拖放的落点（`store/shell.ts`）：Windows 上是客户区物理像素，除以 `devicePixelRatio`，理由同上；macOS 与 Linux 上是视图坐标，
+  即 CSS 像素乘以页面缩放（WKWebView 的 `pageZoom`、WebKitGTK 的 `zoom_level`），改为除以当前比例，此前按 CSS 像素直接使用。
+  以管理员身份运行时的拖放（`file_drop.rs`）由页面给出 CSS 像素，外壳原样送回，不经换算。
+- 不受影响：宠物窗口按自身窗口的 `scale_factor` 换算（`pet.rs`）；窗口位置与大小的记录（`window_state.rs`）、Linux 的边缘缩放
+  （`edge_resize.rs`）使用窗口坐标；电脑控制按屏幕截图的坐标操作，不读取页面坐标；画布与 Office 页面的导出按显式的像素尺寸绘制
+  （`canvas/art.ts`、`canvas/frame.ts`、`render/main.ts`），页面中的画布只按 `devicePixelRatio` 分配位图分辨率，比例只影响清晰度。
+
+待在真实窗口中核对：Windows 上缩放到 150% 时内置浏览器的页面与 HTML 预览与面板对齐；缩放后宠物窗口保持原大小（宠物窗口与主窗口
+使用同一个用户数据目录与同一来源，内置浏览器打开页面时 WebView2 按站点恢复缩放比例，同一来源的窗口是否随之缩放未核实）。

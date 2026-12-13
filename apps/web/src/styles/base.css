@@ -53,9 +53,9 @@ textarea {
 .text-caret {
   position: fixed;
   inset: 0 auto auto 0;
-  /* 各输入框的光标尺寸相同，不随输入框的字号变化，只随界面字号设置缩放。 */
+  /* 各输入框的光标尺寸相同，不随输入框的字号变化。 */
   width: 2px;
-  height: calc(18px * var(--font-scale));
+  height: 18px;
   margin: 0;
   padding: 0;
   border: 0;

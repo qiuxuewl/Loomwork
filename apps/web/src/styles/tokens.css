@@ -233,17 +233,9 @@
   /*
    * 整轮状态条的高度。取固定值，不由内容决定：状态条悬浮，会话流按
    * 「间隙 + 状态条 + 间隙」在底部预留空间，该留白需要可计算的值。
-   * 随字体大小设置等比例缩放并取整到整数像素（理由同上一项）：取固定像素时，放大字体后文字超出状态条。
    * 修改此处时须同时检查 `.changes-chip` 与 `.transcript-inner` 的下内边距。
    */
-  --run-status-h: round(calc(28px * var(--font-scale)), 1px);
-
-  /*
-   * 输入框顶部扩展层（目标、后台命令与等待队列）的行高与行内按钮的高度。
-   * 随字体大小设置等比例缩放并取整到整数像素：取固定像素时，放大字体后文字占满整行，与按钮不再对齐。
-   */
-  --composer-row-h: round(calc(36px * var(--font-scale)), 1px);
-  --composer-control-h: round(calc(24px * var(--font-scale)), 1px);
+  --run-status-h: 28px;
 
   /* ── 字体 ──
    * 中文优先使用苹方、思源，英文与数字使用系统 UI 字体。
@@ -255,16 +247,16 @@
     "Cascadia Code", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono",
     monospace;
 
-  /* 字体大小设置的比例，由 `store/appearance/font-scale.ts` 写入根元素。 */
-  --font-scale: 1;
-  --fs-xs: calc(11px * var(--font-scale));
-  --fs-sm: calc(12px * var(--font-scale));
-  --fs-base: calc(13px * var(--font-scale));
+  /* 字号取固定像素。界面缩放由桌面外壳缩放整个页面（`store/appearance/zoom.ts`），不要在此乘以比例：
+     方框、行高与图标为固定像素，只放大文字时文字超出所在的行。 */
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-base: 13px;
   /* 会话正文与用户气泡共用。修改此处须同步修改 `transcript/UserRow.tsx` 的 `USER_MESSAGE_PREVIEW_HEIGHT`。 */
-  --fs-prose: calc(13.5px * var(--font-scale));
-  --fs-md: calc(14px * var(--font-scale));
-  --fs-lg: calc(16px * var(--font-scale));
-  --fs-xl: calc(20px * var(--font-scale));
+  --fs-prose: 13.5px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
 
   /* ── 阴影：极轻，只用于浮层 ── */
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);

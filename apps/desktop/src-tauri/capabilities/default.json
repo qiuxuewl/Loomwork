@@ -33,6 +33,7 @@
     "allow-browser-layout",
     "allow-pet-window-show",
     "allow-pet-window-hide",
-    "allow-system-notify"
+    "allow-system-notify",
+    "allow-window-set-zoom"
   ]
 }

@@ -160,7 +160,7 @@ export function installCaret(): () => void {
     frame = requestAnimationFrame(paint)
     const basis = basisOf(el)
     if (!measured || !sameBasis(measured.basis, basis)) {
-      // 高度取自样式（`.text-caret` 的 `height`，随界面字号设置缩放）。
+      // 高度取自样式（`.text-caret` 的 `height`）。
       const height = Number.parseFloat(getComputedStyle(caret).height) || FALLBACK_HEIGHT
       measured = { basis, offset: measure(el, mirror, height) }
     }

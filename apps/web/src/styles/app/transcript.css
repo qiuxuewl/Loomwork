@@ -1073,17 +1073,16 @@ button.question-option:hover:not(:disabled) {
  *
  * 本轮花费的唯一显示位置，输入区不显示金额。
  * 只有一行读数，不带动效：运行中由逐秒变化的耗时与末位的当前动作表示。
- * 行高随字体比例变化：取定值时，字体比例较大的文字高于行盒，被本条的 `overflow: hidden` 裁去上下两端。
  */
 .run-strip {
   display: flex;
   align-items: center;
-  min-height: calc(16px * var(--font-scale));
+  min-height: 16px;
   margin: 7px 0 2px;
   overflow: hidden;
   color: var(--text-tertiary);
   font-size: var(--fs-xs);
-  line-height: calc(16px * var(--font-scale));
+  line-height: 16px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

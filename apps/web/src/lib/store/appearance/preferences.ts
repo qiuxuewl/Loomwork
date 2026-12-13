@@ -1,14 +1,14 @@
 /**
- * 界面偏好在界面一侧的读写：主题、字体大小与跟进处理方式。
+ * 界面偏好在界面一侧的读写：主题、界面缩放与跟进处理方式。
  *
  * - 权威在电脑上（服务端 `/api/preferences`），全部屏幕读写同一份。连接就绪时读取，
  *   `preferences.changed` 推送保存后的内容，直接应用。
- * - 各项的当前值与本机记录由 `../theme.ts`、`font-scale.ts`、`../ui.ts` 持有，只经本文件修改。
+ * - 各项的当前值与本机记录由 `../theme.ts`、`zoom.ts`、`../ui.ts` 持有，只经本文件修改。
  *   本机记录只用于连接之前的首次渲染，取得电脑上的值后即被覆盖。
  * - 电脑上从未保存（`updatedAt` 为 0）时，以本端当前的值作为初值写入：这三项此前只记录在各端，
  *   直接采用默认值会使用户已有的设置失效。
  * - 修改先应用到本端，停顿后只提交改动的字段。有尚未提交或正在提交的修改时不应用读取与推送的结果：
- *   先到达的是较早一次保存的结果，应用后正在拖动的滑块会回到旧值。
+ *   先到达的是较早一次保存的结果，应用后本端会回到旧值。
  * - 提交失败时显示原因并重新读取，本端回到电脑上的值；原因保留到下一次读取或保存成功。
  */
 
@@ -19,12 +19,12 @@ import { explainApiError } from '../settings.ts'
 import { state } from '../state.ts'
 import { applyTheme, theme } from '../theme.ts'
 import { applyFollowUpMode, followUpMode } from '../ui.ts'
-import { applyFontScale, fontScale } from './font-scale.ts'
+import { applyUiZoom, uiZoom } from './zoom.ts'
 
 /** 最近一次读取或保存失败的说明。连接就绪时读取成功或保存成功后清空。 */
 export const [preferencesError, setPreferencesError] = createSignal<string | null>(null)
 
-/** 修改停顿达到该时长后提交。拖动字体大小滑块时每一帧都应用，只在停顿后提交一次。 */
+/** 修改停顿达到该时长后提交。连续按缩放快捷键时每次都应用，只在停顿后提交一次。 */
 const DRAFT_SAVE_MS = 250
 
 let draftTimer: ReturnType<typeof setTimeout> | undefined
@@ -36,12 +36,12 @@ function drafting(): boolean {
 }
 
 function current(): UiPreferences {
-  return { theme: theme(), fontScale: fontScale(), followUpMode: followUpMode() }
+  return { theme: theme(), fontScale: uiZoom(), followUpMode: followUpMode() }
 }
 
 function apply(p: UiPreferences): void {
   if (p.theme !== theme()) applyTheme(p.theme)
-  if (p.fontScale !== fontScale()) applyFontScale(p.fontScale)
+  if (p.fontScale !== uiZoom()) applyUiZoom(p.fontScale)
   applyFollowUpMode(p.followUpMode)
 }
 
