@@ -793,6 +793,60 @@ test('切换会话后跟随底部，不沿用上一条会话的回看位置', as
 })
 
 /**
+ * 原始失败形状：向上回看之后没有回到最新消息的入口，只能手动滚动回底部；运行中新内容持续增加时，
+ * 滚动到底部之前视口始终停在回看位置。
+ */
+test('离开底部后显示「回到底部」，点击后回到底部并恢复跟随，按钮随之消失', async () => {
+  const store = await import('../lib/store/index.ts')
+  const { render } = await import('solid-js/web')
+  const { Transcript } = await import('./Transcript.tsx')
+  const workspaceBefore = store.workspace()
+  const id = 'cv_to_bottom'
+  store.setState({ activeConversation: id, busyConversations: [], views: {}, followUps: [] })
+  store.openView(id)
+  store.setState('views', id, {
+    transcript: [{ id: 'u-to-bottom', kind: 'user', text: '回看测试' }] as never,
+    history: { loading: null, nextCursor: null, earlierTurns: [], error: null },
+  })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <Transcript />, host as unknown as HTMLElement)
+  try {
+    const scroller = host.querySelector<HTMLElement>('.transcript')!
+    const inner = host.querySelector<HTMLElement>('.transcript-inner')!
+    let height = 1000
+    Object.defineProperties(scroller, {
+      scrollHeight: { configurable: true, get: () => height },
+      clientHeight: { configurable: true, get: () => 100 },
+    })
+    const button = () => host.querySelector<HTMLButtonElement>('button.scroll-bottom')
+    resize(inner)
+    expect(scroller.scrollTop).toBe(1000)
+    expect(button()).toBeNull()
+
+    scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }))
+    scroller.scrollTop = 200
+    scroller.dispatchEvent(new Event('scroll'))
+    height = 1100
+    resize(inner)
+    expect(scroller.scrollTop).toBe(200)
+    expect(button()?.getAttribute('aria-label')).toBe('回到底部')
+
+    button()!.click()
+    expect(scroller.scrollTop).toBe(1100)
+    expect(button()).toBeNull()
+    height = 1300
+    resize(inner)
+    expect(scroller.scrollTop).toBe(1300)
+  } finally {
+    dispose()
+    host.remove()
+    await resetStore()
+    store.setWorkspace(workspaceBefore)
+  }
+})
+
+/**
  * 原始失败形状：本机时钟比服务端快 7 秒，服务端的开始时刻直接与本机时钟相减，
  * 由其他设备发起、已运行 3 秒的一轮显示为 10.0s。
  */

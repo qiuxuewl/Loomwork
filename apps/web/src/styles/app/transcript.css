@@ -1452,3 +1452,39 @@ button.question-option:hover:not(:disabled) {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* ── 回到底部 ──
+ *
+ * 定位层高度为 0，位于滚动容器与输入区之间；按钮相对它向上定位，浮在正文最后一屏之上，不随正文滚动。
+ * 下沿让出整轮状态条（`.run-status`，悬浮在输入区上沿之上、水平居中）的高度与上下间隙，两者不重叠。 */
+.scroll-bottom-anchor {
+  position: relative;
+  flex: none;
+  height: 0;
+}
+.scroll-bottom {
+  position: absolute;
+  bottom: calc(var(--run-status-h) + var(--composer-stack-gap) * 2);
+  left: 50%;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border-default);
+  border-radius: 50%;
+  background: var(--content-bg);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-md);
+  transform: translateX(-50%);
+  cursor: pointer;
+}
+.scroll-bottom:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.scroll-bottom:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}

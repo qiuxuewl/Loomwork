@@ -93,6 +93,19 @@ export function createConversationScroll(conversationId: () => string | null) {
 
   const stickToBottom = () => writeTop(scroller.scrollHeight)
 
+  /**
+   * 回到底部并恢复跟随。终止进行中的定位动画，清除上一次手势留下的滚动意图与上移标记：
+   * 保留时下一次 scroll 事件仍按旧手势判定，可能再次关闭跟随。
+   */
+  const toBottom = () => {
+    revealRun++
+    scrollIntent = 0
+    touchScroll = 0
+    retreated = false
+    setPinned(true)
+    stickToBottom()
+  }
+
   /** 在顶部插入一页历史后补偿新增高度，使点击前视口中的第一行保持在原位置。 */
   const loadOlderAnchored = async () => {
     const id = conversationId()
@@ -262,20 +275,7 @@ export function createConversationScroll(conversationId: () => string | null) {
    * 不比较新旧值），加载更早一页即是如此。不去重时本计算把视口写回底部，并终止正在逐页加载的定位（`reveal`）。
    */
   const shownConversation = createMemo(conversationId)
-  createComputed(
-    on(
-      shownConversation,
-      () => {
-        revealRun++
-        scrollIntent = 0
-        touchScroll = 0
-        retreated = false
-        setPinned(true)
-        stickToBottom()
-      },
-      { defer: true },
-    ),
-  )
+  createComputed(on(shownConversation, toBottom, { defer: true }))
 
   const onWheel = (event: WheelEvent) => {
     // 只有横向分量的滚轮不移动本容器的纵向位置，不记录意图。
@@ -370,8 +370,11 @@ export function createConversationScroll(conversationId: () => string | null) {
       inner = el
     },
     scroller: () => scroller,
+    /** 是否跟随底部。为 false 时视口离开了底部，新内容位于视口下方。 */
+    pinned,
     onScroll,
     loadOlderAnchored,
     reveal,
+    toBottom,
   }
 }

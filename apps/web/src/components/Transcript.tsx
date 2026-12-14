@@ -24,6 +24,7 @@ import {
 } from '../lib/store/index.ts'
 import { ConfirmDialog } from './ConfirmDialog.tsx'
 import { ConversationIndex } from './ConversationIndex.tsx'
+import { IconChevron } from './Icons.tsx'
 import { NoticeCard } from './NoticeCard.tsx'
 import { ConversationHistoryBoundary } from './transcript/ConversationHistoryBoundary.tsx'
 import { createConversationScroll } from './transcript/conversation-scroll.ts'
@@ -141,6 +142,20 @@ export function ConversationStream(props: {
           </Show>
         </div>
       </div>
+      {/* 高度为 0 的定位层紧贴滚动容器的下沿，按钮浮在正文最后一屏之上，不随正文滚动，也不遮挡输入框。 */}
+      <Show when={!follow.pinned() && props.items.length > 0}>
+        <div class="scroll-bottom-anchor">
+          <button
+            type="button"
+            class="scroll-bottom"
+            aria-label="回到底部"
+            title="回到底部"
+            onClick={() => follow.toBottom()}
+          >
+            <IconChevron dir="down" size={18} />
+          </button>
+        </div>
+      </Show>
       {/* 索引按 `.main` 定位，与滚动容器并列，不随正文滚动。 */}
       <Show when={main()}>
         <ConversationIndex
