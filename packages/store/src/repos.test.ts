@@ -33,7 +33,6 @@ import {
   openProviderRequest,
   providerFinishRates,
   settleProviderRequest,
-  turnsSinceCompaction,
 } from './repos/provider-requests.ts'
 import {
   createRun,
@@ -89,73 +88,6 @@ test('JSON 列损坏时读取抛出带列名的错误，NULL 仍取默认值', (
       .query('UPDATE messages SET attachments = ? WHERE conversation_id = ?')
       .run('[{"name":', cv.id)
     expect(() => listMessages(store, cv.id)).toThrow('JSON 列 messages.attachments 无法解析')
-  } finally {
-    store.close()
-  }
-})
-
-/** 原始失败形状：按执行轮数压缩在每一轮开始时不知道该会话此前已完成多少次请求，每条用户消息都从零计数。 */
-test('上次压缩尝试之后完成的主请求数：跨轮次累计，摘要请求与未收到响应的请求不计，压缩记录之后重新计数', async () => {
-  const { store, ws } = fresh()
-  try {
-    const cv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
-    const other = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
-    const newRun = (conversationId: typeof cv.id) =>
-      createRun(store, {
-        conversationId,
-        workspaceId: ws.id,
-        provider: 'p',
-        model: 'm',
-        clientRequestId: crypto.randomUUID(),
-        userMessageId: null,
-        messageIdUpperBound: null,
-        contextSnapshot: [],
-      })
-    let turn = 0
-    const request = (
-      runId: ReturnType<typeof newRun>['id'],
-      status: 'received' | 'rejected',
-      purpose?: 'summary',
-    ) => {
-      const opened = openProviderRequest(store, {
-        runId,
-        turnIndex: turn++,
-        retryIndex: 0,
-        model: 'm',
-        measuredInputTokens: 1,
-        sentCategories: {} as never,
-        omittedCategories: {} as never,
-        payloadHash: 'h',
-        ...(purpose ? { purpose } : {}),
-      })
-      settleProviderRequest(store, opened.id, status, null)
-    }
-    const first = newRun(cv.id)
-    request(first.id, 'received')
-    request(first.id, 'received')
-    request(first.id, 'rejected')
-    request(first.id, 'received', 'summary')
-    const second = newRun(cv.id)
-    request(second.id, 'received')
-    // 另一条会话的请求不计入。
-    request(newRun(other.id).id, 'received')
-    expect(turnsSinceCompaction(store, cv.id)).toBe(3)
-    expect(turnsSinceCompaction(store, other.id)).toBe(1)
-
-    // 压缩记录之后重新计数，不区分压缩的结果。
-    await Bun.sleep(2)
-    recordCompactionStep(store, second.id, 1, {
-      kind: 'compaction',
-      phase: 'skipped',
-      manifestRevision: 0,
-      compactedMessages: 0,
-      reasonCode: 'nothing_to_fold',
-    })
-    expect(turnsSinceCompaction(store, cv.id)).toBe(0)
-    await Bun.sleep(2)
-    request(second.id, 'received')
-    expect(turnsSinceCompaction(store, cv.id)).toBe(1)
-    expect(turnsSinceCompaction(store, other.id)).toBe(1)
   } finally {
     store.close()
   }

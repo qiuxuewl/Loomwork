@@ -418,15 +418,10 @@ export interface RunInput {
   /** 模型存在阶梯价且用户未显式配置该档比例时传入，不覆盖用户显式比例。 */
   economicSoftCapTokens?: number | null
   /**
-   * 按执行轮数压缩的轮数（配置中开启 `turnCompaction` 时的 `turnCompactionEvery`，范围见 `core` 的
-   * `turn-compaction.ts`）。缺省或 null 表示不按轮数压缩。
+   * 按执行轮数压缩的轮数（本轮所用接口的 `turnCompactionEvery`，范围见 `core` 的 `turn-compaction.ts`）：
+   * 请求中的模型回复数达到该值时压缩。缺省或 null 表示不按轮数压缩。
    */
   compactEveryTurns?: number | null
-  /**
-   * 本轮开始时，该会话自上一次压缩尝试以来已完成的请求数，由调用方从账本读取；缺省为 0。
-   * 轮内每完成一次请求加一，每开始一次压缩尝试归零（`RunState.turnsSinceCompaction`）。
-   */
-  turnsSinceCompaction?: number
   /** 压缩后的派生估算。首个有效 usage 到达前，用同口径的请求估算差额推进读数。 */
   contextEstimate?: CompactionManifest['contextAfter']
   /**

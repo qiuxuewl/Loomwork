@@ -1,6 +1,6 @@
 /** 轮内压缩按配置阈值判定；工具投递额度不触发历史压缩。 */
 
-import type { ProviderError } from '@qywork/ai'
+import type { ProviderError, WireMessage } from '@qywork/ai'
 import { estimateMessages } from '@qywork/ai'
 import type { AgentEvent, CompactionStage } from '@qywork/core'
 import { envelopeHeadTokens, log } from '@qywork/core'
@@ -47,6 +47,7 @@ export async function* compactBeforeSend(
   const done = yield* compactOverSoftLimit(host, run, turn, {
     occupancy: run.occupancyOf(turn.req),
     estimated: measureRequest(turn.req, run.adapter.spec, run.density),
+    replies: modelReplies(turn.req.messages),
     summaryTurn: run.requestTurn,
     latestUnitSeen: false,
   })
@@ -63,6 +64,7 @@ export async function* compactBeforeSend(
  *
  * 读数与发送前采用同一口径：有锚点时取锚点（响应后已包含本轮输出）；没有锚点时取上一次请求的估算
  * 加上本次响应推进 transcript 的 assistant 消息。不为计算占用而重新装配请求：装配会多执行一次投影。
+ * 模型回复数同样取上一次请求加本次响应推进 transcript 的部分。
  */
 export async function* compactBeforeTools(
   host: LoopHost,
@@ -81,6 +83,7 @@ export async function* compactBeforeTools(
   const done = yield* compactOverSoftLimit(host, run, turn, {
     occupancy,
     estimated,
+    replies: modelReplies(turn.req.messages) + modelReplies(run.transcript.slice(turn.unitStart)),
     summaryTurn: run.requestTurn + 1,
     latestUnitSeen: true,
   })
@@ -96,10 +99,23 @@ export async function* compactBeforeTools(
 }
 
 /**
- * 发送前与执行工具前按同一阈值检查。未到阈值不进入端口，也不写压缩记录。
+ * 请求中的模型回复数：每次模型响应在请求中是一条 assistant 消息。按轮数限制会话的接口按这个数计轮。
  *
- * 占用未到比例触发线时，另按执行轮数判定（`RunState.turnsDue`）：自上一次压缩尝试以来完成的请求数已满时
- * 同样压缩，触发原因记为 `turns`。两种触发调用同一个端口、写入同一份 manifest。
+ * 不要改为统计上一次压缩之后完成的请求数：只收纳工具结果、未压缩与保留尾部的压缩都不减少请求中的回复数，
+ * 按请求计数在这些压缩之后归零，请求中的回复数随即超过接口的上限。
+ */
+function modelReplies(messages: readonly WireMessage[]): number {
+  let n = 0
+  for (const m of messages) if (m.role === 'assistant') n++
+  return n
+}
+
+/**
+ * 发送前与执行工具前按同一组条件检查。条件不满足时不进入端口，也不写压缩记录。
+ *
+ * 接口设置了按执行轮数压缩时，请求中的模型回复数达到该轮数即压缩，不看占用，触发原因记为 `turns`；
+ * 否则占用到比例触发线时压缩，触发原因记为 `automatic`。两项同时满足时按轮数：按比例的压缩可以只收纳
+ * 工具结果或保留较长的尾部，压缩后请求中的回复数仍可能达到接口的上限。两种触发调用同一个端口、写入同一份 manifest。
  */
 async function* compactOverSoftLimit(
   host: LoopHost,
@@ -108,6 +124,8 @@ async function* compactOverSoftLimit(
   at: {
     occupancy: number
     estimated: number
+    /** 本次判定对应的请求中的模型回复数（`modelReplies`）。 */
+    replies: number
     summaryTurn: number
     latestUnitSeen: boolean
   },
@@ -115,17 +133,17 @@ async function* compactOverSoftLimit(
   const { adapter, input, persist, density } = run
   const { occupancy } = at
   const limit = softLimit(run.threshold)
-  const byTurns = occupancy < limit && run.turnsDue()
-  if (occupancy < limit && !byTurns) return 'unchanged'
+  const byTurns = run.compactEveryTurns !== null && at.replies >= run.compactEveryTurns
+  if (!byTurns && occupancy < limit) return 'unchanged'
   const trigger = byTurns ? 'turns' : 'automatic'
 
   run.compactedAt = run.transcript.length
   log.info('agent', '触发压缩', {
     occupancy,
     softLimit: limit,
-    ...(byTurns ? { turns: run.turnsSinceCompaction, everyTurns: run.compactEveryTurns } : {}),
+    ...(byTurns ? { replies: at.replies, everyTurns: run.compactEveryTurns } : {}),
   })
-  const stepSeq = run.openCompaction()
+  const stepSeq = run.nextSeq()
   yield compactionProgress(run, stepSeq, 'preparing')
   // 摘要请求按当前轮次记账，等待期间持续发送进度。
   const trace = host.summaryTrace(run, at.summaryTurn)
@@ -298,7 +316,7 @@ export async function* recoverFromOverflow(
   // 压缩前后用**同一口径**估算请求本身。判据不是「压缩返回成功」：
   // 收纳段可能已经落库，却未减少任何 token。
   const sizeBefore = measureRequest(turn.req, adapter.spec, density)
-  const stepSeq = run.openCompaction()
+  const stepSeq = run.nextSeq()
   yield compactionProgress(run, stepSeq, 'preparing')
   /*
    * 被拒的那次已占用 (requestTurn, retry)。摘要请求记入下一个 turn；压缩后重发的
@@ -419,7 +437,7 @@ export async function* recoverFromDroppedInput(
   run.droppedInputRecovered = true
   const sizeBefore = measureRequest(turn.req, adapter.spec, density)
   const occupancy = run.occupancyOf(turn.req)
-  const stepSeq = run.openCompaction()
+  const stepSeq = run.nextSeq()
   yield compactionProgress(run, stepSeq, 'preparing')
   const trace = host.summaryTrace(run, run.requestTurn + 1)
   const outcome = yield* drainUntil(

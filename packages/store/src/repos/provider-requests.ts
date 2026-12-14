@@ -317,28 +317,6 @@ export function latestAnchoredProviderRequest(
   return row ? rowToProviderRequest(row) : null
 }
 
-/**
- * 该会话自上一次压缩尝试以来完成的主请求数，按执行轮数的压缩在一轮开始时以它为初值。
- *
- * 压缩尝试取该会话最近的一条压缩记录（`steps.kind = 'compaction'`），不区分结果：轮内每开始一次压缩尝试
- * 计数即归零（`agent` 的 `RunState.openCompaction`），此处与之一致。没有压缩记录时统计该会话的全部主请求。
- * 只计已收到响应的主请求（`purpose = 'turn'`、`status = 'received'`）：摘要请求与失败的请求不算一轮。
- */
-export function turnsSinceCompaction(store: Store, conversationId: ConversationId): number {
-  const row = store.db
-    .query<{ n: number }, [string, string]>(
-      `SELECT COUNT(*) AS n FROM provider_requests pr
-       JOIN runs r ON r.id = pr.run_id
-       WHERE r.conversation_id = ? AND pr.purpose = 'turn' AND pr.status = 'received'
-         AND pr.created_at > COALESCE((
-           SELECT MAX(s.created_at) FROM steps s
-           JOIN runs cr ON cr.id = s.run_id
-           WHERE cr.conversation_id = ? AND s.kind = 'compaction'), 0)`,
-    )
-    .get(conversationId, conversationId)
-  return row?.n ?? 0
-}
-
 export function listProviderRequests(store: Store, runId: RunId): ProviderRequest[] {
   return store.db
     .query<ProviderRequestRow, [string]>(

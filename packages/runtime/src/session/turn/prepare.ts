@@ -17,7 +17,6 @@ import {
   permissionModeOf,
   type Store,
   setConversationModel,
-  turnsSinceCompaction,
   workflowIdsOf,
 } from '@qywork/store'
 import {
@@ -143,9 +142,8 @@ export async function prepareTurn(
    */
   const compactPercent = compactPercentFor(config, adapter.spec)
   const economicSoftCapTokens = defaultEconomicCapFor(config, adapter.spec)
-  // 按执行轮数压缩的轮数同样在此解析一次；已完成的请求数取自账本，轮内由对话循环累加。
+  // 按执行轮数压缩的轮数同样在此解析一次；请求中的模型回复数由对话循环在每次判定时从请求本身数出。
   const compactEveryTurns = turnCompactionEveryFor(config, ref.provider, adapter.spec.provider)
-  const turnsSince = compactEveryTurns === null ? 0 : turnsSinceCompaction(store, conversationId)
   if (!session.extensions) {
     await loadExtensionTools(session, adapter.spec.density)
   }
@@ -280,7 +278,6 @@ export async function prepareTurn(
     compactPercent,
     economicSoftCapTokens,
     compactEveryTurns,
-    turnsSinceCompaction: turnsSince,
     known,
     assignmentTable: assignment?.detail,
     contextSnapshot,

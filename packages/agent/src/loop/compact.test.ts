@@ -2102,21 +2102,69 @@ describe('摘要请求按普通请求记账', () => {
 })
 
 /**
- * 按执行轮数的触发。占用以锚点设在最低触发线（150,000）之上、比例触发线之下：1M 窗口 × 0.8 → 触发线 800,000。
+ * 按执行轮数的触发：请求中的模型回复数（assistant 消息数）达到接口设置的轮数时压缩。
+ * 占用以锚点设在比例触发线之下：1M 窗口 × 0.8 → 触发线 800,000。
  *
- * 原始失败形状：压缩只按占用比例触发，长时间执行的会话在占用到线之前一直不压缩。
+ * 原始失败形状：计数取「上一次压缩尝试之后完成的请求数」，一次只收纳工具结果的按比例压缩使计数归零，
+ * 而请求中的模型回复数没有减少；之后又完成 43 次请求时请求中已有约 102 条回复，被接口以 100 轮上限拒绝，
+ * 计数仍远未到所选的 90 轮。
  */
 describe('按执行轮数的触发', () => {
+  /** 本轮之前的历史：`replies` 组问答，末尾是本轮的用户消息。 */
+  function historyWith(replies: number): WireMessage[] {
+    const out: WireMessage[] = []
+    for (let i = 0; i < replies; i++) {
+      out.push({ role: 'user', content: `第 ${i + 1} 条指令` })
+      out.push({ role: 'assistant', content: `第 ${i + 1} 次回复` })
+    }
+    out.push({ role: 'user', content: '本轮指令' })
+    return out
+  }
+
+  /**
+   * 压缩成功后投影只保留压缩时请求的最后一条消息及其后的内容，与端口按轮数折叠到最后一个单元的结果相同：
+   * 请求中的模型回复数随之下降。
+   */
+  function foldingCompaction(outcome: CompactionOutcome) {
+    const state = { runs: 0, seen: [] as CompactionRunInput[] }
+    let cut = 0
+    let pending = false
+    const port: CompactionPort = {
+      project: (h) => {
+        if (pending) {
+          cut = h.length - 1
+          pending = false
+        }
+        return h.slice(cut)
+      },
+      run: async (runInput: CompactionRunInput) => {
+        state.runs++
+        state.seen.push(runInput)
+        pending = outcome.status === 'compacted'
+        return outcome
+      },
+    }
+    return { port, state }
+  }
+
   async function runAt(
     adapter: LlmAdapter,
     outcome: CompactionOutcome,
-    at: { tokens: number; every?: number; since?: number },
+    at: { tokens: number; replies: number; every?: number },
     registry = new ToolRegistry(),
   ) {
-    const comp = fakeCompaction(outcome)
+    const comp = foldingCompaction(outcome)
     const recorded: RecordedCompaction[] = []
+    const sent: number[] = []
+    const counting: LlmAdapter = {
+      ...adapter,
+      stream: (req: ChatRequest) => {
+        sent.push(req.messages.filter((m) => m.role === 'assistant').length)
+        return adapter.stream(req)
+      },
+    }
     const loop = new AgentLoop({
-      adapter,
+      adapter: counting,
       registry,
       systemPrompt: 'sys',
       persist: noopPersistence(recorded),
@@ -2128,7 +2176,7 @@ describe('按执行轮数的触发', () => {
     for await (const ev of loop.run({
       compactPercent: 80,
       runId: 'rn_turns' as never,
-      history: [],
+      history: historyWith(at.replies),
       anchor: {
         tokens: at.tokens,
         throughMessageId: null,
@@ -2139,81 +2187,89 @@ describe('按执行轮数的触发', () => {
         envelopeFingerprint: null,
       },
       ...(at.every !== undefined ? { compactEveryTurns: at.every } : {}),
-      ...(at.since !== undefined ? { turnsSinceCompaction: at.since } : {}),
       signal: new AbortController().signal,
     })) {
       events.push(ev)
     }
-    return { comp, recorded, events }
+    return { comp, recorded, events, sent }
   }
   const triggers = (recorded: RecordedCompaction[], phase: string) =>
     recorded.filter((r) => r.phase === phase).map((r) => r.trigger)
 
-  test('轮数已满且占用超过最低触发线：发送前压缩一次，触发原因记为 turns', async () => {
-    const { comp, recorded, events } = await runAt(okAdapter(), okOutcome, {
+  test('请求中的模型回复数已满：发送前压缩一次，触发原因记为 turns，发出的请求中回复数下降', async () => {
+    // 历史中有 95 条回复，此前的压缩没有减少它们；本轮之前不需要任何计数。
+    const { comp, recorded, events, sent } = await runAt(okAdapter(), okOutcome, {
       tokens: 200_000,
-      every: 20,
-      since: 20,
+      replies: 95,
+      every: 90,
     })
     expect(comp.state.runs).toBe(1)
     expect(comp.state.seen[0]!.trigger).toBe('turns')
-    expect(comp.state.seen[0]!.occupancy).toBe(200_000)
     expect(triggers(recorded, 'done')).toEqual(['turns'])
-    expect(events.some((e) => e.type === 'compaction' && e.phase === 'done')).toBe(true)
+    expect(sent).toEqual([0])
     expect(events.find((e) => e.type === 'run.finished')?.type).toBe('run.finished')
   })
 
-  test('轮数未满、未开启：不压缩，也不写压缩记录；轮数满时占用低于最低触发线同样压缩', async () => {
+  test('回复数未满或未设置轮数：不压缩，也不写压缩记录；回复数已满时占用低于最低触发线同样压缩', async () => {
     for (const at of [
-      { tokens: 200_000, every: 20, since: 19 },
-      { tokens: 200_000, since: 500 },
+      { tokens: 200_000, replies: 80, every: 90 },
+      { tokens: 200_000, replies: 500 },
     ]) {
       const { comp, recorded } = await runAt(okAdapter(), okOutcome, at)
       expect(comp.state.runs).toBe(0)
       expect(recorded).toEqual([])
     }
 
-    // 轮数触发不看占用：接口的轮数上限按对话轮次计。
     const { comp, recorded } = await runAt(okAdapter(), okOutcome, {
-      tokens: 150_000,
-      every: 20,
-      since: 500,
+      tokens: 1_000,
+      replies: 90,
+      every: 90,
     })
     expect(comp.state.runs).toBe(1)
     expect(triggers(recorded, 'done')).toEqual(['turns'])
   })
 
-  test('轮内累计：本轮完成的请求计入轮数，满数后在下一次请求之前压缩', async () => {
-    // 本轮开始时差一轮；第一次请求完成后满 20 轮。
-    const { comp, recorded } = await runAt(
+  test('轮内累计：本轮的回复计入，满数后在执行工具之前压缩，下一次请求中只剩最近的回复', async () => {
+    // 本轮开始时差一条；第一次响应带工具调用，响应后请求中的回复数满 90。
+    const { comp, recorded, sent } = await runAt(
       twoTurnAdapter(),
       okOutcome,
-      { tokens: 200_000, every: 20, since: 19 },
+      { tokens: 200_000, replies: 89, every: 90 },
       noopRegistry(),
     )
     expect(comp.state.runs).toBe(1)
     expect(triggers(recorded, 'done')).toEqual(['turns'])
+    expect(sent[0]).toBe(89)
+    expect(sent[1]).toBeLessThanOrEqual(1)
   })
 
-  test('一次尝试之后重新计数：没有可压缩的内容时不在每次请求之前重试', async () => {
+  test('未能压缩时不归零：回复数仍已满，有新单元时下一次请求之前再次尝试', async () => {
     const { comp, recorded } = await runAt(
       twoTurnAdapter(),
       { status: 'skipped', reasonCode: 'nothing_to_fold' },
-      { tokens: 200_000, every: 20, since: 20 },
+      { tokens: 200_000, replies: 95, every: 90 },
       noopRegistry(),
     )
-    // 按比例触发在同样的两次请求中尝试两次（见「无法压缩但新增了单元」）；按轮数只尝试一次。
-    expect(comp.state.runs).toBe(1)
-    expect(triggers(recorded, 'skipped')).toEqual(['turns'])
+    // 与按比例触发相同（见「无法压缩但新增了单元」）：两次请求之前各尝试一次。
+    expect(comp.state.runs).toBe(2)
+    expect(triggers(recorded, 'skipped')).toEqual(['turns', 'turns'])
   })
 
-  test('占用越过比例触发线时按比例触发，原因仍记为 automatic', async () => {
-    const { comp, recorded } = await runAt(okAdapter(), okOutcome, {
+  test('占用越过比例触发线：回复数未满时按比例触发，已满时按轮数触发', async () => {
+    const below = await runAt(okAdapter(), okOutcome, {
       tokens: 900_000,
-      every: 20,
-      since: 20,
+      replies: 10,
+      every: 90,
     })
-    expect(comp.state.seen[0]!.trigger).toBe('automatic')
-    expect(triggers(recorded, 'done')).toEqual(['automatic'])
+    expect(below.comp.state.seen[0]!.trigger).toBe('automatic')
+    expect(triggers(below.recorded, 'done')).toEqual(['automatic'])
+
+    const full = await runAt(okAdapter(), okOutcome, {
+      tokens: 900_000,
+      replies: 90,
+      every: 90,
+    })
+    expect(full.comp.state.seen[0]!.trigger).toBe('turns')
+    expect(triggers(full.recorded, 'done')).toEqual(['turns'])
   })
 })

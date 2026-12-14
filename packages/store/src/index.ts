@@ -94,7 +94,6 @@ export {
   recentRouteCalibrationSamples,
   recordProviderRequestDiagnostic,
   settleProviderRequest,
-  turnsSinceCompaction,
 } from './repos/provider-requests.ts'
 // 读写：run
 export {

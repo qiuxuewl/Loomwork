@@ -82,11 +82,6 @@ export class RunState {
   readonly threshold: CompactThreshold
   /** 按执行轮数压缩的轮数（`RunInput.compactEveryTurns`）；null 表示不按轮数压缩。 */
   readonly compactEveryTurns: number | null
-  /**
-   * 该会话自上一次压缩尝试以来已完成的请求数。初值来自账本（`RunInput.turnsSinceCompaction`），
-   * 每结算一次响应加一（`settleResponse`），每开始一次压缩尝试归零（`openCompaction`）。
-   */
-  turnsSinceCompaction: number
   readonly usage: RunUsage
   readonly fileChanges: FileChange[] = []
   /** transcript = 本 run 内新产生的对话，与传入的 history 拼接后发给模型。 */
@@ -214,7 +209,6 @@ export class RunState {
     }
     this.contextEstimate = input.contextEstimate
     this.compactEveryTurns = input.compactEveryTurns ?? null
-    this.turnsSinceCompaction = input.turnsSinceCompaction ?? 0
     this.lastWirePrefix = input.previousWirePrefix ?? null
     this.imagesRejected = input.imagesRejected === true
     this.usage = {
@@ -297,27 +291,6 @@ export class RunState {
   nextSeq(): number {
     this.lastSeq = this.persist.nextSeq(this.input.runId)
     return this.lastSeq
-  }
-
-  /**
-   * 按执行轮数是否应当压缩：已开启、自上一次压缩尝试以来完成的请求数已满。
-   *
-   * 不看占用：接口的轮数上限按对话轮次计，与占用无关；压缩后是否值得执行由端口按可折叠内容判断
-   * （`RuntimeCompaction.run` 的摘要阶段）。
-   */
-  turnsDue(): boolean {
-    return this.compactEveryTurns !== null && this.turnsSinceCompaction >= this.compactEveryTurns
-  }
-
-  /**
-   * 为一次压缩尝试取得记录序号，并重新开始按执行轮数的计数。
-   *
-   * 尝试的结果为未压缩（没有可压缩的内容、摘要失败）时计数同样重新开始：不清零时轮数始终已满，
-   * 此后每次请求之前都重新尝试一次。
-   */
-  openCompaction(): number {
-    this.turnsSinceCompaction = 0
-    return this.nextSeq()
   }
 
   /**

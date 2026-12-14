@@ -29,8 +29,6 @@ export interface TurnPlan {
   readonly economicSoftCapTokens: number | null
   /** 按执行轮数压缩的轮数；null 表示未开启。 */
   readonly compactEveryTurns: number | null
-  /** 该会话自上一次压缩尝试以来已完成的请求数；未开启按轮数压缩时不查询账本，取 0。 */
-  readonly turnsSinceCompaction: number
   readonly known: KnownContext
   readonly assignmentTable: string | undefined
   readonly contextSnapshot: ReturnType<typeof buildTailNotes>

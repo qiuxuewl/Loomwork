@@ -545,7 +545,7 @@ export function ModelSettings() {
                         */}
                       <Row
                         label="按执行轮数压缩"
-                        hint="模型每完成一次请求计一轮。经本接口的会话距上次压缩满所选轮数且上下文占用超过 15 万 token 时压缩。"
+                        hint="模型每回复一次计一轮。发往本接口的请求中的回复达到所选轮数时压缩，不看上下文占用。"
                       >
                         <select
                           aria-label="按执行轮数压缩"
