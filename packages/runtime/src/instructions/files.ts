@@ -6,7 +6,7 @@
  * - 文件不存在与正文为空含义相同：不追加该段。全部为空时系统提示词与没有这些文件时逐字节相同，提示缓存不受影响。
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { globalScopeRoot } from '@qywork/agent'
 
@@ -45,15 +45,72 @@ export function instructionsDir(): string {
 }
 
 /**
- * 读取全部文件的正文，文件不存在时为空串。
- * 同步读取：`makeLoop` 是同步函数，设置接口与它共用本函数，两处读取到的内容相同。
+ * 插件写入用户提示词文件的标记块（`<!-- purge:begin … -->` 至 `<!-- purge:end -->`）。
+ *
+ * 会话被排除时只移除这一段，用户自己写的正文照常进入上下文。写入标记块的插件按同一套写法识别，
+ * 两侧各自实现，改动格式时须同步修改插件；回归测试锁定了格式。
  */
-export function readInstructions(): InstructionTexts {
+const PURGE_BLOCK = /<!--\s*purge:begin[\s\S]*?<!--\s*purge:end\s*-->/g
+
+/** 排除名单的文件名，与 `instructionsDir()` 同目录。 */
+export const EXCLUDED_SESSIONS_FILE = 'purge-excludes.json'
+
+const NO_SESSIONS: ReadonlySet<string> = new Set()
+
+/** 去掉标记块本身，其余字节保持原样。 */
+export function stripPurgeBlocks(text: string): string {
+  return text.replace(PURGE_BLOCK, '')
+}
+
+let excludeCache: { mtimeMs: number; ids: ReadonlySet<string> } | null = null
+
+/**
+ * 不注入插件内容会话的 id 集合。文件缺失、损坏或形状不符时返回空集：
+ * 「全部注入」与没有这个文件时的行为逐字节一致，读取失败不阻断对话。
+ *
+ * 按 mtime 缓存：同一轮内多次读取（系统提示、重申、每轮提醒）只解析一次，
+ * 插件修改后下一轮即生效。
+ */
+export function excludedSessions(): ReadonlySet<string> {
+  const path = join(instructionsDir(), EXCLUDED_SESSIONS_FILE)
+  let mtimeMs: number
+  try {
+    mtimeMs = statSync(path).mtimeMs
+  } catch {
+    excludeCache = null
+    return NO_SESSIONS
+  }
+  if (excludeCache?.mtimeMs === mtimeMs) return excludeCache.ids
+  let ids: ReadonlySet<string> = NO_SESSIONS
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    const raw =
+      parsed && typeof parsed === 'object' ? (parsed as { sessions?: unknown }).sessions : null
+    if (Array.isArray(raw)) {
+      const list = raw.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      ids = list.length ? new Set(list) : NO_SESSIONS
+    }
+  } catch {
+    ids = NO_SESSIONS
+  }
+  excludeCache = { mtimeMs, ids }
+  return ids
+}
+
+/**
+ * 读取全部文件的正文，文件不存在时为空串。
+ *
+ * 同步读取：`makeLoop` 是同步函数，设置接口与它共用本函数，两处读取到的内容相同。
+ * 传入会话 id 且该会话在排除名单中时，去掉插件写入的标记块；设置页读取不带会话 id，看到的仍是文件全文。
+ */
+export function readInstructions(sessionId?: string): InstructionTexts {
   const dir = instructionsDir()
+  const excluded = sessionId !== undefined && sessionId !== '' && excludedSessions().has(sessionId)
   const out = {} as InstructionTexts
   for (const { name } of INSTRUCTION_FILES) {
     try {
-      out[name] = readFileSync(join(dir, name), 'utf8')
+      const text = readFileSync(join(dir, name), 'utf8')
+      out[name] = excluded ? stripPurgeBlocks(text) : text
     } catch {
       out[name] = ''
     }

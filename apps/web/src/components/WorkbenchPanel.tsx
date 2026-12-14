@@ -28,6 +28,7 @@ import {
   explainApiError,
   openFileInPanel,
   refreshWorkbenches,
+  state,
   workbenches,
   workbenchKey,
   workbenchUrl,
@@ -74,7 +75,12 @@ export default function WorkbenchPanel(props: { workbench: string }) {
     if (req.method === 'tool.call') {
       if (typeof params.tool !== 'string') throw new Error('tool.call 需要 tool')
       const args = typeof params.args === 'object' && params.args !== null ? params.args : {}
-      return callWorkbenchTool(w.plugin, params.tool, args as Record<string, unknown>)
+      return callWorkbenchTool(
+        w.plugin,
+        params.tool,
+        args as Record<string, unknown>,
+        state.activeConversation,
+      )
     }
     if (req.method === 'panel.open') {
       if (typeof params.path !== 'string') throw new Error('panel.open 需要 path')

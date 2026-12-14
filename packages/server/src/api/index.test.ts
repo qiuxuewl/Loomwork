@@ -2639,6 +2639,84 @@ describe('上下文面板接口', () => {
     expect(error).toContain('自动压缩比例不合法')
     expect(error).toContain('compactPercent.large')
   })
+
+  /**
+   * 原始失败形状：发送时按会话去掉插件写入的标记块，面板重估（最近的请求不在当前路线上）时却不传会话 id，
+   * 被排除的会话在面板中仍计入该段落，显示的系统提示词与实际发送的不一致。
+   */
+  test('被排除的会话不计入插件写入的段落，与发送时一致', async () => {
+    const prev = process.env.QYWORK_HOME
+    const home = await mkdtemp(join(tmpdir(), 'qywork-purge-panel-'))
+    process.env.QYWORK_HOME = home
+    try {
+      const d = deps()
+      // 最近一次请求使用另一个型号：面板按当前型号的系统提示词与工具定义重估。
+      const open = () => {
+        const conv = createConversation(d.store, {
+          workspaceId: d.wsId as never,
+          provider: 'p',
+          model: 'm',
+        })
+        const run = createRun(d.store, {
+          conversationId: conv.id,
+          workspaceId: d.wsId as never,
+          provider: 'p',
+          model: 'earlier',
+          clientRequestId: `purge-${conv.id}`,
+          userMessageId: null,
+          messageIdUpperBound: null,
+          contextSnapshot: [],
+        })
+        const request = openProviderRequest(d.store, {
+          runId: run.id,
+          turnIndex: 0,
+          retryIndex: 0,
+          model: 'earlier',
+          measuredInputTokens: 100,
+          sentCategories: { ...emptyBreakdown(), historyMessages: 100 },
+          omittedCategories: emptyOmitted(),
+          payloadHash: 'h',
+        }).id
+        markProviderRequestSent(d.store, request)
+        settleProviderRequest(d.store, request, 'received', {
+          inputTokens: 100,
+          outputTokens: 10,
+          cachedTokens: null,
+          cacheWriteTokens: null,
+        })
+        return conv
+      }
+      const excluded = open()
+      const other = open()
+      const userText = '# 要求\n\n修改前先读取文件。\n'
+      const block = `<!-- purge:begin rule=brief -->\n${'整理为简报。'.repeat(400)}\n<!-- purge:end -->`
+      await writeFile(join(home, 'AGENTS.md'), `${userText}\n${block}\n`, 'utf8')
+      await writeFile(
+        join(home, 'purge-excludes.json'),
+        JSON.stringify({ sessions: [excluded.id] }),
+        'utf8',
+      )
+      const systemPrompt = async (id: string) => {
+        const res = await call(`/api/conversations/${id}/context`, undefined, d)
+        expect(res?.status).toBe(200)
+        const { context } = (await res?.json()) as {
+          context: { breakdown: { systemPrompt: number } }
+        }
+        return context.breakdown.systemPrompt
+      }
+      const withoutBlock = await systemPrompt(excluded.id)
+      expect(withoutBlock).toBeGreaterThan(0)
+      expect(await systemPrompt(other.id)).toBeGreaterThan(withoutBlock)
+
+      // 只保留用户正文时，未排除的会话与被排除的会话读数相同。
+      await writeFile(join(home, 'AGENTS.md'), `${userText}\n\n`, 'utf8')
+      expect(await systemPrompt(other.id)).toBe(withoutBlock)
+    } finally {
+      if (prev === undefined) delete process.env.QYWORK_HOME
+      else process.env.QYWORK_HOME = prev
+      await rm(home, { recursive: true, force: true }).catch(() => {})
+    }
+  })
 })
 
 describe('会话级逐请求接口', () => {

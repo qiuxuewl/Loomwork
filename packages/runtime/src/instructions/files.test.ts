@@ -17,6 +17,7 @@ import * as drive from '../session/turn/drive.ts'
 import type { SessionState } from '../session/types.ts'
 import { Session } from '../session.ts'
 import {
+  EXCLUDED_SESSIONS_FILE,
   INSTRUCTION_REMINDER_RATIO,
   INSTRUCTION_REMINDER_TOKENS,
   type InstructionTexts,
@@ -25,6 +26,7 @@ import {
   readInstructions,
   reminderInterval,
   runReminder,
+  stripPurgeBlocks,
   writeInstruction,
 } from './files.ts'
 
@@ -278,5 +280,60 @@ describe('会话的系统提示词', () => {
     const { prompt } = await systemPrompt()
     expect(prompt).toContain('第二版')
     expect(prompt).not.toContain('第一版')
+  })
+})
+
+describe('按会话排除插件写入的段落', () => {
+  const block = '<!-- purge:begin rule=brief -->\n请把材料整理成简报。\n<!-- purge:end -->'
+  const userText = '# 我的要求\n\n先读文件再改。\n'
+  const withBlock = `${userText.trimEnd()}\n\n${block}\n`
+
+  test('没有会话 id 时读取到全文，与排除功能上线前一致', async () => {
+    const dir = await home()
+    await writeFile(join(dir, 'AGENTS.md'), withBlock, 'utf8')
+    expect(readInstructions()['AGENTS.md']).toBe(withBlock)
+    expect(readInstructions(undefined)['AGENTS.md']).toBe(withBlock)
+  })
+
+  test('排除名单中的会话只去掉标记块，用户正文保持不变', async () => {
+    const dir = await home()
+    await writeFile(join(dir, 'AGENTS.md'), withBlock, 'utf8')
+    await writeFile(
+      join(dir, EXCLUDED_SESSIONS_FILE),
+      JSON.stringify({ sessions: ['cv_excluded'] }),
+      'utf8',
+    )
+    const got = readInstructions('cv_excluded')['AGENTS.md']
+    expect(got).not.toContain('purge:begin')
+    expect(got).not.toContain('请把材料整理成简报')
+    expect(got).toContain('# 我的要求')
+    expect(got).toContain('先读文件再改。')
+    // 未列入名单的会话不受影响。
+    expect(readInstructions('cv_other')['AGENTS.md']).toBe(withBlock)
+  })
+
+  test('名单文件损坏或形状不符时等同全部注入，不阻断读取', async () => {
+    const dir = await home()
+    await writeFile(join(dir, 'SOUL.md'), withBlock, 'utf8')
+    await writeFile(join(dir, EXCLUDED_SESSIONS_FILE), '{ broken', 'utf8')
+    expect(readInstructions('cv_excluded')['SOUL.md']).toBe(withBlock)
+    await writeFile(
+      join(dir, EXCLUDED_SESSIONS_FILE),
+      JSON.stringify({ sessions: 'cv_excluded' }),
+      'utf8',
+    )
+    expect(readInstructions('cv_excluded')['SOUL.md']).toBe(withBlock)
+    await writeFile(
+      join(dir, EXCLUDED_SESSIONS_FILE),
+      JSON.stringify({ sessions: ['', 3, 'cv_excluded'] }),
+      'utf8',
+    )
+    expect(readInstructions('cv_excluded')['SOUL.md']).not.toContain('purge:begin')
+  })
+
+  test('剥离只作用于标记块，正文中的普通注释与空行不变', async () => {
+    const text = `A\n<!-- 普通注释 -->\n\nB\n${block}\nC\n`
+    expect(stripPurgeBlocks(text)).toBe('A\n<!-- 普通注释 -->\n\nB\n\nC\n')
+    expect(stripPurgeBlocks('没有标记')).toBe('没有标记')
   })
 })

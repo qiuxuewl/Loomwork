@@ -83,6 +83,7 @@ export const HOST_CAPABILITIES = [
   'storage.set',
   'storage.delete',
   'storage.list',
+  'session.info',
 ] as const
 
 export function makeCapabilityHandler(opts: CapabilityOptions): CapabilityHandler {
@@ -212,6 +213,13 @@ export function makeCapabilityHandler(opts: CapabilityOptions): CapabilityHandle
         const key = requireKey(params.key)
         return { key, value: key in store ? store[key] : null, exists: key in store }
       }
+
+      /*
+       * 当前调用的会话身份。只读元信息：会话 id 由宿主在调用链上携带，插件不能伪造，
+       * 也不因此获得任何文件或命令能力。用于按会话开关插件写入的提示词段落。
+       */
+      case 'session.info':
+        return { conversationId: context.conversationId, workspaceRoot }
 
       case 'storage.set': {
         const store = await readStore(storageRoot, pluginId)

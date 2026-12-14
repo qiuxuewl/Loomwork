@@ -179,7 +179,8 @@ export function makeLoop(
 ): AgentLoop {
   // 能力段按已注册的工具名过滤：shell、任务派发、编排、外部工具都按通道注册。
   // 用户提示词每轮只读取一次：系统提示词中的一节、末尾的重申与每条消息提醒取自同一份正文。
-  const instructions = readInstructions()
+  // 传入会话 id：该会话在排除名单中时只去掉插件写入的标记块。
+  const instructions = readInstructions(conversationId)
   const systemPrompt = buildSessionSystemPrompt(
     session.registry,
     adapter.spec,

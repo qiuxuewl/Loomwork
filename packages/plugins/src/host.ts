@@ -435,6 +435,8 @@ export function requiredPermissions(method: string): PluginPermission[] | null {
   if (method.startsWith('net.')) return ['network']
   if (method.startsWith('exec.')) return ['process:exec']
   if (method.startsWith('storage.')) return ['storage']
+  // 只读元信息：会话 id 由调用链携带，不需要额外权限，也不因它多一项授权。
+  if (method === 'session.info') return []
   return null
 }
 

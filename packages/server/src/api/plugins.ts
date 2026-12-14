@@ -166,13 +166,21 @@ export const handlePluginsApi: ApiHandler = async (url, req, d) => {
   const call = /^\/api\/plugins\/([^/]+)\/call$/.exec(p)
   if (call && req.method === 'POST') {
     const id = decodeURIComponent(call[1] as string)
-    const body = (await req.json().catch(() => null)) as { tool?: unknown; args?: unknown } | null
+    const body = (await req.json().catch(() => null)) as {
+      tool?: unknown
+      args?: unknown
+      conversationId?: unknown
+    } | null
     const tool = typeof body?.tool === 'string' ? body.tool : ''
     const args = body?.args ?? {}
     if (!tool) return json({ error: '缺少 tool' }, 422)
     if (typeof args !== 'object' || args === null || Array.isArray(args)) {
       return json({ error: 'args 必须是对象' }, 422)
     }
+    // 工作台页面没有会话上下文，由界面在调用时带上；格式不合法时按空处理，
+    // 只有只读的 `session.info` 使用它，不影响文件与命令权限。
+    const rawConversation = typeof body?.conversationId === 'string' ? body.conversationId : ''
+    const conversationId = /^[A-Za-z0-9_-]{1,64}$/.test(rawConversation) ? rawConversation : ''
     const { CALL_TIMEOUT_MS, normalizeOutcome } = await import('@qywork/plugins')
     const { acquireExtensions, releaseExtensions } = await import('@qywork/runtime')
     const ext = await acquireExtensions(d.workspaceRoot)
@@ -191,7 +199,7 @@ export const handlePluginsApi: ApiHandler = async (url, req, d) => {
         const result = await plugin.host.call(tool, args as Record<string, unknown>, {
           pluginId: id,
           workspaceRoot: d.workspaceRoot,
-          conversationId: '',
+          conversationId,
           runId: '',
           signal: req.signal,
           deadline: Date.now() + CALL_TIMEOUT_MS,

@@ -229,6 +229,7 @@ export async function prepareTurn(
         adapter,
         resolvedTarget?.provider ?? '',
         session.opts.extraSystem,
+        conversationId,
       ),
   )
   const contextSnapshot = buildTailNotes({

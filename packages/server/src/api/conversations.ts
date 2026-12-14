@@ -925,6 +925,8 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
             kind: stored.kind,
             providerName,
             member: conv.parentConversationId !== null,
+            // 与发送时相同：该会话在排除名单中时不计入插件写入的段落。
+            sessionId: id,
           }
           if (!options.member && d.topLevelEnvelope) {
             const workspace = workspaceOf(d.store, id)
