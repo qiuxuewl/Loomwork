@@ -149,7 +149,7 @@ export function ConversationStream(props: {
             type="button"
             class="scroll-bottom"
             aria-label="回到底部"
-            title="回到底部"
+            data-tip="回到底部"
             onClick={() => follow.toBottom()}
           >
             <IconChevron dir="down" size={18} />
