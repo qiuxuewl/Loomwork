@@ -125,12 +125,26 @@ export function instructionsReminder(texts: InstructionTexts): string {
 }
 
 /**
- * 每轮开始时附在用户消息之后的正文（`agent` 的 `LoopDeps.runNotice`）；`run_start` 的文件没有正文时为空串。
+ * 每轮开始时附在用户消息之后的正文（`agent` 的 `LoopDeps.runNotice`）；两部分都没有时为空串。
  *
  * 与重申不同：它不在系统提示词中，每条用户消息之后都出现一次，位置始终靠近上下文末尾。
+ * - `system` 的文件有正文时，先附一句指向系统提示词中「用户提示词」一节的提醒，只列文件名，不重复正文：
+ *   正文已在系统提示词中，每条消息再附全文会使上下文按消息数线性增长。
+ * - `run_start` 的文件（每条消息提醒）有正文时，附其全文。
  */
 export function runReminder(texts: InstructionTexts): string {
+  const names = INSTRUCTION_FILES.filter(
+    (file) => file.placement === 'system' && texts[file.name].trim(),
+  ).map((file) => file.name)
+  const parts: string[] = []
+  if (names.length) {
+    parts.push(
+      `处理本条消息时，遵守系统提示词「用户提示词」一节中 ${names.join('、')} 的全部要求。`,
+    )
+  }
   const blocks = instructionBlocks(texts, 'run_start')
-  if (!blocks.length) return ''
-  return `用户为每条消息设置的提醒，处理本条消息时遵守：\n\n${blocks.join('\n\n')}`
+  if (blocks.length) {
+    parts.push(`用户为每条消息设置的提醒，处理本条消息时遵守：\n\n${blocks.join('\n\n')}`)
+  }
+  return parts.join('\n\n')
 }

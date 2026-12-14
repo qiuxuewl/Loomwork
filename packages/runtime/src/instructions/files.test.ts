@@ -118,9 +118,34 @@ describe('写入系统提示词的段落', () => {
       ),
     ).toBe(true)
     expect(runReminder(texts)).not.toContain('回答保持简短')
-    // 只有它有正文时，系统提示词不追加任何段落。
+    // 只有它有正文时，系统提示词不追加任何段落，每轮提醒中也没有指向系统提示词的一句。
     expect(instructionsPrompt({ ...EMPTY, 'REMINDER.md': '完成前先验证' })).toBe('')
-    expect(runReminder({ ...EMPTY, 'SOUL.md': '回答保持简短', 'REMINDER.md': ' ' })).toBe('')
+    expect(runReminder({ ...EMPTY, 'REMINDER.md': '完成前先验证' })).not.toContain('系统提示词')
+    expect(runReminder(EMPTY)).toBe('')
+  })
+
+  /**
+   * 原始失败形状：三份提示词只在系统提示词中与按间隔的重申中出现，每条用户消息之后没有任何提醒；
+   * 需要逐条提醒时，用户必须另写每条消息提醒或配置钩子。
+   */
+  test('系统提示词中的文件有正文时，每轮开始默认附一句提醒，只列有正文的文件名，不重复正文', () => {
+    const texts = {
+      ...EMPTY,
+      'SOUL.md': '回答保持简短',
+      'AGENTS.md': ' ',
+      'SYSTEM_PROMPT.md': '回复使用中文',
+    }
+    const opening = runReminder(texts)
+    expect(opening).toBe(
+      '处理本条消息时，遵守系统提示词「用户提示词」一节中 SOUL.md、SYSTEM_PROMPT.md 的全部要求。',
+    )
+    expect(opening).not.toContain('回答保持简短')
+    // 与每条消息提醒同时存在时，提醒句在前，提醒正文在后。
+    const both = runReminder({ ...texts, 'REMINDER.md': '完成前先验证' })
+    expect(both.startsWith(opening)).toBe(true)
+    expect(both.endsWith('<instructions file="REMINDER.md">\n完成前先验证\n</instructions>')).toBe(
+      true,
+    )
   })
 })
 
