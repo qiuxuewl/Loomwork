@@ -22,6 +22,10 @@ import { IconPencil, IconTrash } from './Icons.tsx'
  * - **修改**：从队列删除原条目，把正文和附件放回输入框；修改后使用原发送入口。
  * - **删除**：经确认后删除，既不注入也不发送。正文只保存在队列中，删除后无法取回，因此不直接执行。
  *
+ * **只列出用户本人的消息**（`origin` 缺失）。子 agent、工作流、后台命令与目标的回执是发给模型的输入，
+ * 与会话流相同不显示（`render-items.ts`）。三个可点击对象都不适用于回执：修改会把程序生成的正文
+ * 放回输入框作为用户的消息发送，删除后模型无法得知对应的任务已经结束。
+ *
  * **单行，固定高度（B9）**：正文长短不一，若高度由内容决定，删除按钮的位置会随之移动。
  * 不做悬停卡片：卡片承载的信息这一行已经显示。
  */
@@ -34,10 +38,11 @@ export function FollowUpCards(props: {
     confirmLabel: '删除',
     run: (f) => dropFollowUp(f.id),
   })
+  const own = () => state.followUps.filter((f) => !f.origin)
   return (
-    <Show when={state.followUps.length > 0}>
+    <Show when={own().length > 0}>
       <div class="followup-cards">
-        <For each={state.followUps}>
+        <For each={own()}>
           {(f) => (
             <div class="followup-card">
               <span class="followup-label">{f.steer ? '调整' : '队列'}</span>
