@@ -1168,11 +1168,11 @@ describe('不应发送时不发送任何多余字节', () => {
   })
 
   /**
-   * 经第三方接口以兼容协议调用 Claude：`lookupModel` 的回退会保留 Claude 的能力约束，
-   * 只改写 provider，因此 `effortLevels` 仍为五档。但 Anthropic 的
-   * `output_config.effort` 无法经由本协议发送，因此不应发送任何思考字段。
+   * 适配器一侧的拦截：`lookupModel` 的回退只改写 provider，未经合并的规格仍带五档与 Anthropic 的参数格式，
+   * 而 `output_config.effort` 无法经由本协议发送，因此不发送任何思考字段。
+   * 运行时使用合并后的规格，参数格式已换为本协议的标准字段（`catalogsThinkingFormat`）。
    */
-  test('经第三方接口调用的 Claude 不发送 Anthropic 的思考字段', async () => {
+  test('参数格式无法经本协议发送时不发送任何思考字段', async () => {
     const body = await send('claude-opus-5', 'high')
     expect('reasoning_effort' in body).toBe(false)
     expect('thinking' in body).toBe(false)

@@ -187,4 +187,39 @@ describe('探测结果实际影响请求装配', () => {
     expect(buildAdapter({ ...base, kind: 'openai_responses' }).spec.effortLevels).toEqual([])
     expect(buildAdapter({ ...base, kind: 'gemini_generate_content' }).spec.effortLevels).toEqual([])
   })
+
+  /** 原始失败形状：经兼容协议调用 Claude 时没有推理等级，接口接受 `reasoning_effort` 也无法选择。 */
+  test('经兼容协议调用 Claude 时按本协议的规则取参数格式，与未收录的模型相同', async () => {
+    const { buildAdapter } = await import('./factory.ts')
+    const base = {
+      kind: 'openai_chat_completions' as const,
+      apiKey: 'sk-x',
+      model: 'claude-opus-5',
+      baseUrl: 'https://relay.example/v1',
+    }
+    const chat = buildAdapter(base)
+    expect(chat.spec.thinking).toBe('reasoning_effort')
+    expect(chat.spec.effortLevels).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(chat.transmits.effort).toBe(true)
+    expect(buildAdapter({ ...base, transport: { effort: false } }).spec.effortLevels).toEqual([])
+    // 模型库覆盖中声明的格式优先，Anthropic 的格式在本协议上无法发送。
+    expect(
+      buildAdapter({ ...base, spec: { thinking: 'adaptive_only' } }).spec.effortLevels,
+    ).toEqual([])
+    // Responses 上不默认开启；检测得出的格式生效。
+    const responses = { ...base, kind: 'openai_responses' as const }
+    expect(buildAdapter(responses).spec.effortLevels).toEqual([])
+    const probed = buildAdapter({
+      ...responses,
+      transport: { effort: true, effortLevels: ['low', 'high'], thinking: 'reasoning_effort' },
+    })
+    expect(probed.spec.thinking).toBe('reasoning_effort')
+    expect(probed.spec.effortLevels).toEqual(['low', 'high'])
+    // 原生协议仍使用目录的格式。
+    expect(buildAdapter({ ...base, kind: 'anthropic_messages' }).spec.thinking).toBe(
+      'adaptive_only',
+    )
+    // 目录标明不可调节的型号经兼容协议调用时同样没有档位。
+    expect(buildAdapter({ ...base, model: 'claude-haiku-4-5' }).spec.effortLevels).toEqual([])
+  })
 })

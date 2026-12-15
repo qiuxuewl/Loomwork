@@ -899,16 +899,16 @@ describe('模型目录', () => {
   /**
    * 档位按该接口的协议计算。
    *
-   * 该错误只在特定配置下出现：接口以 OpenAI 兼容协议经第三方接口调用
-   * Claude，目录中 claude-opus-5 的原生条目声明五档 effort，但兼容协议不发送
-   * Anthropic 的思考字段。按原生条目返回时，界面会渲染一个选择后不生效的控件。
+   * 接口以 OpenAI 兼容协议经第三方接口调用 Claude 时，Anthropic 的思考字段无法经该协议发送，
+   * 参数格式改用该协议的标准字段 `reasoning_effort`，与未收录的型号相同。
+   * 原始失败形状：选择器中没有推理等级。
    */
-  test('第三方接口以兼容协议调用 Claude 时不返回 Anthropic 的档位', async () => {
+  test('第三方接口以兼容协议调用 Claude 时按该协议的标准字段提供档位', async () => {
     const native = await models(withConfig('anthropic_messages', 'claude-opus-5'))
     expect(native.find((m) => m.id === 'claude-opus-5')?.effortLevels.length).toBe(5)
 
     const relay = await models(withConfig('openai_chat_completions', 'claude-opus-5'))
-    expect(relay.find((m) => m.id === 'claude-opus-5')?.effortLevels).toEqual([])
+    expect(relay.find((m) => m.id === 'claude-opus-5')?.effortLevels).toEqual(ALL)
   })
 
   /** 原始失败形状：目录只列出三档的型号，第三方接口接受的其余档位在选择器中没有。 */

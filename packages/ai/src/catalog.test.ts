@@ -13,6 +13,7 @@ import {
   applySpecOverride,
   applyTransportCapabilities,
   builtinCatalog,
+  catalogsThinkingFormat,
   computeCost,
   costTerms,
   effortIsTransmittable,
@@ -336,6 +337,27 @@ describe('provider 不符时的回退处理', () => {
     expect(spec.contextWindow).toBe(
       lookupModel('claude-opus-5', 'anthropic_messages').contextWindow,
     )
+  })
+
+  /**
+   * `catalogsThinkingFormat` 以「声明了档位而格式无法在当前协议发送」识别后备分支的结果。
+   * 按本协议收录的条目不满足该条件时，会被当作另一种协议的条目，参数格式被换为协议的标准字段。
+   */
+  test('按本协议收录的条目，声明了档位时参数格式均可在该协议发送', () => {
+    const misfit = builtinCatalog().filter((m) => !catalogsThinkingFormat(m))
+    expect(misfit.map((m) => `${m.id} / ${m.provider}`)).toEqual([])
+  })
+
+  test('后备分支的格式无法在当前协议发送时，合并规格改用协议的标准字段', () => {
+    const relay = lookupModel('claude-opus-5', 'openai_chat_completions')
+    expect(catalogsThinkingFormat(relay)).toBe(false)
+    const spec = applyTransportCapabilities(relay)
+    expect(spec.thinking).toBe('reasoning_effort')
+    expect(spec.effortLevels).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(
+      applyTransportCapabilities(lookupModel('claude-haiku-4-5', 'openai_chat_completions'))
+        .effortLevels,
+    ).toEqual([])
   })
 
   /** 完全未收录的模型使用保守默认值，计价为 0：前端显示「未知计价」，而不是一个错误的数值。 */

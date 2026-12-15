@@ -2587,12 +2587,26 @@ export function declaredEffortLevels(
 }
 
 /**
+ * 目录条目的思考参数格式是否适用于条目当前的协议。
+ *
+ * 未收录的型号不适用。经 `lookupModel` 后备分支改写了协议的条目（例如经兼容协议调用 Claude）声明了档位、
+ * 而参数格式无法在当前协议发送时同样不适用：该格式属于另一种协议。目录中按本协议收录的条目，
+ * 声明了档位时参数格式必然可以发送，由目录测试锁定；不满足时本判定会把该条目误判为后备分支的结果。
+ */
+export function catalogsThinkingFormat(seed: ModelSpec): boolean {
+  return (
+    seed.catalogued !== false && (seed.effortLevels.length === 0 || effortIsTransmittable(seed))
+  )
+}
+
+/**
  * 运行时与模型选择器共用的规格合并。
  *
  * 档位：没有声明时提供 `DEFAULT_EFFORT_LEVELS`，前提是该规格的参数格式能在当前协议上发送；端点校验只能缩小该集合。
  * 参数被接受不意味着它是独立的强度。
- * 参数格式：未收录的型号依次取覆盖、检测结论、协议的标准字段。Chat 协议的标准字段是 `reasoning_effort`，
- * 只在用户选了档位时多发送这一个键；其余协议开启思考时每次请求都多发送一段配置，未收录的型号在这些协议上不默认开启。
+ * 参数格式：目录的格式不适用时（`catalogsThinkingFormat`）依次取覆盖、检测结论、协议的标准字段。
+ * Chat 协议的标准字段是 `reasoning_effort`，只在用户选了档位时多发送这一个键；其余协议开启思考时每次请求都多发送
+ * 一段配置，在这些协议上不默认开启。
  */
 export function applyTransportCapabilities(
   seed: ModelSpec,
@@ -2601,7 +2615,7 @@ export function applyTransportCapabilities(
 ): ModelSpec {
   const declared = applySpecOverride(seed, override)
   const thinking =
-    seed.catalogued === false && override?.thinking === undefined
+    !catalogsThinkingFormat(seed) && override?.thinking === undefined
       ? (transport?.thinking ??
         (declared.provider === 'openai_chat_completions' ? 'reasoning_effort' : declared.thinking))
       : declared.thinking
@@ -2669,7 +2683,7 @@ export function lookupModel(
   //
   // 该分支**只保留能力约束，不保证能力属实**：改写了 provider 的条目描述的是
   // 另一种协议下的行为。因此它是后备处理，不代表支持；需要准确规格时，在目录中
-  // 为该协议单独添加条目。
+  // 为该协议单独添加条目。思考参数格式无法在本协议发送时，合并规格时不沿用（`catalogsThinkingFormat`）。
   if (found) return { ...found, provider }
   return unknownModel(id, provider)
 }
@@ -2677,10 +2691,10 @@ export function lookupModel(
 /**
  * 该 spec 在**当前协议**上能否实际发送思考强度。
  *
- * 用于 `lookupModel` 的后备分支：目录中没有「Claude + 兼容协议」的条目时，
- * 该分支保留 Claude 的能力约束、只改写 `provider`，**只保留约束、
- * 不保证能力属实**。因此 `effortLevels` 仍为五档，但兼容协议不发送 Anthropic
- * 的 `output_config.effort`；界面若按五档渲染 chip，选择后不会有任何效果。
+ * `lookupModel` 的后备分支只改写 `provider`：目录中没有「Claude + 兼容协议」的条目时，
+ * 结果仍带五档与 Anthropic 的参数格式，而兼容协议不发送 `output_config.effort`。
+ * 合并规格时该格式换为协议的标准字段（`applyTransportCapabilities`）；未经合并的条目在此判定为不可发送，
+ * 适配器据此不发送任何思考字段。
  *
  * 判据按协议区分：
  * - `anthropic`：适配器只要 `effortLevels` 非空即发送 `output_config.effort`。

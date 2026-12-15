@@ -1,6 +1,7 @@
 /** 用户在覆盖中声明了档位的模型按声明校验，其余模型逐档试探默认提供的档位。仅由用户显式触发。 */
 import type { EffortLevel, ProviderKind, ThinkingMode, ToolCallCheck } from '@qywork/core'
 import {
+  catalogsThinkingFormat,
   DEFAULT_EFFORT_LEVELS,
   declaredEffortLevels,
   effortIsTransmittable,
@@ -160,9 +161,9 @@ async function probeEffort(
     })
     return outcome
   }
-  // 有声明时只校验声明；未知格式仅在已有适配器支持的写法中检测。
+  // 有声明时只校验声明；目录的格式不适用时仅在已有适配器支持的写法中检测。
   const modes: ThinkingMode[] =
-    seed.catalogued !== false || declared.spec?.thinking !== undefined
+    catalogsThinkingFormat(seed) || declared.spec?.thinking !== undefined
       ? [spec.thinking]
       : declared.kind === 'anthropic_messages'
         ? ['adaptive_only', 'none']

@@ -194,10 +194,35 @@ describe('五档逐一检测', () => {
     expect(toTransportCapabilities(r)).toMatchObject({ effort: false, effortLevels: [] })
   })
   test('模型库声明的格式与当前协议不匹配时不伪报检测通过', async () => {
-    const r = await probeModel(profile('claude-opus-5'), { gapMs: 0 })
+    const r = await probeModel(
+      { ...profile('claude-opus-5'), spec: { thinking: 'adaptive_only' } },
+      { gapMs: 0 },
+    )
     expect(seen).toEqual([undefined])
     expect(r.untested).toEqual(['effort'])
     expect(toTransportCapabilities(r).effort).toBeUndefined()
+  })
+  /** 原始失败形状：经兼容协议调用 Claude 时检测不试探任何档位，接口接受 `reasoning_effort` 也无法选择。 */
+  test('经兼容协议调用 Claude 时逐档试探本协议的写法，结论在后续请求中使用', async () => {
+    const base = profile('claude-opus-5')
+    expect(buildAdapter(base).spec.effortLevels).toEqual(levels)
+    const r = await probeModel(base, { gapMs: 0 })
+    expect(seen.slice(0, 7)).toEqual([undefined, ...levels, '__qy_probe_invalid_effort__'])
+    expect(r.effortSource).toBe('probe')
+    expect(r.effortLevels).toEqual(levels)
+    const adapter = buildAdapter({ ...base, transport: toTransportCapabilities(r) })
+    expect(adapter.spec.effortLevels).toEqual(levels)
+    for await (const _ of adapter.stream({
+      model: 'claude-opus-5',
+      system: [],
+      messages: [{ role: 'user', content: '实际对话' }],
+      tools: [],
+      effort: 'high',
+      maxOutputTokens: 2048,
+    })) {
+    }
+    expect(bodies.at(-1)).toMatchObject({ reasoning_effort: 'high' })
+    expect(bodies.at(-1)).not.toHaveProperty('output_config')
   })
   test('端点连非法值也接受时报告无法确定，不将五档记为已验证', async () => {
     ignoreAll = true
