@@ -307,7 +307,7 @@ const MESSAGES = {
     '这四格接同一个 checkpoint。\n' +
     '第二批一个临时子 agent，把四份清单合成一份总报告（只用上游产出，不读文件），' +
     '它接在第一个 checkpoint 后面，后面再接第二个 checkpoint。\n' +
-    'maxConcurrent 填 4，模型都不要指定，跟当前会话。\n' +
+    '模型都不要指定，跟当前会话。\n' +
     '收到检查点回执再决定：第一个 checkpoint 核验后 approve 进第二批，第二个 checkpoint 到了也 approve，' +
     '最后把总报告转述给我。',
   recall: '你手上还有没有没跑完的子 agent？只回答这一句，不要派活、不要调用任何工具。',

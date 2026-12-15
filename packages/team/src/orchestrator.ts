@@ -42,8 +42,6 @@ export interface OrchestratorReview {
 export interface AdvanceInput {
   plan: PlanNode[]
   goal: string
-  /** 一张图中同时运行的节点数上限。由 workflow 首次派发的参数决定，没有第二个来源。 */
-  maxConcurrent: number
   /** 每个节点的最近状态。回执与运行状态都从此读取，没有第二份。 */
   states: Record<string, NodeState>
   approvals: Record<string, string>
@@ -65,8 +63,6 @@ export interface AdvanceResult {
   dispatch: NodeDispatch[]
   /** 因上游未成功而在本次判定为跳过的节点。跳过是终态，检查点据此继续推进。 */
   skipped: { nodeId: string; state: NodeState }[]
-  /** 依赖已满足但受并发上限限制的节点。 */
-  queued: { nodeId: string; state: NodeState }[]
   /** 上游全部到达终态、尚未批准的检查点。到达时发送检查点回执。 */
   checkpoint: string | null
   /** 全部节点到达终态，全部检查点已批准。 */
@@ -89,7 +85,7 @@ const RESUME_INSTRUCTION =
  * 参数有误，错误必须原样返回，不能简化为「工具执行出错」。
  */
 export function advance(input: AdvanceInput): AdvanceResult {
-  const { plan, goal, maxConcurrent } = input
+  const { plan, goal } = input
   const states: Record<string, NodeState> = { ...input.states }
   const approvals: Record<string, string> = { ...input.approvals }
   let review: WorkflowAppliedReview | undefined
@@ -122,25 +118,14 @@ export function advance(input: AdvanceInput): AdvanceResult {
     }
   }
 
-  const working = plan.filter(
-    (node) => isAgent(node) && states[node.id]?.phase === 'working',
-  ).length
+  /*
+   * 依赖已满足的节点在同一次推进中全部派发。不要在此按数量设上限：同一接口同时在途的请求数由
+   * `agent/send-limit.ts` 按接口报告的并发超限自适应收紧，图上再设上限只会让互相独立的节点依次执行。
+   */
   const dispatch: NodeDispatch[] = []
-  const queued: { nodeId: string; state: NodeState }[] = []
   for (const node of plan.filter(isAgent)) {
     if (results[node.id] || states[node.id]?.phase === 'working') continue
     if (!dependenciesResolved(node, results, approvals)) continue
-    if (working + dispatch.length >= maxConcurrent) {
-      // 依赖已满足却未启动，唯一原因是并发上限。不发送该状态时图上只有一个
-      // 无说明的灰色节点，用户无法区分正在排队与调度器遗漏。
-      const prior = states[node.id]
-      if (prior?.phase === 'queued') continue
-      queued.push({
-        nodeId: node.id,
-        state: { ...(prior ?? { label: targetLabel(node.target) }), phase: 'queued' },
-      })
-      continue
-    }
     dispatch.push(planDispatch(node, goal, results, approvals, states))
   }
 
@@ -150,7 +135,6 @@ export function advance(input: AdvanceInput): AdvanceResult {
   return {
     dispatch,
     skipped,
-    queued,
     checkpoint: checkpoint?.id ?? null,
     completed: !checkpoint && allSettled && allApproved,
     ...(review ? { review } : {}),

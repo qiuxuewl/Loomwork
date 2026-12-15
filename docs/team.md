@@ -59,14 +59,13 @@ Agent 根据任务生成 DAG，不需要提前在项目配置里写固定流程�
     { "id": "review", "kind": "checkpoint", "label": "审查分析", "needs": ["frontend", "backend"] },
     { "id": "fix", "kind": "temp", "name": "实施修改", "task": "根据上游分析修复并测试", "needs": ["review"] },
     { "id": "accept", "kind": "checkpoint", "label": "验收", "needs": ["fix"] }
-  ],
-  "maxConcurrent": 2
+  ]
 }
 ```
 
 各内置 Agent 节点均可分别指定 `provider / model`，组成跨模型任务图。
 
-- `needs` 定义依赖；互不依赖且已就绪的节点按 `maxConcurrent` 并行，超过上限的节点排队。
+- `needs` 定义依赖；依赖已满足的节点全部同时开始执行，不限数量。同一接口同时在途的请求数在接口报告并发超限后自动收紧，超出的请求排队等待。
 - 上游输出默认传给下游；`{input}` 可指定插入位置，`passInput: false` 则只保留执行顺序。
 - 同一批并行节点共用检查点，检查点串成一条链；每个 Agent 节点必须位于某个检查点上游。
 - 到检查点后，由**主 Agent**核验回执，再调用 `workflow` 作出裁决，不是自动弹出用户审批框。

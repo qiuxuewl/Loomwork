@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test'
 import type { NodeState } from './model.ts'
 import {
   CHECKPOINT_LABEL,
-  DEFAULT_MAX_CONCURRENT,
   foldWorkflow,
   parseWorkflowCall,
   type WorkflowCallRecord,
@@ -89,7 +88,6 @@ describe('workflow 调用判别', () => {
           { id: 'a', kind: 'subagent', target: { kind: 'temp', name: 'a' }, task: '先做' },
           { id: 'review', kind: 'checkpoint', label: '当前会话审查', needs: ['a'] },
         ],
-        maxConcurrent: DEFAULT_MAX_CONCURRENT,
       },
     })
   })
@@ -200,7 +198,6 @@ describe('workflow 调用判别', () => {
           { id: 'a', kind: 'subagent', target: { kind: 'temp', name: 'a' }, task: '先做' },
           { id: 'cp', kind: 'checkpoint', label: '审查', needs: ['a'] },
         ],
-        maxConcurrent: DEFAULT_MAX_CONCURRENT,
       },
     })
   })
@@ -259,41 +256,15 @@ describe('workflow 调用判别', () => {
     })
   })
 
-  test('maxConcurrent 缺省时取默认值，正整数原样保留，非正整数被拒绝', () => {
-    expect(
-      parseWorkflowCall({
-        goal: '做完',
-        nodes: [{ id: 'a', name: 'a', task: '先做' }],
-      }),
-    ).toMatchObject({
-      ok: true,
-      call: { maxConcurrent: DEFAULT_MAX_CONCURRENT },
+  /** 账本中已落盘的首次派发参数可能带有 maxConcurrent：解析忽略该键，这些图仍能折叠。 */
+  test('首次派发参数中带有 maxConcurrent 时照常解析', () => {
+    const parsed = parseWorkflowCall({
+      goal: '做完',
+      nodes: [{ id: 'a', name: 'a', task: '先做' }],
+      maxConcurrent: 3,
     })
-    expect(
-      parseWorkflowCall({
-        goal: '做完',
-        nodes: [{ id: 'a', name: 'a', task: '先做' }],
-        maxConcurrent: 5,
-      }),
-    ).toMatchObject({ ok: true, call: { maxConcurrent: 5 } })
-    expect(
-      parseWorkflowCall({
-        goal: '做完',
-        nodes: [{ id: 'a', name: 'a', task: '先做' }],
-        maxConcurrent: 0,
-      }),
-    ).toEqual({ ok: false, error: 'maxConcurrent 必须是正整数' })
-  })
-
-  test('审查动作填写 maxConcurrent 时被拒绝，与 goal / nodes 规则相同', () => {
-    expect(
-      parseWorkflowCall({
-        workflowId: 'wf',
-        checkpointId: 'cp',
-        decision: 'approve',
-        maxConcurrent: 3,
-      }),
-    ).toEqual({ ok: false, error: '审查动作不能填写 maxConcurrent' })
+    expect(parsed).toMatchObject({ ok: true, call: { kind: 'start', goal: '做完' } })
+    expect(parsed.ok && parsed.call).not.toHaveProperty('maxConcurrent')
   })
 
   test('损坏的结构字符串仍由原有校验拒绝', () => {

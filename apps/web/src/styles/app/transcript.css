@@ -1351,7 +1351,6 @@ button.question-option:hover:not(:disabled) {
 }
 /* 等待执行的节点降低亮度：它们用于展示全貌，不是当前焦点。 */
 .wf-node.waiting,
-.wf-node.queued,
 .wf-node.skipped {
   opacity: 0.5;
 }

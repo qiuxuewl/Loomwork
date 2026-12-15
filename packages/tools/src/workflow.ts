@@ -7,7 +7,6 @@
 import { DelegatePort, type ToolContext, type ToolSpec } from '@qywork/agent'
 import {
   CHECKPOINT_LABEL,
-  DEFAULT_MAX_CONCURRENT,
   EFFORT_ORDER,
   parseWorkflowCall,
   type WorkflowTransition,
@@ -18,12 +17,13 @@ export const workflowTool: ToolSpec = {
   name: 'workflow',
   deferred: deferredAssignment('把两个及以上子 agent 的任务按依赖关系一次提交并编排执行'),
   description:
-    '把两个及以上子 agent 的任务按任务图一次提交。子 agent 节点按 needs 并行或串行执行，' +
+    '把两个及以上子 agent 的任务按任务图一次提交。依赖已满足的子 agent 节点全部同时开始执行，不限数量；' +
+    '互相独立的工作项各建一个节点，不填 needs，放在同一批并共用一个 checkpoint；只有任务需要某个上游节点的产出时才在 needs 中列出它。' +
     'checkpoint 节点把上一批回执返回当前会话。' +
     '调用只派发此刻就绪的节点，派发后立即返回：每个节点执行完毕的回执、节点失败的回执、到达 checkpoint 的回执都会作为消息送到本会话，不要为了等待回执反复调用。' +
     '收到 checkpoint 回执后用同一 workflowId 对该 checkpoint approve（进入下一批）或 revise' +
     '（让指定的节点在其原有子会话中继续，只发送修订指令与最新上游产出），批准之后仍可 revise。' +
-    '两种调用各自的参数：首次派发只带 goal、nodes、maxConcurrent；审查只带 workflowId、checkpointId、decision、note、revisions。' +
+    '两种调用各自的参数：首次派发只带 goal、nodes；审查只带 workflowId、checkpointId、decision、note、revisions。' +
     'checkpoint 的连接方式：并行的子 agent 节点共用一个 checkpoint（needs 列出全部这些节点），而不是每个节点各连接一个；' +
     'checkpoint 之间串成一条链；每个子 agent 节点都要位于某个 checkpoint 的上游。' +
     '最后一批子 agent 节点之后没有 checkpoint 时，系统在图的末尾补入一个依赖这些节点的 checkpoint，其 id 写在返回结果中；' +
@@ -72,7 +72,12 @@ export const workflowTool: ToolSpec = {
               type: 'string',
               description: `checkpoint 的显示名称，不填时为「${CHECKPOINT_LABEL}」`,
             },
-            needs: { type: 'array', items: { type: 'string' }, description: '依赖节点 ID' },
+            needs: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                '依赖节点 ID：子 agent 节点只列出任务需要其产出的上游节点或 checkpoint，互相独立的节点不填，以便同时执行；checkpoint 节点列出它审查的全部节点',
+            },
             passInput: { type: 'boolean', description: '是否把上游输出传入任务，默认 true' },
             provider: {
               type: 'string',
@@ -97,12 +102,6 @@ export const workflowTool: ToolSpec = {
           },
           required: ['id'],
         },
-      },
-      maxConcurrent: {
-        type: 'integer',
-        description:
-          `同时运行的 agent 节点数上限，默认 ${DEFAULT_MAX_CONCURRENT}，超出的排队；` +
-          '图中互不依赖的节点数多于该值时按需调高。只在首次调用填写。',
       },
       workflowId: { type: 'string', description: '续接既有 workflow 时使用首次返回的 ID' },
       checkpointId: { type: 'string', description: '当前待审查 checkpoint ID' },

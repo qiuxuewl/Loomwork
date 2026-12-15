@@ -2162,7 +2162,7 @@ describe('编排画布', () => {
     }
   })
 
-  test('排队的节点只通过样式调暗，次行仍显示其指令', async () => {
+  test('等待执行的节点只通过样式调暗，次行仍显示其指令', async () => {
     const { render } = await import('solid-js/web')
     const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
     const host = document.createElement('div')
@@ -2172,7 +2172,7 @@ describe('编排画布', () => {
           items={
             [
               {
-                id: 'wf-queued',
+                id: 'wf-waiting',
                 kind: 'tool',
                 text: '',
                 toolName: 'workflow',
@@ -2181,7 +2181,7 @@ describe('编排画布', () => {
                   nodes: [{ id: 'fifth', kind: 'temp', name: 'gemini', task: '实现第五版' }],
                 },
                 status: 'running',
-                nodes: { fifth: { label: 'Gemini 开发者', phase: 'queued' } },
+                nodes: { fifth: { label: 'Gemini 开发者', phase: 'waiting' } },
               },
             ] as never
           }
@@ -2191,8 +2191,10 @@ describe('编排画布', () => {
     )
 
     try {
-      const cell = host.querySelector('.wf-node.queued')
-      expect(cell?.querySelector('.wf-node-name')?.textContent).toBe('Gemini 开发者')
+      const cell = [...host.querySelectorAll('.wf-node.waiting')].find(
+        (node) => node.querySelector('.wf-node-name')?.textContent === 'Gemini 开发者',
+      )
+      expect(cell).toBeDefined()
       expect(cell?.querySelector('.wf-node-task')?.textContent).toBe('实现第五版')
     } finally {
       dispose()

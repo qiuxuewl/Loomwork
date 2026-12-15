@@ -170,7 +170,6 @@ describe('上下文末尾注记', () => {
     const projection = {
       workflowId: 'st_first',
       goal: '四个模型各做一版\n第二行不进快照',
-      maxConcurrent: 4,
       nodes: [
         {
           id: 'build-glm',

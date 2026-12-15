@@ -987,14 +987,13 @@ export function makeDelegate(ctx: {
     return Math.max(1, agents.length)
   }
 
-  /** 将推进器本次的计算结果写入账本并执行：跳过、排队、待派发的节点与已到达的检查点。 */
+  /** 将推进器本次的计算结果写入账本并执行：跳过、待派发的节点与已到达的检查点。 */
   const applyAdvance = (
     result: AdvanceResult,
     projection: WorkflowProjection,
     at: { runId: string; stepId?: string },
   ): void => {
     for (const skipped of result.skipped) note(at, skipped.nodeId)(skipped.state)
-    for (const queued of result.queued) note(at, queued.nodeId)(queued.state)
     for (const plan of result.dispatch) startNode(plan, projection, at)
     if (result.checkpoint) sendCheckpointReceipt(projection, result.checkpoint)
   }
@@ -1066,7 +1065,6 @@ export function makeDelegate(ctx: {
       result = advance({
         plan: projection.nodes,
         goal: projection.goal,
-        maxConcurrent: projection.maxConcurrent,
         states: projection.states,
         approvals: projection.approvals,
       })
@@ -1217,7 +1215,6 @@ export function makeDelegate(ctx: {
           workflowId,
           goal: input.call.goal,
           nodes: input.call.nodes,
-          maxConcurrent: input.call.maxConcurrent,
           phase: 'running',
           results: {},
           states: {},
@@ -1282,7 +1279,6 @@ export function makeDelegate(ctx: {
         result = advance({
           plan: projection.nodes,
           goal: projection.goal,
-          maxConcurrent: projection.maxConcurrent,
           states: projection.states,
           approvals: projection.approvals,
           ...(review ? { review } : {}),

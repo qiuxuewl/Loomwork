@@ -1028,14 +1028,7 @@ export interface Step {
 }
 
 /** 派发任务卡上一个节点的进度。 */
-export type NodePhase =
-  | 'waiting'
-  | 'queued'
-  | 'working'
-  | 'done'
-  | 'failed'
-  | 'skipped'
-  | 'interrupted'
+export type NodePhase = 'waiting' | 'working' | 'done' | 'failed' | 'skipped' | 'interrupted'
 
 /**
  * 派发任务卡上一个节点的状态。单个派发与图上的节点使用同一结构，保存在 step payload 的 `nodes` 中，

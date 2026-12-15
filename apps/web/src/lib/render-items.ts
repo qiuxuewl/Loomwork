@@ -196,8 +196,6 @@ export function delegationStatus(transcript: TranscriptItem[]): string | null {
   }
   const active = [...states.values()].filter((state) => state.phase === 'working')
   if (active.length) return `等待子任务返回：${active.map((state) => state.label).join('、')}`
-  const queued = [...states.values()].filter((state) => state.phase === 'queued')
-  if (queued.length) return `子任务排队中：${queued.map((state) => state.label).join('、')}`
   return reviews.length ? `等待主会话审查：${reviews.join('、')}` : null
 }
 

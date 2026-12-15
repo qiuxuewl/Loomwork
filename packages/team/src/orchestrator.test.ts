@@ -6,12 +6,7 @@
  * 该侧由 `server/delegate.test.ts` 覆盖。
  */
 import { describe, expect, test } from 'bun:test'
-import {
-  DEFAULT_MAX_CONCURRENT,
-  type NodeState,
-  parseWorkflowCall,
-  type SubagentTarget,
-} from '@qywork/core'
+import { type NodeState, parseWorkflowCall, type SubagentTarget } from '@qywork/core'
 import { type AdvanceInput, advance, validatePlan } from './orchestrator.ts'
 import type { PlanNode } from './types.ts'
 
@@ -63,7 +58,6 @@ function step(plan: PlanNode[], extra: Partial<AdvanceInput> = {}) {
   return advance({
     plan,
     goal: '把这件事做完',
-    maxConcurrent: DEFAULT_MAX_CONCURRENT,
     states: {},
     approvals: {},
     ...extra,
@@ -253,30 +247,15 @@ describe('本次派发哪些节点', () => {
     expect(dispatched(result)).toEqual(['b'])
   })
 
-  test('并发上限按运行中的节点数计算，超出的节点标记为排队', () => {
-    const plan = [
-      node('a', '做'),
-      node('b', '做'),
-      node('c', '做'),
-      checkpoint('cp', ['a', 'b', 'c']),
-    ]
-    const result = step(plan, {
-      maxConcurrent: 2,
-      states: { a: { phase: 'working', label: 'a' } },
-    })
-    expect(dispatched(result)).toEqual(['b'])
-    expect(result.queued.map((q) => q.nodeId)).toEqual(['c'])
-    expect(result.queued[0]?.state.phase).toBe('queued')
-  })
+  test('依赖已满足的节点不论数量一次全部派发，运行中的节点不计入任何上限', () => {
+    const ids = Array.from({ length: 20 }, (_, i) => `n${i}`)
+    const plan = [...ids.map((id) => node(id, `做 ${id}`)), checkpoint('cp', ids)]
+    expect(dispatched(step(plan))).toEqual(ids)
 
-  test('已标记为排队的节点不重复标记', () => {
-    const plan = [node('a', '做'), node('b', '做'), checkpoint('cp', ['a', 'b'])]
-    const result = step(plan, {
-      maxConcurrent: 1,
-      states: { a: { phase: 'working', label: 'a' }, b: { phase: 'queued', label: 'b' } },
-    })
-    expect(result.queued).toEqual([])
-    expect(dispatched(result)).toEqual([])
+    const working = Object.fromEntries(
+      ids.slice(0, 5).map((id) => [id, { phase: 'working', label: id } satisfies NodeState]),
+    )
+    expect(dispatched(step(plan, { states: working }))).toEqual(ids.slice(5))
   })
 })
 

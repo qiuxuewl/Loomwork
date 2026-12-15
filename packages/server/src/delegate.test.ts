@@ -1712,7 +1712,6 @@ describe('图按事件推进', () => {
     router = byTask({ 处理图片: '图片完成', 处理文档: '文档完成', 处理视频: '视频完成' })
     const args = {
       goal: '三项并行',
-      maxConcurrent: 3,
       nodes: [
         { id: 'images', name: 'images', task: '处理图片' },
         { id: 'docs', name: 'docs', task: '处理文档' },
@@ -1733,6 +1732,32 @@ describe('图按事件推进', () => {
     for (const output of ['图片完成', '文档完成', '视频完成']) {
       expect(receipt.content).toContain(output)
     }
+  })
+
+  /**
+   * 每个子 agent 的请求都挂起，直到全部节点的请求都已发出才应答。图上按数量设上限或分批派发时，
+   * 后面的节点要等前面的节点返回才发出请求，此处的等待超时。
+   */
+  test('互相独立的节点全部同时运行，不按数量排队', async () => {
+    const parent = conversation()
+    const held: ((response: Response) => void)[] = []
+    router = (body) =>
+      body.includes('独立任务')
+        ? new Promise<Response>((resolve) => held.push(resolve))
+        : new Response('脚本没有匹配项', { status: 401 })
+    const nodes = Array.from({ length: 12 }, (_, i) => ({
+      id: `n${i}`,
+      name: `n${i}`,
+      task: `独立任务 ${i}`,
+    }))
+    const args = { goal: '十二项并行', nodes }
+    const runId = run(parent, 'wf-parallel')
+    const { result } = await invoke(parent, runId, 1, args, parsedStart(args))
+
+    expect(result.transition?.dispatched).toEqual(nodes.map((n) => n.id))
+    await until(() => held.length === nodes.length, '全部节点的请求同时在途')
+    for (const release of held) release(new Response(textTurn('完成'), { headers: SSE_HEADERS }))
+    await until(() => receipts.some((r) => r.content.includes('检查点')), '检查点回执')
   })
 
   test('推进返回时已派发的节点在账本中已是 working', async () => {

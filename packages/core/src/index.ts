@@ -512,7 +512,6 @@ export {
   applyRevision,
   CHECKPOINT_LABEL,
   checkpointOutput,
-  DEFAULT_MAX_CONCURRENT,
   foldWorkflow,
   nodeSettled,
   parseSubagentTarget,

@@ -3032,7 +3032,7 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
             action: { kind: 'run', head: '任务派发', verb: '运行', object: '工作流', target: null },
             nodes: {
               'build-glm': { phase: 'working', label: 'glm', subagentId: 'cv_glm' },
-              'build-qwen': { phase: 'queued', label: 'qwen' },
+              'build-qwen': { phase: 'waiting', label: 'qwen' },
             },
           },
           status: 'running',
@@ -3047,7 +3047,7 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
       Object.entries(card?.nodes ?? {}).map(([id, node]) => [id, node.subagentId, node.phase]),
     ).toEqual([
       ['build-glm', 'cv_glm', 'working'],
-      ['build-qwen', undefined, 'queued'],
+      ['build-qwen', undefined, 'waiting'],
     ])
   })
 

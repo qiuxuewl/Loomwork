@@ -55,7 +55,7 @@ export function DelegateCard(props: { item: TranscriptItem }) {
       const states = props.item.workflow?.states ?? {}
       const upstreamRunning = checkpoint.needs.some((id) => {
         const phase = states[id]?.phase
-        return phase === 'working' || phase === 'queued' || phase === 'waiting'
+        return phase === 'working' || phase === 'waiting'
       })
       return {
         phase: approved

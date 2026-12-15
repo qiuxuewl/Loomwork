@@ -236,7 +236,6 @@ function seed(dbPath: string, workspaceRoot: string, count: number): void {
         kind: 'tool_result',
         args: {
           goal: `拆成 ${fanout} 个子任务并行处理`,
-          maxConcurrent: fanout,
           nodes: children.map((c, k) => ({
             id: `n${k}`,
             name: c.label,

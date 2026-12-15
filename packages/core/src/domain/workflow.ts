@@ -69,14 +69,11 @@ export interface WorkflowRevision {
   instruction: string
 }
 
-/** 首次派发未指定 `maxConcurrent` 时同时运行的 agent 节点数。工具描述中写明的即为该值。 */
-export const DEFAULT_MAX_CONCURRENT = 4
-
 /** 检查点未填写 `label` 时的显示名称。解析与界面中的图共用此值。 */
 export const CHECKPOINT_LABEL = '当前会话审查'
 
 export type WorkflowCall =
-  | { kind: 'start'; goal: string; nodes: WorkflowNode[]; maxConcurrent: number }
+  | { kind: 'start'; goal: string; nodes: WorkflowNode[] }
   | {
       kind: 'review'
       workflowId: string
@@ -124,8 +121,6 @@ export interface WorkflowProjection {
   workflowId: string
   goal: string
   nodes: WorkflowNode[]
-  /** 首次派发调用参数中的值。续接调用不再携带该值，调度并发始终按首次派发的约定。 */
-  maxConcurrent: number
   /**
    * 派生值：某检查点上游全部为终态且未批准时为 `waiting_review`；全部批准且节点全部为终态时为
    * `completed`；首次派发调用自身失败时为 `failed`；其余为 `running`。不落库。
@@ -168,13 +163,6 @@ function structuredWireValue(value: unknown): unknown {
   } catch {
     return value
   }
-}
-
-/** 并发上限：缺省时返回默认值，非正整数返回 null，由调用方报错。 */
-function concurrencyOf(value: unknown): number | null {
-  if (nullish(value)) return DEFAULT_MAX_CONCURRENT
-  const n = typeof value === 'number' ? value : Number(text(value))
-  return Number.isInteger(n) && n > 0 ? n : null
 }
 
 export type SubagentTargetParse =
@@ -285,14 +273,12 @@ export function parseWorkflowCall(args: Record<string, unknown>): WorkflowParseR
       if (!omitted) {
         return {
           ok: false,
-          error: `首次派发只填写 goal、nodes、maxConcurrent，workflowId、checkpointId、decision、note、revisions 均填 null；本次调用提供了 ${key}`,
+          error: `首次派发只填写 goal、nodes，workflowId、checkpointId、decision、note、revisions 均填 null；本次调用提供了 ${key}`,
         }
       }
     }
     const goal = wireText(wireArgs.goal)
     if (!goal) return { ok: false, error: '必须写明整张图要达成的目标（goal）' }
-    const maxConcurrent = concurrencyOf(wireArgs.maxConcurrent)
-    if (maxConcurrent === null) return { ok: false, error: 'maxConcurrent 必须是正整数' }
     if (!Array.isArray(wireArgs.nodes) || wireArgs.nodes.length === 0) {
       return { ok: false, error: '图中没有任何节点' }
     }
@@ -364,12 +350,12 @@ export function parseWorkflowCall(args: Record<string, unknown>): WorkflowParseR
     const added = terminalCheckpointFor(nodes)
     return {
       ok: true,
-      call: { kind: 'start', goal, nodes: added ? [...nodes, added] : nodes, maxConcurrent },
+      call: { kind: 'start', goal, nodes: added ? [...nodes, added] : nodes },
       ...(added ? { addedCheckpoint: added } : {}),
     }
   }
 
-  for (const key of ['goal', 'nodes', 'maxConcurrent']) {
+  for (const key of ['goal', 'nodes']) {
     const omitted = key === 'nodes' ? omittedStructured(wireArgs[key]) : nullish(wireArgs[key])
     if (!omitted) return { ok: false, error: `审查动作不能填写 ${key}` }
   }
@@ -657,7 +643,6 @@ export function foldWorkflow(
     workflowId,
     goal: parsed.call.goal,
     nodes: parsed.call.nodes,
-    maxConcurrent: parsed.call.maxConcurrent,
     phase: 'running',
     results: {},
     states: {},

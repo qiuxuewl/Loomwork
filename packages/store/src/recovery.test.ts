@@ -622,7 +622,7 @@ describe('重启回收扫描派发任务卡上的节点', () => {
       label: '小程序',
       subagentId: 'cv_child' as never,
     })
-    setStepNodeState(store, step.id, 'f3', { phase: 'queued', label: '排队' })
+    setStepNodeState(store, step.id, 'f3', { phase: 'waiting', label: '等待' })
     settleToolStep(store, step.id, 'success', {
       kind: 'tool_result',
       args: {},
@@ -638,7 +638,7 @@ describe('重启回收扫描派发任务卡上的节点', () => {
       listSteps(store, run.id)[0]?.payload as { nodes?: Record<string, Record<string, unknown>> }
     ).nodes
     expect(nodes?.f2).toEqual({ phase: 'working', label: '小程序', subagentId: 'cv_child' })
-    expect(nodes?.f3).toEqual({ phase: 'queued', label: '排队' })
+    expect(nodes?.f3).toEqual({ phase: 'waiting', label: '等待' })
     store.close()
   })
 })
