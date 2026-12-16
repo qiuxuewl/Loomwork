@@ -302,6 +302,36 @@ describe('远程访问（局域网直连）经 serve() 装配', () => {
     expect(svg.headers.get('content-type')).toBe('image/svg+xml')
   })
 
+  /**
+   * 配对接口免令牌，请求体只有 6 位配对码。监听器的请求体上限按附件上传设定（4 GiB），配对接口按该上限读入内存时，
+   * 未配对的设备以一个 1 GiB 的请求即可使进程内存增长约 2 GiB。
+   */
+  test('配对请求体超过上限时答复 413，不读入整个请求体；声明的长度超过上限时同样答复 413', async () => {
+    const chunk = new Uint8Array(1024 * 1024).fill(0x61)
+    let sent = 0
+    const endless = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (sent >= 64) return c.close()
+        sent++
+        c.enqueue(chunk)
+      },
+    })
+    const streamed = await fetch(lan('/api/pair'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: endless,
+    })
+    expect(streamed.status).toBe(413)
+    const declared = await fetch(lan('/api/pair'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: '0'.repeat(4096) }),
+    })
+    expect(declared.status).toBe(413)
+    const code = await issueCode()
+    expect((await pair(code)).status).toBe(200)
+  })
+
   test('鉴权与配对失败按来源地址限速：超过上限后答复 429，有效令牌同样被拒；主监听器不受限', async () => {
     const device = await pairDevice()
     const statuses: number[] = []

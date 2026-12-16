@@ -27,6 +27,32 @@ export const LAN_DEFAULT_PORT = 7718
 /** 配对接口：只在局域网监听器上存在，免令牌（`server.ts` 在鉴权之前交给 `LanAccess.handle`）。 */
 export const LAN_PAIR_PATH = '/api/pair'
 
+/**
+ * 配对请求体的字节上限。正文只有 6 位配对码；不要改为读取整个请求体：监听器的上限按附件上传设定（4 GiB），
+ * 该接口免令牌，按监听器的上限读入内存时，未配对的设备以一个请求即可使进程内存增长数 GiB。
+ */
+const PAIR_BODY_LIMIT = 1024
+
+/** 按上限读取请求体：声明的长度或实际读取的字节超过 `limit` 时停止读取并返回 null。 */
+async function readLimited(req: Request, limit: number): Promise<string | null> {
+  if (Number(req.headers.get('content-length') ?? 0) > limit) return null
+  if (!req.body) return ''
+  const reader = req.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > limit) {
+      await reader.cancel()
+      return null
+    }
+    chunks.push(value)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
 export interface LanListener {
   stop(): void
 }
@@ -228,7 +254,15 @@ export class LanAccess {
     if (this.limited(from)) {
       return json({ error: 'rate_limited', message: '尝试次数过多，请稍后再试' }, 429)
     }
-    const body = (await req.json().catch(() => null)) as { code?: unknown } | null
+    const text = await readLimited(req, PAIR_BODY_LIMIT)
+    if (text === null) {
+      this.failed(from)
+      return json({ error: 'payload_too_large', message: '请求体过大' }, 413)
+    }
+    let body: { code?: unknown } | null = null
+    try {
+      body = JSON.parse(text) as { code?: unknown } | null
+    } catch {}
     const code = typeof body?.code === 'string' ? body.code.trim() : ''
     const now = Date.now()
     if (!this.codes.redeem(code, now)) {
