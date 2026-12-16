@@ -1,9 +1,14 @@
 /**
- * 覆盖 `send-limit.ts`：按拒绝自适应的同时在途上限，与成功完成的通知（`nextCompletion`）。
- * 经 `sendTurn` 的接入见 `loop/attempt.test.ts`。
+ * 覆盖 `send-limit.ts`：按拒绝自适应的同时在途上限，与成功完成的通知（`nextCompletion`），
+ * 以及多轮经真实对话循环共用同一端点时成功完成唤醒等待服务恢复的轮次的次数。
+ * 经 `sendTurn` 的其余接入见 `loop/attempt.test.ts`。
  */
 import { describe, expect, test } from 'bun:test'
-import { classifyProviderError, ProviderError } from '@qywork/ai'
+import { buildAdapter, classifyProviderError, ProviderError } from '@qywork/ai'
+import { RESEND_LIMIT } from '@qywork/core'
+import { baseCtx, noopPersistence } from './loop/fixtures.test-helper.ts'
+import { AgentLoop } from './loop/index.ts'
+import { ToolRegistry } from './registry.ts'
 import { concurrencyRejected, SendLimiter, type SendOutcome } from './send-limit.ts'
 
 const signal = () => new AbortController().signal
@@ -146,6 +151,20 @@ describe('成功完成的通知', () => {
     expect(await granted(waiting)).toBe(true)
   })
 
+  /**
+   * 一次成功完成只释放一个在途名额：唤醒全部等待者时，它们同时重发，只有一个能取得对端空出的名额，其余再次被拒。
+   */
+  test('一次成功完成只唤醒最早的一个等待者，其余由之后的完成依次唤醒', async () => {
+    const limiter = new SendLimiter()
+    const first = limiter.nextCompletion('k', signal())
+    const second = limiter.nextCompletion('k', signal())
+    ;(await limiter.acquire('k', signal()))('completed')
+    expect(await granted(first)).toBe(true)
+    expect(await granted(second)).toBe(false)
+    ;(await limiter.acquire('k', signal()))('completed')
+    expect(await granted(second)).toBe(true)
+  })
+
   test('中止时以中止原因拒绝，并退出等待', async () => {
     const limiter = new SendLimiter()
     const stop = new AbortController()
@@ -158,6 +177,95 @@ describe('成功完成的通知', () => {
     ok('completed')
     expect(await granted(next)).toBe(true)
   })
+})
+
+/**
+ * 经真实适配器与真实对话循环：同一端点与模型上同时发出多轮，端点只允许 `LIMIT` 个同时在途的请求，超出时以 429 拒绝。
+ * 快速重发的等待立即结束；等待服务恢复的计时器（2 分钟起）不结束，只能由同一端点的成功完成提前唤醒。
+ *
+ * 原始失败形状：每次成功完成唤醒全部等待服务恢复的轮次，它们同时重发，只有一轮取得空出的名额，其余再次被拒；
+ * workflow 同时派发的节点越多，每次完成引发的 429 越多。
+ */
+describe('等待服务恢复的轮次被同一端点的成功完成唤醒', () => {
+  const LIMIT = 2
+  const ROUNDS = 10
+
+  test('每次完成只引发一次重发：429 次数不超过未取得名额的各轮快速重发次数之和，全部轮次完成', async () => {
+    let inFlight = 0
+    let rejected = 0
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        await req.text()
+        if (inFlight >= LIMIT) {
+          rejected++
+          return Response.json(
+            { error: { message: 'Concurrency limit exceeded', type: 'rate_limit_error' } },
+            { status: 429 },
+          )
+        }
+        inFlight++
+        try {
+          await Bun.sleep(200)
+          const chunk = (c: Record<string, unknown>) =>
+            `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', model: 'deepseek-chat', choices: [{ index: 0, ...c }] })}\n\n`
+          return new Response(
+            `${chunk({ delta: { content: '完成' } })}${chunk({ delta: {}, finish_reason: 'stop' })}data: [DONE]\n\n`,
+            { headers: { 'content-type': 'text/event-stream' } },
+          )
+        } finally {
+          inFlight--
+        }
+      },
+    })
+    const stop = new AbortController()
+    const deadline = setTimeout(() => stop.abort(new Error('超时')), 15_000)
+    // 快速重发的退避不超过 66 秒；等待服务恢复的首次等待为 2 分钟。
+    const sleep = async (ms: number, s: AbortSignal) => {
+      s.throwIfAborted()
+      if (ms < 120_000) return
+      await new Promise<void>((_, reject) =>
+        s.addEventListener('abort', () => reject(s.reason), { once: true }),
+      )
+    }
+    try {
+      const outcomes = await Promise.all(
+        Array.from({ length: ROUNDS }, async (_, i) => {
+          const loop = new AgentLoop({
+            adapter: buildAdapter({
+              kind: 'openai_chat_completions',
+              model: 'deepseek-chat',
+              apiKey: 'sk-test',
+              baseUrl: `http://127.0.0.1:${server.port}/v1`,
+            }),
+            registry: new ToolRegistry(),
+            systemPrompt: 's',
+            makeToolContext: baseCtx,
+            persist: noopPersistence(),
+            sleep,
+          })
+          let stopReason = ''
+          for await (const ev of loop.run({
+            compactPercent: 80,
+            runId: `rn_wake_${i}` as never,
+            history: [{ role: 'user', content: `独立任务 ${i}` }],
+            signal: stop.signal,
+          })) {
+            if (ev.type === 'run.finished') stopReason = ev.stopReason
+          }
+          return stopReason
+        }),
+      )
+      expect(outcomes).toEqual(Array(ROUNDS).fill('completed'))
+      // 首次未取得名额的各轮在快速重发期间全部被拒；之后每次完成只唤醒一轮，它取得空出的名额。
+      expect(rejected).toBeLessThanOrEqual((ROUNDS - LIMIT) * (1 + RESEND_LIMIT))
+    } finally {
+      clearTimeout(deadline)
+      stop.abort()
+      await server.stop(true)
+    }
+  }, 20_000)
 })
 
 describe('并发超限的识别', () => {

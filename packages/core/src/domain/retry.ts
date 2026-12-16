@@ -80,8 +80,8 @@ export function retryCauseText(reason: string): string {
 export const RESEND_LIMIT = 5
 
 /**
- * 等待服务恢复的各次最长等待：2、4、8 分钟，之后每次 8 分钟（`recoveryWait`）。同一端点与模型上本进程任一请求成功时
- * 提前结束等待（`agent/send-limit.ts` 的 `nextCompletion`），随后重发真实请求。
+ * 等待服务恢复的各次最长等待：2、4、8 分钟，之后每次 8 分钟（`recoveryWait`）。同一端点与模型上本进程的请求每成功一次，
+ * 最早开始等待的一轮提前结束等待（`agent/send-limit.ts` 的 `nextCompletion`），随后重发真实请求。
  *
  * 首次取 2 分钟：账本中服务侧失败之后，同一型号与接口的下一次成功请求在 2 分钟内的占 23%。
  * 不设次数上限：第三方接口断续返回 502 的时段实测持续约 6 小时，任何固定的次数都可能在对端恢复之前用尽，

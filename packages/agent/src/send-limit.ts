@@ -10,7 +10,7 @@
  * 否则同一次饱和中到达的每一条拒绝各收紧一次，上限连乘四分之三，降到远低于第三方接口实际可承受的数量。
  *
  * 状态由本进程内的全部轮次共用（`sendLimiter`）：第三方接口的并发按请求方计算，不区分会话与子 agent。
- * 同一份按键记账另提供成功完成的通知（`nextCompletion`），供等待服务恢复的轮次在对端恢复后立即重发。
+ * 同一份按键记账另提供成功完成的通知（`nextCompletion`），供等待服务恢复的轮次在对端恢复后提前重发。
  */
 
 import { diagnosticEndpoint, ProviderError } from '@qywork/ai'
@@ -33,7 +33,7 @@ interface Lane {
   /** 收紧的次数。请求记录发出时的值，据此判断其拒绝是否已被计入。 */
   generation: number
   waiting: (() => void)[]
-  /** 等待下一次成功完成的轮次（`nextCompletion`）。 */
+  /** 等待成功完成的轮次（`nextCompletion`），按到达顺序；每次成功完成唤醒最前的一个。 */
   completion: (() => void)[]
 }
 
@@ -78,9 +78,11 @@ export class SendLimiter {
   }
 
   /**
-   * 该键上下一次成功完成的请求。`signal` 中止时退出等待并以中止原因拒绝。
+   * 该键上的一次成功完成。等待者按到达顺序排队，每次成功完成只唤醒最前的一个。`signal` 中止时退出等待并以中止原因拒绝。
    *
    * 等待服务恢复的轮次以它为唤醒条件：同一端点与模型上其他会话或子 agent 的请求成功，即对端已恢复。
+   * 不要改为每次完成唤醒全部等待者：一次完成只空出一个在途名额，全部等待者同时重发时只有一个取得名额，
+   * 对端有并发上限时其余再次被拒，等待者越多，每次完成引发的拒绝越多。其余等待者由之后的完成或各自的等待时长结束。
    */
   nextCompletion(key: string, signal: AbortSignal): Promise<void> {
     if (signal.aborted) return Promise.reject(signal.reason)
@@ -124,7 +126,7 @@ export class SendLimiter {
     } else if (outcome === 'completed' && lane.limit !== null) {
       lane.limit += 1 / lane.limit
     }
-    if (outcome === 'completed') for (const wake of lane.completion.splice(0)) wake()
+    if (outcome === 'completed') lane.completion.shift()?.()
     // 名额直接交给排在最前的等待者（计入在途后再唤醒），新到达者不能在唤醒与恢复之间插队。
     while (lane.waiting.length && open(lane)) {
       lane.inFlight++

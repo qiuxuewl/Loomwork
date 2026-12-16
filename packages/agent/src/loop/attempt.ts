@@ -133,7 +133,7 @@ function attemptOf(
 }
 
 /**
- * 等待服务恢复：最长 `ms` 毫秒；同一端点与模型上本进程任一请求成功时提前结束（`SendLimiter.nextCompletion`）。
+ * 等待服务恢复：最长 `ms` 毫秒；同一端点与模型上本进程的请求每成功一次，最早开始等待的一轮提前结束（`SendLimiter.nextCompletion`）。
  * 中止时以中止原因拒绝，与 `LoopHost.backoff` 相同。返回之前取消尚未结束的一个等待，不遗留计时器或等待者。
  */
 async function waitForRecovery(host: LoopHost, run: RunState, ms: number): Promise<void> {
