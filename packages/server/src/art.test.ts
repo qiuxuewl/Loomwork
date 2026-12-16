@@ -17,6 +17,16 @@ describe('Art 宿主', () => {
     expect(html).toContain("type: 'qywork-art-host'")
   })
 
+  /**
+   * 引导页免令牌，在所有监听器上提供，且按父窗口的消息执行写入的 HTML。被未加 sandbox 的框架嵌入时，写入的脚本以监听器的源运行，
+   * 与经局域网打开的界面同源，可以读取界面保存的设备令牌。响应头使引导页在任何嵌入方式下都取得不透明源。
+   */
+  test('引导页的响应带 sandbox allow-scripts：被直接打开或嵌入时都取得不透明源', () => {
+    expect(serveArt(ART_HOST_PATH)!.headers.get('content-security-policy')).toBe(
+      'sandbox allow-scripts',
+    )
+  })
+
   test('库文件按发布路径返回内嵌文件，带跨源许可；未知路径 404；其他路径不处理', async () => {
     const res = serveArt('/art/lib/three.module.js')!
     expect(res.status).toBe(200)

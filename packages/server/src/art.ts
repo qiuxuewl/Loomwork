@@ -3,6 +3,9 @@
  *
  * - 不校验配对令牌：内容是随应用发布的静态文件，与工作区无关。界面以 `sandbox="allow-scripts"` 的 iframe
  *   加载引导页，页面 HTML 由界面经 `postMessage` 传给引导页写入，地址中不带令牌。
+ * - 引导页的响应带 `Content-Security-Policy: sandbox allow-scripts`：引导页执行父窗口写入的任意 HTML，
+ *   被其他页面以不带 sandbox 的框架嵌入时，没有该响应头则写入的脚本以监听器的源运行，与经局域网打开的界面同源，
+ *   可以读取界面保存的设备令牌。不要加入 `allow-same-origin`。
  * - 不要改为 `srcdoc` 或 `blob:` 加载：这两种文档继承桌面端界面的 CSP（`default-src 'self'`），
  *   页面中的内联脚本被拒绝。由 sidecar 返回的文档不受该 CSP 约束。
  * - 库文件随 sidecar 的脚本一同分发（`with { type: 'file' }`），离线可用。页面源是不透明源，模块脚本按跨源请求加载，
@@ -129,7 +132,11 @@ export async function prepareArtForRender(
 export function serveArt(pathname: string): Response | null {
   if (pathname === ART_HOST_PATH) {
     return new Response(HOST_PAGE, {
-      headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' },
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-cache',
+        'content-security-policy': 'sandbox allow-scripts',
+      },
     })
   }
   if (!pathname.startsWith(ART_LIB_PATH)) return null
