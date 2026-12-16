@@ -243,7 +243,7 @@ describe('数学公式', () => {
     expect(inline).not.toContain('<em>')
     expect(inline).toContain('<math><mrow><mi>a</mi><mo>∗</mo><mi>b</mi>')
     expect(inline).toContain('<msubsup><mi>x</mi><mi>i</mi>')
-    expect(renderMarkdown('\\(E = mc^2\\) 与 \\[ \\frac{1}{2} \\]')).toContain(
+    expect(renderMarkdown('\\(E = \\frac{1}{2} mc^2\\) 与之后的正文')).toContain(
       '<mfrac><mn>1</mn><mn>2</mn></mfrac>',
     )
     const aligned = renderMarkdown('$$\n\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}\n$$')
@@ -252,6 +252,20 @@ describe('数学公式', () => {
     const block = renderMarkdown('前文\n\\[\nx^2\n\\]\n后文')
     expect(block).toStartWith('<p>前文</p>\n<math display="block"')
     expect(block).toEndWith('</math><p>后文</p>\n')
+  })
+
+  /**
+   * 原始失败形状：句中的 `\[…\]` 渲染为块级公式，`参数写为 \[--force\] 时` 中的 `--force` 成为独立成行的公式，
+   * `arr\[i\]`、`\[1\]` 同样被拆开。Markdown 中 `\[` 是转义的方括号，只有独占一行时才是块级公式。
+   */
+  test('句中的 \\[…\\] 是转义的方括号，按正文显示', () => {
+    expect(renderMarkdown('数组下标 arr\\[i\\] 越界')).toBe('<p>数组下标 arr[i] 越界</p>\n')
+    expect(renderMarkdown('引用 \\[1\\] 与 \\[2\\]')).toBe('<p>引用 [1] 与 [2]</p>\n')
+    expect(renderMarkdown('参数写为 \\[--force\\] 时跳过确认')).toBe(
+      '<p>参数写为 [--force] 时跳过确认</p>\n',
+    )
+    // 独占一行时仍是块级公式。
+    expect(renderMarkdown('\\[ \\frac{1}{2} \\]')).toStartWith('<math display="block"')
   })
 
   test('公式有语法错误时按原文显示', () => {
