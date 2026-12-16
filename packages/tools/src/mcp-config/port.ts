@@ -36,6 +36,11 @@ export interface McpConfigPort {
     activation?: McpActivation
   }>
   /**
+   * 该层 `mcp.json` 的绝对路径。工具按文件工具的同一判定（`resolveWritablePath`）检查本次调用能否修改它：
+   * 全局层位于全局数据目录中，是凭证文件，`auto` 下不可读写。
+   */
+  layerFile(scope: 'project' | 'global'): string
+  /**
    * 某一层中该服务将启动的命令行，供工具声明 `commandLine`。服务不存在或是 HTTP 服务时为 null。
    */
   commandLineOf(input: { name: string; scope: 'project' | 'global' }): Promise<string | null>

@@ -215,6 +215,8 @@ export async function mcpServerNames(
 
 export function makeMcpConfigPort(workspaceRoot: string): McpConfigPort {
   return {
+    layerFile: (scope) => configFile(workspaceRoot, scope),
+
     async writeServer(input) {
       return withFileLocks([configFile(workspaceRoot, input.scope)], async () => {
         let raw: unknown

@@ -5,9 +5,23 @@
  * 同层包，不能在此处复制规则或新增横向依赖。
  */
 
-import type { ToolSpec } from '@qywork/agent'
+import type { ToolContext, ToolSpec } from '@qywork/agent'
 import { jsonArg } from './args.ts'
 import { type McpActivation, McpConfigPort } from './mcp-config/port.ts'
+import { resolveWritablePath, rootsOf } from './paths.ts'
+
+/**
+ * 本次调用能否修改这些层的 `mcp.json`：与文件工具写入同一路径的判定相同，不允许时抛出带 `errorKind` 的异常。
+ * 全局层位于全局数据目录中，且是凭证文件：`auto` 下既不能写入，也不能把其中的服务（含 env 与 args 中的凭证）
+ * 迁入工作区中可读的项目层；`full` 下不裁决。
+ */
+async function assertLayersWritable(
+  ctx: ToolContext,
+  port: McpConfigPort,
+  scopes: readonly ('project' | 'global')[],
+): Promise<void> {
+  for (const scope of scopes) await resolveWritablePath(rootsOf(ctx), port.layerFile(scope))
+}
 
 function scopeProperty(): Record<string, unknown> {
   return {
@@ -65,6 +79,7 @@ export const writeMcpServerTool: ToolSpec = {
     if (!scope) return { status: 'failure', message: 'scope 只能是 project 或 global' }
     const port = ctx.port(McpConfigPort)
     if (!port) return { status: 'failure', message: '当前执行不支持修改 MCP 配置' }
+    await assertLayersWritable(ctx, port, [scope])
 
     const result = await port.writeServer({ name, configJson, scope })
     if (!result.ok)
@@ -121,6 +136,7 @@ export const moveMcpServerTool: ToolSpec = {
     if (from === to) return { status: 'failure', message: '迁移的来源层和目标层不能相同' }
     const port = ctx.port(McpConfigPort)
     if (!port) return { status: 'failure', message: '当前执行不支持修改 MCP 配置' }
+    await assertLayersWritable(ctx, port, [from, to])
 
     const result = await port.moveServer({ name, fromScope: from, toScope: to })
     if (!result.ok)
