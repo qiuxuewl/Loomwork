@@ -305,7 +305,7 @@ export class HttpTransport implements McpTransport {
   }
 
   async send(payload: Record<string, unknown>): Promise<void> {
-    if (this.stopped) throw new Error(this.dead ?? '传输已关闭')
+    if (this.dead !== null) throw new Error(this.dead)
     const isRequest = payload.id !== undefined && payload.id !== null
 
     const abort = new AbortController()
@@ -342,7 +342,16 @@ export class HttpTransport implements McpTransport {
     if (!res.ok) {
       const text = await safeText(res)
       this.finishRequest(abort)
-      throw new Error(this.describeHttpStatus(res.status, text))
+      const reason = this.describeHttpStatus(res.status, text)
+      /*
+       * 携带会话 id 时的 404 表示服务端已丢弃该会话，此后携带它的每个请求都得到同一个 404：该连接断开。
+       * 不要只抛出而不断开：连接仍报告为可用时，扩展缓存不会重新连接（runtime 的 `refreshEntry` 按 `deadReason` 判定）。
+       */
+      if (res.status === 404 && this.sessionId) {
+        this.dead = reason
+        this.handlers?.onClose(reason)
+      }
+      throw new Error(reason)
     }
 
     // initialize 的响应头中携带会话 id，必须在读取 body 之前取出：
@@ -438,7 +447,7 @@ export class HttpTransport implements McpTransport {
   }
 
   deadReason(): string | null {
-    return this.stopped ? (this.dead ?? '已停止') : null
+    return this.dead
   }
 
   /**
@@ -523,9 +532,9 @@ export class HttpTransport implements McpTransport {
     }
     if (status === 404) {
       // 携带会话 id 时收到 404 表示服务端已丢弃该会话（重启、过期或切换实例），
-      // 不是地址错误。两者的处理方式不同：前者重新连接，后者修改配置。
+      // 不是地址错误。两者的处理方式不同：前者断开后在下一次取得扩展时重新连接，后者修改配置。
       return this.sessionId
-        ? `MCP 会话已失效（HTTP 404）：server 可能已重启，重新连接即可${tail}`
+        ? `MCP 会话已失效（HTTP 404）：server 可能已重启，下一步开始时重新连接${tail}`
         : `MCP 端点不存在（HTTP 404）：检查 mcp.json 中的 url${tail}`
     }
     if (status === 406) {

@@ -319,13 +319,18 @@ describe('失败须区分「配置错误」与「服务端不可用」', () => {
   /**
    * 携带会话 id 时收到 404 表示服务端丢失了会话（重启 / 过期 / 更换实例），
    * 而不是地址错误。两者的后续操作完全不同：前者重连，后者修改配置。
+   * 原始失败形状：连接仍报告为可用，扩展缓存不重新连接，此后每次调用都以同一个 404 失败。
    */
-  test('有会话时的 404 表示会话失效，提示重连而不是修改配置', async () => {
+  test('有会话时的 404 表示会话失效：连接标记为已断开，之后的请求不再发出', async () => {
     reset({ mode: 'json' })
     const c = client()
     await c.start()
     state.forceStatus = 404
-    await expect(c.listTools()).rejects.toThrow(/会话已失效|重新连接/)
+    await expect(c.listTools()).rejects.toThrow(/会话已失效/)
+    expect(c.closed).toContain('会话已失效')
+    const sent = state.seenSessionIds.length
+    await expect(c.listTools()).rejects.toThrow(/未运行/)
+    expect(state.seenSessionIds.length).toBe(sent)
     await c.stop()
   })
 

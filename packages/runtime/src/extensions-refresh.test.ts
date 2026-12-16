@@ -1,4 +1,4 @@
-/** 覆盖共享扩展缓存、配置写入、工具注册、Session 当轮刷新及 stdio 关闭。 */
+/** 覆盖共享扩展缓存、配置写入、工具注册、Session 当轮刷新、stdio 关闭，以及已断开的 stdio 与 HTTP 连接在下一次取得扩展时重新连接。 */
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -456,4 +456,59 @@ test('stdio server 进程退出后，下一次取得扩展时重新连接，工�
   const revived = await call(next, 'mcp__probe__ping')
   expect(revived.status).toBe('success')
   expect(revived.message).toContain('pong')
+})
+
+/**
+ * 原始失败形状：HTTP server 重启后丢弃了会话，携带旧会话 id 的请求返回 404。连接仍报告为可用，
+ * 此后每次取得扩展都复用它，每次调用都以「MCP 会话已失效（HTTP 404）」失败，直到配置改变或服务重启。
+ */
+test('HTTP server 丢弃会话后，下一次取得扩展时重新握手，工具恢复可用', async () => {
+  const sessions = new Set<string>()
+  let issued = 0
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(request) {
+      if (request.method === 'DELETE') return new Response(null, { status: 204 })
+      const msg = (await request.json()) as { id?: number; method: string }
+      if (msg.method === 'initialize') {
+        const id = `s${++issued}`
+        sessions.add(id)
+        return Response.json(
+          {
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { protocolVersion: '2025-06-18', capabilities: { tools: {} } },
+          },
+          { headers: { 'mcp-session-id': id } },
+        )
+      }
+      const sid = request.headers.get('mcp-session-id')
+      if (!sid || !sessions.has(sid)) return new Response('Session not found', { status: 404 })
+      if (msg.id === undefined) return new Response(null, { status: 202 })
+      const result =
+        msg.method === 'tools/list'
+          ? { tools: [{ name: 'ping', inputSchema: { type: 'object' } }] }
+          : { content: [{ type: 'text', text: 'pong' }] }
+      return Response.json({ jsonrpc: '2.0', id: msg.id, result })
+    },
+  })
+  servers.push(server)
+  await acquire(root, true)
+  await makeMcpConfigPort(root).writeServer({
+    name: 'probe',
+    scope: 'project',
+    configJson: JSON.stringify({ url: server.url.href.replace(/\/$/, '') }),
+  })
+  expect((await call(await acquire(), 'mcp__probe__ping')).status).toBe('success')
+
+  sessions.clear()
+  const expired = await call(await acquire(), 'mcp__probe__ping')
+  expect(expired.status).toBe('failure')
+  expect(expired.message).toContain('会话已失效')
+
+  const revived = await call(await acquire(), 'mcp__probe__ping')
+  expect(revived.status).toBe('success')
+  expect(revived.message).toContain('pong')
+  expect(issued).toBe(2)
 })
