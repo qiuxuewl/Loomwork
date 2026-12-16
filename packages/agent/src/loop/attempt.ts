@@ -364,6 +364,12 @@ export async function* sendTurn(
         continue
       }
 
+      if (pe && rejectedForEffort(run, turn, pe)) {
+        removeEffort(host, run, turn)
+        recordDecision('effort_removed')
+        continue
+      }
+
       /*
        * 含视频或图片的请求被 400 / 422 拒绝：先原样重发一次，连续两次被拒才按接口拒绝该媒体处理。
        * 不要省去原样重发：对端的偶发故障同样以 400 答复（实例：模型服务刷新凭据失败），移除媒体后的重发随即成功，
@@ -386,12 +392,6 @@ export async function* sendTurn(
       if (pe && media === 'images') {
         removeImages(host, run, turn, pe)
         recordDecision('images_removed')
-        continue
-      }
-
-      if (pe && rejectedForEffort(run, turn, pe)) {
-        removeEffort(host, run, turn)
-        recordDecision('effort_removed')
         continue
       }
 
@@ -629,8 +629,9 @@ function removeVideos(host: LoopHost, run: RunState, turn: TurnState, pe: Provid
  * 被拒的请求是否按「接口拒绝图片」处理：provider 以 400 / 422 拒绝、本次请求含图像块、本 run 尚未停止发送图片。
  *
  * 不按报错文字判断：各第三方接口的措辞不同。判断有误且移除图片后的重发成功时，本会话此后不再向该模型发送图片，
- * 因此调用方先原样重发一次（`media_recheck`），连续两次被拒才移除。移除后重发仍被拒时 `imagesRejected` 已为 true，
- * 按不可重发的错误结束本轮。模型声明不接受图片时（`vision === false`），图片已在物化时替换为说明，被拒与图片无关。
+ * 因此调用方先原样重发一次（`media_recheck`），连续两次被拒才移除。带推理等级的请求先去掉推理等级（`rejectedForEffort`）。
+ * 移除后重发仍被拒时 `imagesRejected` 已为 true，按不可重发的错误结束本轮。模型声明不接受图片时（`vision === false`），
+ * 图片已在物化时替换为说明，被拒与图片无关。
  *
  * 不要放宽为全部 `invalid_request`：413 同属该码，原因是请求体大小，移除图片后重发虽然成功，
  * 记录的「接口拒绝图片」却不成立，本会话会在该接口上停止发送图片。
@@ -687,7 +688,10 @@ function removeImages(host: LoopHost, run: RunState, turn: TurnState, pe: Provid
  *
  * 档位默认提供全集（`ai` 的 `DEFAULT_EFFORT_LEVELS`），接口不接受其中某一档时以参数错误答复。
  * 不按报错文字判断，理由同 `rejectedForImages`。判断有误时去掉档位后的重发仍被拒，`effortRejected` 已为 true，
- * 按不可重发的错误结束本轮；媒体被拒的判定排在此前，含图片或视频的请求先按媒体处理。
+ * 请求含图片或视频时再按媒体被拒处理，否则按不可重发的错误结束本轮。
+ *
+ * 先于媒体被拒的判定，不要调换：去掉推理等级只作用于本 run，移除媒体则写入会话。媒体在前时，只拒绝推理等级的接口
+ * 使图片或视频先被移除，去掉推理等级后的重发成功，「接口拒绝该媒体」随之写入会话。
  */
 function rejectedForEffort(run: RunState, turn: TurnState, pe: ProviderError): boolean {
   return (

@@ -103,6 +103,71 @@ test('没有选择推理等级的请求被参数错误拒绝时不重发', async
   expect(status).toBe('failed')
 })
 
+/**
+ * 原始失败形状：请求含图片、接口只拒绝推理等级。先按接口拒绝图片处理（原样重发、移除图片），去掉推理等级后重发成功，
+ * 「接口拒绝图片」随之写入会话，此后该会话不再向该模型发送图片。
+ */
+test('请求含图片、接口只拒绝推理等级：先去掉推理等级，图片照常发送，不记为接口拒绝图片', async () => {
+  const sent: { effort: EffortLevel | undefined; image: boolean }[] = []
+  const decisions: string[] = []
+  const landed: unknown[] = []
+  const inner = fakeAdapter([null])
+  const adapter: LlmAdapter = {
+    ...inner,
+    async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
+      const image = req.messages.some(
+        (m) => Array.isArray(m.content) && m.content.some((b) => b.type === 'image'),
+      )
+      sent.push({ effort: req.effort, image })
+      if (req.effort !== undefined) throw rejection()
+      yield* inner.stream(req)
+    },
+  }
+  const persist = noopPersistence()
+  const loop = new AgentLoop({
+    adapter,
+    registry: registry(),
+    systemPrompt: 'sys',
+    persist: {
+      ...persist,
+      landUserStep: (runId, seq, step) => {
+        landed.push(step)
+        return persist.landUserStep(runId, seq, step)
+      },
+      recordRequestDiagnostic: (_id, diagnostic) => {
+        const decision = (diagnostic as { retry?: { decision?: string } }).retry?.decision
+        if (decision) decisions.push(decision)
+      },
+    },
+    makeToolContext: (runId) => baseCtx(runId),
+  })
+  let status: string | undefined
+  for await (const ev of loop.run({
+    compactPercent: 80,
+    runId: 'rn_effort_image' as never,
+    history: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '看图' },
+          { type: 'image', mimeType: 'image/png', source: { kind: 'base64', data: 'AAAA' } },
+        ],
+      },
+    ],
+    signal: new AbortController().signal,
+    effort: 'max',
+  })) {
+    if (ev.type === 'run.finished') status = ev.status
+  }
+  expect(decisions).toEqual(['effort_removed'])
+  expect(sent).toEqual([
+    { effort: 'max', image: true },
+    { effort: undefined, image: true },
+  ])
+  expect(landed.filter((step) => JSON.stringify(step).includes('imagesRejected'))).toEqual([])
+  expect(status).toBe('done')
+})
+
 test('接口接受所选的推理等级时每次请求都携带它', async () => {
   const { seen, decisions, status } = await runLoop(() => false, 'high')
   expect(seen).toEqual(['high', 'high'])
