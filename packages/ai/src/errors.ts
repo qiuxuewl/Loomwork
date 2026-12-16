@@ -603,7 +603,8 @@ export function classifyStreamError(
   const type = field('type')
   const param = field('param')
   const message = field('message').trim() || code || type || '模型服务返回错误事件'
-  const reported = `${type} ${code}`.toLowerCase()
+  // `status` 是 Gemini 的 gRPC 状态名。`type` 为 `error` 时是事件类型（Responses 的顶层错误事件），不是错误类别。
+  const reported = `${type === 'error' ? '' : type} ${code} ${field('status')}`.trim().toLowerCase()
   const detail = {
     ...(code ? { providerCode: code } : {}),
     ...(type ? { providerType: type } : {}),
@@ -628,18 +629,51 @@ export function classifyStreamError(
 
   const tabled = upstreamFailureCode(vendor, [event], message)
   if (tabled) return build(tabled)
+  // 数值错误码是转写在事件中的 HTTP 状态码（Gemini 的 `code`、第三方接口以 200 答复的 JSON 错误对象），按同一分类归类。
+  const numeric = event.code
+  if (typeof numeric === 'number' && numeric >= 400 && numeric < 600) {
+    const byStatus = httpFailureCode(numeric, event, message)
+    if (byStatus) return build(byStatus)
+  }
   if (quotaExhausted(message)) return build('insufficient_quota')
-  // 并发超限属于限流：第三方接口在 200 之后以错误事件报告（实际答复：`code` 为 `gateway_concurrency_limit`）。
-  if (/rate[\s_-]?limit|too[\s_-]?many[\s_-]?requests|concurrency[\s_-]?limit/.test(reported))
-    return build('rate_limited')
-  if (/authentication|unauthorized|invalid[\s_-]?api[\s_-]?key|permission|forbidden/.test(reported))
-    return build('auth_failed')
-  if (/not[\s_-]?found/.test(reported)) return build('model_not_found')
-  if (/invalid[\s_-]?request|bad[\s_-]?request/.test(reported)) return build('invalid_request')
-  // 明确的失败事件本身即表明 provider 暂不可用；没有结构化细分码时保留原文，
-  // 并使其进入 `agent/loop/attempt.ts` 的重发表。
+  const words = reported ? STREAM_ERROR_WORDS : STREAM_ERROR_MESSAGES
+  const matched = words.find(([pattern]) => pattern.test(reported || message))
+  if (matched) return build(matched[1])
+  // 其余失败事件按 provider 暂不可用处理：保留原文，并使其进入 `agent/loop/attempt.ts` 的重发表。
+  // 暂时故障不设重发次数上限，能确定为客户端错误的事件必须在上方归类，否则同一个拒绝被持续重发。
   return build('provider_unavailable')
 }
+
+/** 流内错误事件的错误类别（`type`、`code`、Gemini 的 `status`）按词归类，按顺序取第一项。 */
+const STREAM_ERROR_WORDS: readonly (readonly [RegExp, ErrorCode])[] = [
+  // 并发超限属于限流：第三方接口在 200 之后以错误事件报告（实际答复：`code` 为 `gateway_concurrency_limit`）。
+  [/rate[\s_-]?limit|too[\s_-]?many[\s_-]?requests|concurrency[\s_-]?limit/, 'rate_limited'],
+  [/authenticat|unauthori[sz]ed|invalid[\s_-]?api[\s_-]?key|permission|forbidden/, 'auth_failed'],
+  // Responses 的提示词与图片错误码（`response.failed` 的 `error.code`）：同一份提示词或图片重发得到同一个拒绝。
+  // 先于未找到判定：`image_file_not_found` 是图片不存在，不是型号不存在。
+  [
+    /invalid[\s_-]?(?:prompt|image|base64)|(?:^|\s)image_|unsupported_image|empty_image|failed_to_download_image/,
+    'invalid_request',
+  ],
+  [/not[\s_-]?found/, 'model_not_found'],
+  // Gemini 的 `INVALID_ARGUMENT`、`FAILED_PRECONDITION`、`OUT_OF_RANGE` 与通用的参数错误。
+  [
+    /invalid[\s_-]?(?:request|argument)|bad[\s_-]?request|failed[\s_-]?precondition|out[\s_-]?of[\s_-]?range/,
+    'invalid_request',
+  ],
+]
+
+/**
+ * 没有错误类别、只有原文的流内错误事件按原文判定鉴权失败与未找到。只在没有类别时使用：带类别的事件以类别为准，
+ * 网关故障的说明可能含「API key」等词。
+ */
+const STREAM_ERROR_MESSAGES: readonly (readonly [RegExp, ErrorCode])[] = [
+  [
+    /unauthori[sz]ed|unauthenticated|authentication (?:failed|error)|invalid[\s_-]?(?:api[\s_-]?key|token|access[\s_-]?token)|incorrect api key|permission denied|forbidden|(?:无效|错误)的?(?:令牌|密钥)|令牌(?:无效|已过期)|鉴权失败|认证失败|未授权/i,
+    'auth_failed',
+  ],
+  [/not[\s_-]?found|does not exist|不存在/i, 'model_not_found'],
+]
 
 /**
  * 沿 cause 链取回已归类的错误。只遍历四层，既覆盖 SDK 包装，又防止损坏对象成环。

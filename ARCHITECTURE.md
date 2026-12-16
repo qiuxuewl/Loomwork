@@ -1054,6 +1054,9 @@ Bun 的 fetch 自带 300 秒 socket 空闲超时（`BUN_CONFIG_HTTP_IDLE_TIMEOUT
 不依据正文措辞。例外是正文写明额度用尽，或带只在客户端错误中使用的错误码（`invalid_api_key`、`authentication_error`、
 `permission_error`、`model_not_found`、`not_found_error`、`invalid_request_error`）：代理把上游的 4xx 包装为 5xx，
 按状态码归为暂时故障时同一个拒绝被不设上限地重发（26.3），因此按正文归类。HTTP 200 而正文是 JSON 错误、无法细分类别时同样归为该码，`code` 为 0 或 `ok` 一类的成功信封不计入。这些失败的重发同样更换键。
+流内错误事件（含 HTTP 200 的 JSON 错误对象）按同一原则细分：数值错误码按 HTTP 状态码的含义归类，Gemini 的 `status` 按 gRPC
+状态名归类，Responses 的提示词与图片错误码（`invalid_prompt`、`invalid_image` 等）归为 `invalid_request`，没有错误类别、
+只有原文的事件按原文判定鉴权失败与未找到；其余才归为 `provider_unavailable`。
 
 ### 26.3 暂时故障不设重发次数上限
 

@@ -332,6 +332,91 @@ describe('按用户的下一步动作分类', () => {
     expect(byType('第三方接口自定义的错误码')).toBe('provider_unavailable')
   })
 
+  /**
+   * 原始失败形状：数值错误码、Gemini 的 `status`、Responses 的提示词与图片错误码，以及只有原文的事件都落入兜底，
+   * 归为暂时不可用；暂时故障不设重发次数上限，同一个被拒绝的请求持续重发。
+   */
+  test('流内 error 的数值错误码按 HTTP 状态码的含义归类', () => {
+    const byNumber = (code: number, message: string) => classifyStreamError(P, { code, message }).code
+    expect(byNumber(401, '无效的令牌')).toBe('auth_failed')
+    expect(byNumber(403, 'Forbidden')).toBe('auth_failed')
+    expect(byNumber(404, 'No such model')).toBe('model_not_found')
+    expect(byNumber(400, 'messages: field required')).toBe('invalid_request')
+    expect(byNumber(402, 'Insufficient Balance')).toBe('insufficient_quota')
+    expect(byNumber(429, 'Too many requests')).toBe('rate_limited')
+    expect(byNumber(500, 'Internal error')).toBe('provider_unavailable')
+    expect(byNumber(503, 'Service unavailable')).toBe('provider_unavailable')
+  })
+
+  test('流内 error 的 Gemini status 按 gRPC 状态名归类', () => {
+    const byStatus = (status: string, code?: number) =>
+      classifyStreamError('gemini_generate_content', {
+        ...(code === undefined ? {} : { code }),
+        status,
+        message: 'provider 原话',
+      }).code
+    expect(byStatus('PERMISSION_DENIED', 403)).toBe('auth_failed')
+    expect(byStatus('UNAUTHENTICATED')).toBe('auth_failed')
+    expect(byStatus('NOT_FOUND')).toBe('model_not_found')
+    expect(byStatus('INVALID_ARGUMENT')).toBe('invalid_request')
+    expect(byStatus('FAILED_PRECONDITION')).toBe('invalid_request')
+    expect(byStatus('RESOURCE_EXHAUSTED', 429)).toBe('rate_limited')
+    expect(byStatus('UNAVAILABLE', 503)).toBe('provider_unavailable')
+    expect(byStatus('INTERNAL')).toBe('provider_unavailable')
+  })
+
+  test('Responses 的提示词与图片错误码归为 invalid_request，服务端错误仍可重发', () => {
+    const byCode = (code: string) =>
+      classifyStreamError(P, { code, message: 'provider 原话' }).code
+    for (const code of [
+      'invalid_prompt',
+      'invalid_image',
+      'invalid_image_format',
+      'invalid_base64_image',
+      'invalid_image_url',
+      'image_too_large',
+      'image_too_small',
+      'image_parse_error',
+      'image_content_policy_violation',
+      'invalid_image_mode',
+      'image_file_too_large',
+      'unsupported_image_media_type',
+      'empty_image_file',
+      'failed_to_download_image',
+      'image_file_not_found',
+    ]) {
+      expect([code, byCode(code)]).toEqual([code, 'invalid_request'])
+    }
+    expect(byCode('server_error')).toBe('provider_unavailable')
+    expect(byCode('vector_store_timeout')).toBe('provider_unavailable')
+    const failed = streamErrorOf(P, 'response.failed', {
+      type: 'response.failed',
+      response: { status: 'failed', error: { code: 'invalid_prompt', message: 'Invalid prompt.' } },
+    })
+    expect(classifyStreamError(P, failed!).code).toBe('invalid_request')
+  })
+
+  test('流内 error 没有 type 与 code 时按原文判定鉴权失败与未找到，其余仍为暂时不可用', () => {
+    const byMessage = (message: string, type?: string) =>
+      classifyStreamError(P, { ...(type ? { type } : {}), message }).code
+    expect(byMessage('Invalid API key')).toBe('auth_failed')
+    expect(byMessage('Unauthorized', 'error')).toBe('auth_failed')
+    expect(byMessage('无效的令牌')).toBe('auth_failed')
+    expect(byMessage('The model `model-x` does not exist')).toBe('model_not_found')
+    expect(byMessage('模型 model-x 不存在')).toBe('model_not_found')
+    expect(byMessage('Upstream service temporarily unavailable')).toBe('provider_unavailable')
+    expect(byMessage('Concurrency limit exceeded', 'error')).toBe('provider_unavailable')
+    // 带有错误类别时按类别判定，不按原文改判。
+    expect(byMessage('Invalid API key upstream', 'api_error')).toBe('provider_unavailable')
+  })
+
+  test('200 的 JSON 错误对象带数值错误码时按它归类，四种协议一致', async () => {
+    const body = '{"error":{"code":401,"message":"无效的令牌"}}'
+    for (const [kind, err] of await failuresOf(200, body, 'application/json')) {
+      expect([kind, err.code, err.message]).toEqual([kind, 'auth_failed', '无效的令牌'])
+    }
+  })
+
   /** 分类码只表示错误类别，不包含 provider 的报错内容。原文丢失后无法从其他位置取回。 */
   test('流内 error 保留事件原文与结构化字段', () => {
     const e = classifyStreamError(P, {
