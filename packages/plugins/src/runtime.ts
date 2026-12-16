@@ -17,6 +17,7 @@
  * | 写任何位置 | 拒绝（除非另外授予 --allow-fs-write） |
  * | child_process | 拒绝（除非另外授予 --allow-child-process） |
  * | 网络 | 权限模型不覆盖，由网络访问限制另行拦截（见 `netguard.ts`） |
+ * | `node:sqlite`、`trace_events` 读写文件 | 权限模型不覆盖，由网络访问限制的放行清单拦截 |
  *
  * 网络访问限制是进程内的移除而不是内核边界，且需要 node 22.15 / 23.5 以上，
  * 因此 `netGuarded` 单独上报。

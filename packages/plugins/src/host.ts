@@ -20,6 +20,8 @@
  * 强制隔离的实际范围（`resolvePluginRuntime`）：
  * - Node 的 `--permission` 限制文件系统、子进程、worker 与原生插件。插件只由 node 20+ 运行，
  *   没有 node 时插件不加载，因此不存在不受隔离的插件进程。
+ *   由原生代码直接打开文件的内置模块（`sqlite`、`trace_events`）不经该检查，由网络访问限制的
+ *   放行清单拦截（`netguard.ts` 的 `ALLOWED_BUILTINS`）。
  * - `netGuarded`：网络访问限制（`netguard.ts`）移除进程内的直接网络通道，
  *   网络访问只剩 `host.net.fetch`。需要 node 22.15 / 23.5+，低于该版本时如实上报 false。
  *

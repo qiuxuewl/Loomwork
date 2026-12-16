@@ -58,7 +58,10 @@ import { join } from 'node:path'
  *
  * 不放行的除网络模块（`net`、`tls`、`http`、`https`、`http2`、`dgram`、`dns`、`_http_*`、`_tls_*`、`_stream_wrap`）外还有：
  * `inspector`（会打开端口，构成一条网络通道）；`cluster`（共享监听端口）；`module`：它不能联网，
- * 但放行时插件可以注册短路钩子放行全部内置模块（约束 2）。不要把这三项加入清单。
+ * 但放行时插件可以注册短路钩子放行全部内置模块（约束 2）；`sqlite` 与 `trace_events`：二者由原生代码
+ * 直接打开文件，不经权限模型的文件系统检查（Node 24 实测：`DatabaseSync` 可打开、创建并修改
+ * `--allow-fs-read` 之外的数据库，全局数据目录中的会话账本随之可读可改；`trace_events` 在当前目录写出日志）。
+ * 不要把这五项加入清单。
  */
 export const ALLOWED_BUILTINS = [
   '_stream_duplex',
@@ -91,7 +94,6 @@ export const ALLOWED_BUILTINS = [
   'readline/promises',
   'repl',
   'sea',
-  'sqlite',
   'stream',
   'stream/consumers',
   'stream/promises',
@@ -102,7 +104,6 @@ export const ALLOWED_BUILTINS = [
   'test/reporters',
   'timers',
   'timers/promises',
-  'trace_events',
   'tty',
   'url',
   'util',

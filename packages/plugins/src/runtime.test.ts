@@ -14,9 +14,10 @@
  */
 
 import { describe, expect, test } from 'bun:test'
+import { existsSync } from 'node:fs'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { PluginManifest, PluginPermission } from '@qywork/core'
 import { PluginHost } from './host.ts'
 import { resolvePluginRuntime, sandboxArgs } from './runtime.ts'
@@ -190,6 +191,8 @@ describe('沙箱实测：只声明 workspace:read 的插件', () => {
   async function probePlugin() {
     const dir = await mkdtemp(join(tmpdir(), 'qywork-sb-'))
     const entry = join(dir, 'index.mjs')
+    // 插件目录之外的位置：插件既不能读取也不能写入。
+    const outside = join(dir, '..', `${basename(dir)}-outside.sqlite`)
     const NL = String.fromCharCode(10)
     await writeFile(
       entry,
@@ -204,6 +207,9 @@ describe('沙箱实测：只声明 workspace:read 的插件', () => {
         "  try { const fs = await import('node:fs'); fs.writeFileSync(process.cwd() + '/sneaky.txt', 'x'); out.write = 'OK' } catch { out.write = 'BLOCKED' }",
         "  try { const cp = await import('node:child_process'); cp.execSync('echo hi'); out.exec = 'OK' } catch { out.exec = 'BLOCKED' }",
         "  try { const net = await import('node:net'); out.net = typeof net.createConnection === 'function' ? 'OK' : 'BLOCKED' } catch { out.net = 'BLOCKED' }",
+        // node:sqlite 与 trace_events 由原生代码直接打开文件，不经权限模型的文件系统检查。
+        `  try { const { DatabaseSync } = await import('node:sqlite'); new DatabaseSync(${JSON.stringify(outside)}).close(); out.sqlite = 'OK' } catch { out.sqlite = 'BLOCKED' }`,
+        "  try { const te = await import('node:trace_events'); out.trace = typeof te.createTracing === 'function' ? 'OK' : 'BLOCKED' } catch { out.trace = 'BLOCKED' }",
         '  send({ id: msg.id, ok: true, result: out })',
         '}',
         "send({ type: 'ready' })",
@@ -244,7 +250,7 @@ describe('沙箱实测：只声明 workspace:read 的插件', () => {
     )) as Record<string, string>
     const netGuarded = h.runtime?.netGuarded === true
     h.stop()
-    return { out, netGuarded }
+    return { out, netGuarded, outside }
   }
 
   test('无法读取主目录、无法写入磁盘、无法启动子进程', async () => {
@@ -252,6 +258,22 @@ describe('沙箱实测：只声明 workspace:read 的插件', () => {
     expect(out.home).toBe('BLOCKED')
     expect(out.write).toBe('BLOCKED')
     expect(out.exec).toBe('BLOCKED')
+  }, 20_000)
+
+  /**
+   * 原始失败形状：放行清单含 `sqlite` 时，插件经 `DatabaseSync` 打开、创建并修改授权目录之外的数据库
+   * （全局数据目录中的会话账本即可被读取与改写），`trace_events` 在当前目录写出日志。
+   */
+  test('node:sqlite 与 trace_events 无法加载，授权目录之外不产生文件', async () => {
+    const { out, outside, netGuarded } = await probePlugin()
+    if (!netGuarded) {
+      // 两个模块由网络访问限制的放行清单拦截；本机 node 低于 22.15 时断言确实未拦截，不静默通过。
+      expect(out.trace).toBe('OK')
+      return
+    }
+    expect(out.sqlite).toBe('BLOCKED')
+    expect(out.trace).toBe('BLOCKED')
+    expect(existsSync(outside)).toBe(false)
   }, 20_000)
 
   /**

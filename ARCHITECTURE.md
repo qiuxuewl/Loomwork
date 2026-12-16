@@ -911,9 +911,17 @@ Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'
 | 写入任何位置 | 拒绝 |
 | `child_process` | 拒绝 |
 | **网络** | **权限模型不限制；由网络访问限制单独拦截，见下文** |
+| **`node:sqlite`、`trace_events` 读写文件** | **权限模型不限制；由网络访问限制的放行清单拦截** |
 
 网络一行的拦截由网络访问限制提供（`packages/plugins/src/netguard.ts`，2026-08-10 实现），
 其范围见下文。
+
+`node:sqlite` 与 `trace_events` 由原生代码直接打开文件，不经权限模型的文件系统检查。2026-12-16 实测
+（Node 24.16，不声明任何权限的插件）：`DatabaseSync` 打开、创建并修改了 `--allow-fs-read` 之外的数据库，
+全局数据目录中的会话账本（含权限模式列）随之可读可改；`trace_events` 在只读的插件目录写出了日志。
+两者因此不在放行清单中，由 `runtime.test.ts` 的「node:sqlite 与 trace_events 无法加载」锁定。
+放行清单只在网络访问限制安装后生效（node 22.15 / 23.5+）；低于该版本而 `node:sqlite` 无需开关即可加载的 node 上，
+该缺口仍在。
 
 ### 24.1 只用 node 运行插件，网络访问限制单独上报
 
