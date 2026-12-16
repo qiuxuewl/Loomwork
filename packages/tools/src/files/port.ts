@@ -22,7 +22,8 @@ export interface FileReadPort {
 export const FileReadPort = definePort<FileReadPort>('reads')
 
 /**
- * 文件检查点：文件工具在本轮（以注入的用户输入分段）首次修改一个路径之前记录它的原内容，撤回时可据此把文件还原到撤回点之前。
+ * 文件检查点：文件工具在本轮（以注入的用户输入分段）首次修改一个路径之前记录它的原内容，写入成功之后记录写入后的内容摘要。
+ * 撤回时据此把文件还原到撤回点之前，并只覆盖或删除内容仍是模型最后写入的文件。
  *
  * 只有按路径编辑文件的工具调用它（`write_file`、`edit_file`、`run_command` 的 `files`、`write_office`、
  * `export_office_pdf`）；命令自身对文件的修改不经过文件工具，不在记录范围内。
@@ -36,6 +37,11 @@ export interface FileCheckpointPort {
    * 写入一个无法还原的文件，撤回时该文件会被静默遗漏。
    */
   capture(path: string, before: Uint8Array | null): void
+  /**
+   * 记录 `path` 在本次写入成功之后的内容摘要：磁盘上该路径内容的 SHA-256，小写十六进制。在 `capture` 之后、写入成功之后调用，
+   * 写入失败时不调用。实现不抛出：记录失败时该路径在撤回时按未记录处理（不覆盖、不删除），本次写入的结果不变。
+   */
+  written(path: string, sha256: string): void
 }
 
 export const FileCheckpointPort = definePort<FileCheckpointPort>('checkpoints')

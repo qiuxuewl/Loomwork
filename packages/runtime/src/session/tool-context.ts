@@ -3,7 +3,7 @@
 import { isAbsolute, resolve } from 'node:path'
 import { HookPort, provide, runDensity, TodoPort, type ToolContextBase } from '@qywork/agent'
 import type { LlmAdapter } from '@qywork/ai'
-import type { AgentEvent, ConversationId, RunId } from '@qywork/core'
+import { type AgentEvent, type ConversationId, log, type RunId } from '@qywork/core'
 import {
   createSchedule,
   currentGoal,
@@ -15,6 +15,7 @@ import {
   listSchedules,
   recordFileCheckpoint,
   recordFileRead,
+  recordFileWritten,
 } from '@qywork/store'
 import {
   AssignableModelsPort,
@@ -100,10 +101,25 @@ export function makeToolContext(
       /*
        * 文件检查点绑定到本轮：撤回按轮次求出删除范围（含子会话的轮次），轮次删除时记录经外键一并删除。
        * 原内容写入正文库，与 sink 是同一个库。
+       * 写入后的摘要按端口约定不抛出：写入已经发生，记录失败时该路径在撤回时按未记录处理（不覆盖、不删除）。
        */
       provide(FileCheckpointPort, {
         capture: (path, before) =>
           recordFileCheckpoint(store, session.opts.content, runId, path, before),
+        written: (path, sha256) => {
+          try {
+            recordFileWritten(store, runId, path, sha256)
+          } catch (err) {
+            log.warn(
+              'checkpoints',
+              `写入后的内容摘要未能记录：${err instanceof Error ? err.message : String(err)}`,
+              {
+                runId,
+                path,
+              },
+            )
+          }
+        },
       }),
       /*
        * 待办同样绑定到会话，且只读：父会话的整表提交与子任务的待验收回执

@@ -98,12 +98,12 @@ export function readHashes(ctx: ToolContext): ReadHashes {
 }
 
 /**
- * 读取记录的哈希：正文按 UTF-8 编码后的 SHA-256。
+ * 读取记录的哈希：正文按 UTF-8 编码后的 SHA-256。给出字节时按字节计算，即写入之后交给 `FileCheckpointPort.written` 的摘要。
  *
  * 读取一侧边读取边计算（`scanLines`），写入与编辑一侧对整份正文计算，两侧必须使用同一个函数。
  * 不要换成只能一次性计算的哈希：流式读取时整份正文不在内存中。
  */
-function hash(text: string): string {
+function hash(text: string | Uint8Array): string {
   return new Bun.CryptoHasher('sha256').update(text).digest('hex')
 }
 
@@ -1025,6 +1025,7 @@ export async function writeWholeFile(
         try {
           // 独占创建（`wx`）处理检查名称之后被其他创建者占用的情况；内容在本次调用内复用。
           await writeFile(abs, bytes, { encoding: 'utf8', flag: 'wx' })
+          ctx.port(FileCheckpointPort)?.written(abs, hash(bytes))
           created = true
           renamed = suffix > 1
           break
@@ -1087,6 +1088,7 @@ export async function writeWholeFile(
     }
     ctx.port(FileCheckpointPort)?.capture(abs, original)
     await replaceFile(abs, encoded)
+    ctx.port(FileCheckpointPort)?.written(abs, hash(encoded))
   }
   // 记录的必须是落盘后的内容：记录 content 时，下一次 edit_file 会立即判定文件在读取后已被修改。
   readHashes(ctx).set(abs, hash(bytes))
@@ -1286,6 +1288,7 @@ export const editFileTool: ToolSpec = {
     }
     ctx.port(FileCheckpointPort)?.capture(abs, original)
     await replaceFile(abs, encoded)
+    ctx.port(FileCheckpointPort)?.written(abs, hash(encoded))
     readHashes(ctx).set(abs, hash(next))
 
     const change: FileChange = {

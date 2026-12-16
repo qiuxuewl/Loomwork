@@ -1,5 +1,5 @@
 /**
- * 文件检查点的工具一侧。覆盖范围：`files/port.ts` 的 `FileCheckpointPort` 在各写入点的调用：
+ * 文件检查点的工具一侧。覆盖范围：`files/port.ts` 的 `FileCheckpointPort` 在各写入点的调用（写入之前的 `capture` 与写入之后的 `written`）：
  * `files.ts` 的 `write_file`（经 `writeWholeFile`）与 `edit_file`、`shell.ts` 的 `run_command` 的 `files`、
  * `office.ts` 的 `write_office` 与 `export_office_pdf`。记录的落盘与按轮去重由 `store` 的 `repos/file-checkpoints.test.ts` 覆盖。
  */
@@ -36,8 +36,19 @@ interface Captured {
   onDisk: string | null
 }
 
+/** 记录每次写入之后的调用：路径、传入的摘要，以及调用时磁盘上该路径内容的摘要（据此判定传入的是写入后的内容）。 */
+interface Written {
+  path: string
+  sha256: string
+  onDisk: string | null
+}
+
+const digest = (path: string) =>
+  existsSync(path) ? new Bun.CryptoHasher('sha256').update(readFileSync(path)).digest('hex') : null
+
 function setup(root: string, opts: { fail?: boolean } = {}) {
   const captured: Captured[] = []
+  const written: Written[] = []
   const port: FileCheckpointPort = {
     capture(path, before) {
       if (opts.fail) throw new Error('正文库写入失败')
@@ -46,6 +57,9 @@ function setup(root: string, opts: { fail?: boolean } = {}) {
         before: before && new TextDecoder().decode(before),
         onDisk: existsSync(path) ? readFileSync(path, 'utf8') : null,
       })
+    },
+    written(path, sha256) {
+      written.push({ path, sha256, onDisk: digest(path) })
     },
   }
   const ctx = {
@@ -66,7 +80,7 @@ function setup(root: string, opts: { fail?: boolean } = {}) {
   const registry = new ToolRegistry()
   registerBuiltinTools(registry, new Ports([provide(OfficePort, OFFICE)]))
   const run = (name: string, args: Record<string, unknown>) => registry.execute(name, args, ctx)
-  return { captured, ctx, run }
+  return { captured, written, ctx, run }
 }
 
 async function workspace(): Promise<string> {
@@ -202,6 +216,67 @@ describe('Office 工具：声明的输出与导出目标', () => {
   })
 })
 
+/**
+ * 原始失败形状：检查点只有写入之前的内容，撤回还原时无法判定文件在模型写入之后是否又被修改，之后的修改被直接覆盖。
+ */
+describe('写入之后报告写入后的内容摘要', () => {
+  test('write_file 新建与覆盖、edit_file、run_command 的 files 在写入成功后各报告一次，摘要即磁盘上的内容', async () => {
+    if (!commandShell()) throw new Error('本机未找到 bash、pwsh 或 powershell，无法执行本测试')
+    const root = await workspace()
+    await writeFile(join(root, 'crlf.txt'), 'a\r\nb\r\n')
+    const { written, run } = setup(root)
+    expect((await run('write_file', { path: 'a.txt', content: '一' })).status).toBe('success')
+    await run('read_file', { path: 'a.txt' })
+    expect(
+      (await run('write_file', { path: 'a.txt', mode: 'overwrite', content: '二' })).status,
+    ).toBe('success')
+    await run('read_file', { path: 'crlf.txt' })
+    const edit = { path: 'crlf.txt', edits: [{ old_string: 'a\nb', new_string: 'x\ny' }] }
+    expect((await run('edit_file', edit)).status).toBe('success')
+    const command = { command: 'bun -e 0', files: [{ path: 'script.ts', content: '0\n' }] }
+    expect((await run('run_command', command)).status).toBe('success')
+    expect(written.map((w) => w.path)).toEqual([
+      join(root, 'a.txt'),
+      join(root, 'a.txt'),
+      join(root, 'crlf.txt'),
+      join(root, 'script.ts'),
+    ])
+    for (const w of written) expect(w.sha256).toBe(w.onDisk!)
+    expect(written[1]!.sha256).toBe(digest(join(root, 'a.txt'))!)
+  })
+
+  test('被拒绝或失败的写入不报告', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'old.txt'), '原文')
+    const { written, run } = setup(root)
+    expect(
+      (await run('write_file', { path: 'old.txt', mode: 'overwrite', content: 'x' })).errorKind,
+    ).toBe('stale_write')
+    expect((await run('write_file', { path: 'old.txt', content: 'x' })).status).toBe('failure')
+    expect(written).toEqual([])
+  })
+
+  test('write_office 对每个已提交的输出、export_office_pdf 对导出目标各报告一次，摘要即磁盘上的内容', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'make.py'), 'print(1)\n')
+    await writeFile(join(root, 'deck.pptx'), 'v1')
+    const { written, ctx } = setup(root)
+    await readOfficeTool.fn({ path: 'deck.pptx' }, ctx)
+    const res = await writeOfficeTool.fn(
+      { script: 'make.py', outputs: ['deck.pptx', 'out/new.docx'] },
+      ctx,
+    )
+    expect(res.status).toBe('success')
+    expect((await exportOfficePdfTool.fn({ path: 'deck.pptx' }, ctx)).status).toBe('success')
+    expect(written.map((w) => w.path)).toEqual([
+      join(root, 'deck.pptx'),
+      join(root, 'out', 'new.docx'),
+      join(root, 'deck.pdf'),
+    ])
+    for (const w of written) expect(w.sha256).toBe(w.onDisk!)
+  })
+})
+
 /** 使文件存在而当前用户无法读取：Windows 上拒绝读取权限，其他平台去掉全部权限位。返回恢复函数。 */
 function denyRead(path: string): () => void {
   if (process.platform === 'win32') {
@@ -224,7 +299,7 @@ describe('Office 工具：目标存在但无法读取', () => {
     await writeFile(join(root, 'deck.pptx'), 'v1')
     const pdf = join(root, 'deck.pdf')
     await writeFile(pdf, '用户批注过的导出')
-    const { captured, ctx } = setup(root)
+    const { captured, written, ctx } = setup(root)
     const restore = denyRead(pdf)
     try {
       const res = await exportOfficePdfTool.fn({ path: 'deck.pptx' }, ctx)
@@ -233,6 +308,7 @@ describe('Office 工具：目标存在但无法读取', () => {
       restore()
     }
     expect(captured).toEqual([])
+    expect(written).toEqual([])
     expect(await readFile(pdf, 'utf8')).toBe('用户批注过的导出')
   })
 
@@ -241,7 +317,7 @@ describe('Office 工具：目标存在但无法读取', () => {
     await writeFile(join(root, 'make.py'), 'print(1)\n')
     const doc = join(root, 'report.docx')
     await writeFile(doc, '用户的文档')
-    const { captured, ctx } = setup(root)
+    const { captured, written, ctx } = setup(root)
     const restore = denyRead(doc)
     try {
       const res = await writeOfficeTool.fn({ script: 'make.py', outputs: ['report.docx'] }, ctx)
@@ -250,6 +326,7 @@ describe('Office 工具：目标存在但无法读取', () => {
       restore()
     }
     expect(captured).toEqual([])
+    expect(written).toEqual([])
     expect(await readFile(doc, 'utf8')).toBe('用户的文档')
   })
 })

@@ -9,7 +9,7 @@
 // 运行中的数据库的备份
 export { type BackupTarget, backupDatabases } from './backup.ts'
 // 正文库：超出预算的工具输出写入此处，模型用 read_resource 读取
-export { ContentStore, contentPathFor } from './content.ts'
+export { ContentStore, contentHashOf, contentPathFor } from './content.ts'
 // 主账本句柄
 export { type RunOwner, Store } from './db.ts'
 export { listConversationAttachmentPaths } from './fork/attachments.ts'
@@ -64,8 +64,12 @@ export {
   setConversationModel,
   setConversationTitle,
 } from './repos/conversations.ts'
-// 文件检查点：文件工具在一轮中首次修改一个路径之前的原内容，撤回时据此还原
-export { type FileCheckpoint, recordFileCheckpoint } from './repos/file-checkpoints.ts'
+// 文件检查点：文件工具在一轮中首次修改一个路径之前的原内容与写入之后的内容哈希，撤回时据此还原
+export {
+  type FileCheckpoint,
+  recordFileCheckpoint,
+  recordFileWritten,
+} from './repos/file-checkpoints.ts'
 // 会话读取文件时的内容哈希：写入前的新鲜度校验
 export { fileReadHash, recordFileRead } from './repos/file-reads.ts'
 // 会话历史的整体修改：撤回到一条用户消息之前，以及撤回时可还原的文件

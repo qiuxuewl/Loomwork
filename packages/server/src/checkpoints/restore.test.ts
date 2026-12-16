@@ -1,6 +1,6 @@
 /**
- * 覆盖 `checkpoints/restore.ts`：按检查点写回原内容、删除原本不存在的文件，逐个路径报告失败而不中断其余路径，
- * 路径在记录之后被换成链接时拒绝。
+ * 覆盖 `checkpoints/restore.ts`：按检查点写回原内容、删除原本不存在的文件；只覆盖或删除仍是模型最后写入内容的文件，
+ * 之后被修改或没有写入后记录的文件跳过并逐个报告；有目标无法写入时不改动任何文件；路径在记录之后被换成链接时拒绝。
  */
 
 import { afterEach, expect, test } from 'bun:test'
@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileS
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { contentHashOf } from '@qywork/store'
 import { restoreFiles } from './restore.ts'
 
 const dirs: string[] = []
@@ -23,60 +24,140 @@ async function root(): Promise<string> {
   return dir
 }
 
-/** 正文库的替身：哈希即正文本身。 */
+const bytes = (text: string) => new TextEncoder().encode(text)
+/** 正文库的替身：按内容哈希存取原内容。 */
 const blobs = new Map<string, Uint8Array>()
 const put = (text: string) => {
-  const hash = `sha256:${text}`
-  blobs.set(hash, new TextEncoder().encode(text))
+  const hash = contentHashOf(bytes(text))
+  blobs.set(hash, bytes(text))
   return hash
 }
 const read = (hash: string) => blobs.get(hash) ?? null
+/** 模型写入 `text` 之后记录的写入后哈希。 */
+const wrote = (text: string) => contentHashOf(bytes(text))
 
-test('写回原内容、删除原本不存在的文件、重建被删除的文件与目录', async () => {
+test('写回原内容、删除原本不存在的文件、重建被删除的文件与目录；已是原状态的路径不改动', async () => {
   const ws = await root()
   writeFileSync(join(ws, 'modified.txt'), '模型改过')
   writeFileSync(join(ws, 'created.txt'), '模型新建')
-  const report = restoreFiles(
+  writeFileSync(join(ws, 'unchanged.txt'), '原文未变')
+  const outcome = restoreFiles(
     [
-      { path: join(ws, 'modified.txt'), contentHash: put('原文') },
-      { path: join(ws, 'created.txt'), contentHash: null },
-      { path: join(ws, 'gone', 'deep.txt'), contentHash: put('被删除前') },
-      { path: join(ws, 'never.txt'), contentHash: null },
+      { path: join(ws, 'modified.txt'), contentHash: put('原文'), afterHash: wrote('模型改过') },
+      { path: join(ws, 'created.txt'), contentHash: null, afterHash: wrote('模型新建') },
+      { path: join(ws, 'gone', 'deep.txt'), contentHash: put('被删除前'), afterHash: wrote('x') },
+      { path: join(ws, 'never.txt'), contentHash: null, afterHash: null },
+      // 写入失败的一段：没有写入后的记录，文件仍是原内容。
+      { path: join(ws, 'unchanged.txt'), contentHash: put('原文未变'), afterHash: null },
     ],
     read,
     ws,
   )
-  expect(report).toEqual({ restored: 4, failed: [] })
+  expect(outcome).toEqual({ ok: true, report: { restored: 5, failed: [] } })
   expect(readFileSync(join(ws, 'modified.txt'), 'utf8')).toBe('原文')
   expect(existsSync(join(ws, 'created.txt'))).toBe(false)
   expect(readFileSync(join(ws, 'gone', 'deep.txt'), 'utf8')).toBe('被删除前')
   expect(existsSync(join(ws, 'never.txt'))).toBe(false)
+  expect(readFileSync(join(ws, 'unchanged.txt'), 'utf8')).toBe('原文未变')
 })
 
-test('部分路径无法还原时逐个报告，其余路径照常还原', async () => {
+/**
+ * 原始失败形状：模型写入之后用户、其他会话或命令又修改了文件，撤回并还原时这些修改被原内容覆盖，
+ * 模型新建、之后被写入内容的文件被删除，响应仍报告全部还原成功。
+ */
+test('当前内容不是模型最后写入的内容：不覆盖、不删除，逐个报告；其余路径照常还原', async () => {
+  const ws = await root()
+  writeFileSync(join(ws, 'edited.txt'), '模型写入之后用户又改过')
+  writeFileSync(join(ws, 'notes.md'), '模型新建之后用户写入的纪要')
+  writeFileSync(join(ws, 'legacy.txt'), '没有写入后记录')
+  writeFileSync(join(ws, 'ok.txt'), '模型改过')
+  const outcome = restoreFiles(
+    [
+      { path: join(ws, 'edited.txt'), contentHash: put('原文'), afterHash: wrote('模型改过') },
+      { path: join(ws, 'legacy.txt'), contentHash: put('原文'), afterHash: null },
+      { path: join(ws, 'notes.md'), contentHash: null, afterHash: wrote('模型新建') },
+      { path: join(ws, 'ok.txt'), contentHash: put('原文'), afterHash: wrote('模型改过') },
+    ],
+    read,
+    ws,
+  )
+  expect(outcome).toEqual({
+    ok: true,
+    report: {
+      restored: 1,
+      failed: [
+        { path: 'edited.txt', reason: '之后已被修改' },
+        { path: 'legacy.txt', reason: '未记录写入后的内容' },
+        { path: 'notes.md', reason: '之后已被修改' },
+      ],
+    },
+  })
+  expect(readFileSync(join(ws, 'edited.txt'), 'utf8')).toBe('模型写入之后用户又改过')
+  expect(readFileSync(join(ws, 'notes.md'), 'utf8')).toBe('模型新建之后用户写入的纪要')
+  expect(readFileSync(join(ws, 'legacy.txt'), 'utf8')).toBe('没有写入后记录')
+  expect(readFileSync(join(ws, 'ok.txt'), 'utf8')).toBe('原文')
+})
+
+test('原内容缺失或路径现在是目录：跳过并报告，其余路径照常还原', async () => {
+  const ws = await root()
+  mkdirSync(join(ws, 'now-dir'))
+  writeFileSync(join(ws, 'missing-blob.txt'), '模型改过')
+  writeFileSync(join(ws, 'ok.txt'), '模型改过')
+  const outcome = restoreFiles(
+    [
+      {
+        path: join(ws, 'missing-blob.txt'),
+        contentHash: 'sha256:不存在',
+        afterHash: wrote('模型改过'),
+      },
+      { path: join(ws, 'now-dir'), contentHash: null, afterHash: wrote('x') },
+      { path: join(ws, 'ok.txt'), contentHash: put('原文'), afterHash: wrote('模型改过') },
+    ],
+    read,
+    ws,
+  )
+  expect(outcome).toEqual({
+    ok: true,
+    report: {
+      restored: 1,
+      failed: [
+        { path: 'missing-blob.txt', reason: '原内容已缺失' },
+        { path: 'now-dir', reason: '该路径现在是目录' },
+      ],
+    },
+  })
+  expect(readFileSync(join(ws, 'ok.txt'), 'utf8')).toBe('原文')
+})
+
+/**
+ * 原始失败形状：一个文件无法写入（被占用、只读）时撤回照常执行，检查点随轮次删除、原内容被回收，该文件再也无法还原。
+ */
+test('有目标当前无法写入：不改动任何文件，返回无法写入的路径', async () => {
   const ws = await root()
   writeFileSync(join(ws, 'readonly.txt'), '模型改过')
-  chmodSync(join(ws, 'readonly.txt'), 0o444)
-  mkdirSync(join(ws, 'now-dir'))
   writeFileSync(join(ws, 'ok.txt'), '模型改过')
+  writeFileSync(join(ws, 'created.txt'), '模型新建')
+  chmodSync(join(ws, 'readonly.txt'), 0o444)
   try {
-    const report = restoreFiles(
+    const outcome = restoreFiles(
       [
-        { path: join(ws, 'missing-blob.txt'), contentHash: 'sha256:不存在' },
-        { path: join(ws, 'now-dir'), contentHash: null },
-        { path: join(ws, 'ok.txt'), contentHash: put('原文') },
-        { path: join(ws, 'readonly.txt'), contentHash: put('只读原文') },
+        { path: join(ws, 'created.txt'), contentHash: null, afterHash: wrote('模型新建') },
+        { path: join(ws, 'ok.txt'), contentHash: put('原文'), afterHash: wrote('模型改过') },
+        {
+          path: join(ws, 'readonly.txt'),
+          contentHash: put('只读原文'),
+          afterHash: wrote('模型改过'),
+        },
       ],
       read,
       ws,
     )
-    expect(report.restored).toBe(1)
-    expect(report.failed).toEqual([
-      { path: 'missing-blob.txt', reason: '原内容已缺失' },
-      { path: 'now-dir', reason: '该路径现在是目录' },
-      { path: 'readonly.txt', reason: '没有写入权限' },
-    ])
-    expect(readFileSync(join(ws, 'ok.txt'), 'utf8')).toBe('原文')
+    expect(outcome).toEqual({
+      ok: false,
+      blocked: [{ path: 'readonly.txt', reason: '没有写入权限' }],
+    })
+    expect(readFileSync(join(ws, 'ok.txt'), 'utf8')).toBe('模型改过')
+    expect(readFileSync(join(ws, 'created.txt'), 'utf8')).toBe('模型新建')
     expect(readFileSync(join(ws, 'readonly.txt'), 'utf8')).toBe('模型改过')
   } finally {
     chmodSync(join(ws, 'readonly.txt'), 0o644)
@@ -89,16 +170,28 @@ test('记录之后所在目录被换成链接：拒绝该路径，链接指向�
   const outside = await root()
   writeFileSync(join(outside, 'victim.txt'), '工作区外的文件')
   symlinkSync(outside, join(ws, 'sub'), 'junction')
-  const report = restoreFiles(
+  const outcome = restoreFiles(
     [
-      { path: join(ws, 'sub', 'victim.txt'), contentHash: null },
-      { path: join(ws, 'sub', 'new.txt'), contentHash: put('x') },
+      {
+        path: join(ws, 'sub', 'victim.txt'),
+        contentHash: null,
+        afterHash: wrote('工作区外的文件'),
+      },
+      { path: join(ws, 'sub', 'new.txt'), contentHash: put('x'), afterHash: wrote('y') },
     ],
     read,
     ws,
   )
-  expect(report.restored).toBe(0)
-  expect(report.failed.map((f) => f.reason)).toEqual(['路径已指向其他位置', '路径已指向其他位置'])
+  expect(outcome).toEqual({
+    ok: true,
+    report: {
+      restored: 0,
+      failed: [
+        { path: 'sub/victim.txt', reason: '路径已指向其他位置' },
+        { path: 'sub/new.txt', reason: '路径已指向其他位置' },
+      ],
+    },
+  })
   expect(readFileSync(join(outside, 'victim.txt'), 'utf8')).toBe('工作区外的文件')
   expect(existsSync(join(outside, 'new.txt'))).toBe(false)
 })

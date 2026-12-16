@@ -58,6 +58,16 @@ export interface BlobInfo {
   chunkCount: number
 }
 
+/** SHA-256 摘要（十六进制）对应的内容哈希。正文库的 `content_hash` 与检查点的 `after_hash` 都是这一格式，两者可直接比较。 */
+export function contentHashFromSha256(hex: string): string {
+  return `sha256:${hex}`
+}
+
+/** 一段字节的内容哈希，与这段字节写入正文库时得到的 `contentHash` 相同。 */
+export function contentHashOf(bytes: Uint8Array): string {
+  return contentHashFromSha256(new Bun.CryptoHasher('sha256').update(bytes).digest('hex'))
+}
+
 /** 正文库与主账本位于同一目录：`qywork.sqlite3` → `qywork_content.sqlite3`。 */
 export function contentPathFor(agentDbPath: string): string {
   if (agentDbPath === ':memory:') return ':memory:'
@@ -235,7 +245,7 @@ export class ContentStore {
   finishWrite(writeId: string): BlobInfo {
     const hasher = this.hashers.get(writeId)
     if (!hasher) throw new ContentStoreError('WRITE_NOT_FOUND', `未知写入 id：${writeId}`)
-    const contentHash = `sha256:${hasher.digest('hex')}`
+    const contentHash = contentHashFromSha256(hasher.digest('hex'))
     this.hashers.delete(writeId)
 
     const meta = this.db

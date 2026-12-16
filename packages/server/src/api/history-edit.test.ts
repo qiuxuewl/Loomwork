@@ -3,13 +3,14 @@
  *
  * 覆盖范围：`api/conversations.ts` 的 `POST /api/conversations/<id>/rewind`，以及 `/fork` 带 `messageId` 的形状：
  * 前置条件（会话存在、不是子会话、没有运行中的轮次或子 agent）、广播的事件、分支截断的位置与附件的复制；
- * `GET .../rewind` 的可还原文件数与 `restoreFiles` 的还原（检查点经真实的文件工具记录）。
+ * `GET .../rewind` 的可还原文件数与 `restoreFiles` 的还原（检查点经真实的文件工具记录）：之后被修改的文件跳过，
+ * 有文件无法写入时整次撤回返回 409。
  * 账本一侧的删除由 `store/src/repos/history-edit.test.ts` 覆盖，整棵会话树的复制由 `store/src/fork/` 与
  * `conversations/fork.test.ts` 覆盖，此处不重复。
  */
 
 import { afterEach, expect, test } from 'bun:test'
-import { existsSync } from 'node:fs'
+import { chmodSync, existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,6 +28,7 @@ import {
   listMessages,
   listRuns,
   recordFileCheckpoint,
+  recordFileWritten,
   Store,
   upsertWorkspace,
 } from '@qywork/store'
@@ -297,6 +299,7 @@ function toolContext(store: Store, content: ContentStore, root: string, runId: R
     port: new Ports([
       provide(FileCheckpointPort, {
         capture: (path, before) => recordFileCheckpoint(store, content, runId, path, before),
+        written: (path, after) => recordFileWritten(store, runId, path, after),
       }),
     ]).get,
     signal: new AbortController().signal,
@@ -512,6 +515,120 @@ test('撤回到运行中注入的输入：接受该步骤 id，文件还原到�
     expect(history.messages.map((m) => m.content)).toEqual(['做一个页面'])
     expect(history.steps.filter((s) => s.runId === run).map((s) => s.content)).toEqual(['先改 a'])
     expect(first).toBe(listMessages(store, cv.id)[0]!.id)
+  } finally {
+    close()
+  }
+})
+
+/**
+ * 原始失败形状：模型写入之后用户、其他会话又修改了文件，撤回并还原时这些修改被原内容覆盖，模型新建、之后被写入内容的文件
+ * 被删除（不进回收站），响应仍报告 `{ restored: N, failed: [] }`。
+ */
+test('撤回并还原：模型写入之后被用户或其他会话修改的文件不覆盖，模型新建之后被写入内容的文件不删除，逐个报告', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'qywork-rewind-diverged-')))
+  dirs.push(root)
+  const { store, content, ws, cv, post, close } = await setup(root)
+  const registry = new ToolRegistry()
+  registerBuiltinTools(registry)
+  const edit = async (ctx: ToolContext, path: string, from: string, to: string) => {
+    await registry.execute('read_file', { path }, ctx)
+    const edits = [{ old_string: from, new_string: to }]
+    expect((await registry.execute('edit_file', { path, edits }, ctx)).status).toBe('success')
+  }
+  try {
+    await writeFile(join(root, 'report.md'), '初稿')
+    await writeFile(join(root, 'app.ts'), 'v0')
+    await writeFile(join(root, 'plain.txt'), 'p0')
+    const first = await turn(store, cv.id, ws.id, '润色并新建笔记')
+    const ctx = toolContext(store, content, root, listRuns(store, cv.id).at(-1)!.id)
+    await edit(ctx, 'report.md', '初稿', '润色稿')
+    await edit(ctx, 'app.ts', 'v0', 'vA')
+    await edit(ctx, 'plain.txt', 'p0', 'p1')
+    const created = { path: 'notes.md', content: '# 笔记' }
+    expect((await registry.execute('write_file', created, ctx)).status).toBe('success')
+
+    // 用户之后在编辑器中继续修改，另一条会话又修改了 app.ts。
+    await writeFile(join(root, 'report.md'), '润色稿\n\n用户之后写入的内容')
+    await writeFile(join(root, 'notes.md'), '# 笔记\n\n用户之后记下的纪要')
+    const other = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
+    await turn(store, other.id, ws.id, '另一条会话')
+    await edit(
+      toolContext(store, content, root, listRuns(store, other.id).at(-1)!.id),
+      'app.ts',
+      'vA',
+      'vAB',
+    )
+
+    const res = await post(`/api/conversations/${cv.id}/rewind`, {
+      messageId: first,
+      restoreFiles: true,
+    })
+    expect(res?.status).toBe(200)
+    expect(((await res?.json()) as { files: unknown }).files).toEqual({
+      restored: 1,
+      failed: [
+        { path: 'app.ts', reason: '之后已被修改' },
+        { path: 'notes.md', reason: '之后已被修改' },
+        { path: 'report.md', reason: '之后已被修改' },
+      ],
+    })
+    expect(await readFile(join(root, 'report.md'), 'utf8')).toBe('润色稿\n\n用户之后写入的内容')
+    expect(await readFile(join(root, 'notes.md'), 'utf8')).toBe('# 笔记\n\n用户之后记下的纪要')
+    expect(await readFile(join(root, 'app.ts'), 'utf8')).toBe('vAB')
+    expect(await readFile(join(root, 'plain.txt'), 'utf8')).toBe('p0')
+    expect(listMessages(store, cv.id)).toEqual([])
+  } finally {
+    close()
+  }
+})
+
+/**
+ * 原始失败形状：一个文件无法写入（被占用、只读）时撤回照常执行，检查点随轮次删除、原内容被回收，该文件的原内容永久丢失，无法重试。
+ */
+test('撤回并还原：有文件无法写入时返回 409 并列出路径，记录、检查点与文件都不改动', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'qywork-rewind-locked-')))
+  dirs.push(root)
+  const { store, content, ws, cv, post, close, collected } = await setup(root)
+  const registry = new ToolRegistry()
+  registerBuiltinTools(registry)
+  try {
+    await writeFile(join(root, 'data.csv'), '原始数据')
+    await writeFile(join(root, 'other.txt'), 'o0')
+    const first = await turn(store, cv.id, ws.id, '清洗数据')
+    const ctx = toolContext(store, content, root, listRuns(store, cv.id).at(-1)!.id)
+    for (const [path, from, to] of [
+      ['data.csv', '原始数据', '清洗后'],
+      ['other.txt', 'o0', 'o1'],
+    ] as const) {
+      await registry.execute('read_file', { path }, ctx)
+      const edits = [{ old_string: from, new_string: to }]
+      expect((await registry.execute('edit_file', { path, edits }, ctx)).status).toBe('success')
+    }
+    chmodSync(join(root, 'data.csv'), 0o444)
+    try {
+      const res = await post(`/api/conversations/${cv.id}/rewind`, {
+        messageId: first,
+        restoreFiles: true,
+      })
+      expect(res?.status).toBe(409)
+      const body = (await res?.json()) as { message: string; blocked: unknown }
+      expect(body.blocked).toEqual([{ path: 'data.csv', reason: '没有写入权限' }])
+      expect(body.message).toContain('data.csv（没有写入权限）')
+    } finally {
+      chmodSync(join(root, 'data.csv'), 0o644)
+    }
+    expect(listMessages(store, cv.id).map((m) => m.content)).toEqual(['清洗数据'])
+    expect(await readFile(join(root, 'other.txt'), 'utf8')).toBe('o1')
+    expect(await readFile(join(root, 'data.csv'), 'utf8')).toBe('清洗后')
+    expect(collected()).toBe(0)
+
+    // 解除占用之后重试，全部还原。
+    const retry = await post(`/api/conversations/${cv.id}/rewind`, {
+      messageId: first,
+      restoreFiles: true,
+    })
+    expect(((await retry?.json()) as { files: unknown }).files).toEqual({ restored: 2, failed: [] })
+    expect(await readFile(join(root, 'data.csv'), 'utf8')).toBe('原始数据')
   } finally {
     close()
   }

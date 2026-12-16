@@ -119,16 +119,27 @@ export function forkConversation(
           path: string
           content_hash: string | null
           captured_at: number
+          after_hash: string | null
+          written_at: number | null
         },
         [string]
       >(
-        `SELECT f.run_id,f.segment,f.path,f.content_hash,f.captured_at FROM file_checkpoints f JOIN runs r ON r.id=f.run_id
+        `SELECT f.run_id,f.segment,f.path,f.content_hash,f.captured_at,f.after_hash,f.written_at
+         FROM file_checkpoints f JOIN runs r ON r.id=f.run_id
          WHERE r.conversation_id ${scope} ORDER BY f.captured_at,f.rowid`,
       )
       .all(members))
       db.query(
-        'INSERT INTO file_checkpoints (run_id,segment,path,content_hash,captured_at) VALUES (?,?,?,?,?)',
-      ).run(refs.require(c.run_id), c.segment, c.path, c.content_hash, c.captured_at)
+        'INSERT INTO file_checkpoints (run_id,segment,path,content_hash,captured_at,after_hash,written_at) VALUES (?,?,?,?,?,?,?)',
+      ).run(
+        refs.require(c.run_id),
+        c.segment,
+        c.path,
+        c.content_hash,
+        c.captured_at,
+        c.after_hash,
+        c.written_at,
+      )
     for (const { source, target } of pairs) forkGoalChecks(store, source.id, target.id, refs.ids)
     // 文件变更按步骤的写入顺序折叠，父子轮次可能交错；勿按轮次分组写入。
     const stepOf = db.query<StepRow, [string]>('SELECT * FROM steps WHERE id=?')

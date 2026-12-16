@@ -547,7 +547,7 @@ test('撤回的确认框：有可还原的文件时给出「撤回对话并还�
           ok: true,
           message: { content: '第一条', attachments: [] },
           ...(files
-            ? { files: { restored: 1, failed: [{ path: 'b.txt', reason: '文件被占用' }] } }
+            ? { files: { restored: 1, failed: [{ path: 'b.txt', reason: '之后已被修改' }] } }
             : {}),
         }
       }
@@ -574,7 +574,7 @@ test('撤回的确认框：有可还原的文件时给出「撤回对话并还�
   const dispose = render(() => <Transcript />, host as unknown as HTMLElement)
   try {
     const withFiles = await open()
-    expect(withFiles.message).toContain('命令行对文件的修改不会还原。')
+    expect(withFiles.message).toContain('命令行的修改与之后被改动过的文件不会还原。')
     expect(withFiles.buttons.map((b) => b.textContent)).toEqual([
       '取消',
       '撤回对话',
@@ -585,7 +585,7 @@ test('撤回的确认框：有可还原的文件时给出「撤回对话并还�
     expect(posted).toEqual([{ messageId: 'ms_1', restoreFiles: true }])
     expect(store.state.notice).toEqual({
       reason: 'rewind_files',
-      message: '已还原 1 个文件，1 个未还原：b.txt（文件被占用）',
+      message: '已还原 1 个文件，1 个未还原：b.txt（之后已被修改）',
     })
     const notice = host.querySelector('.notice-card')!
     expect(notice.textContent).toContain('已还原 1 个文件')

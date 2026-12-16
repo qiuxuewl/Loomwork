@@ -197,6 +197,7 @@ async function write(ctx: ToolContext, port: OfficePort, args: Record<string, un
     let rendered: RenderSummary | null = null
     if (f.committed && f.sha256) {
       seen.set(f.path, f.sha256)
+      ctx.port(FileCheckpointPort)?.written(f.path, f.sha256)
       fileChanges.push({ path: shown, changeType: existed.has(f.path) ? 'modified' : 'created' })
       if (format) {
         const got = await ensureRendered(ctx, f.path, format, cacheDir, f.sha256)
@@ -284,6 +285,11 @@ async function exportPdf(ctx: ToolContext, port: OfficePort, args: Record<string
   if (!run.response) return noResponse(run)
   const res = run.response
   await releaseCall(run)
+  if (res.ok) {
+    // 导出的响应没有摘要，读取写入的文件计算。读取失败时不记录：撤回时该路径按未记录处理，不覆盖、不删除。
+    const out = await readFile(dst).catch(() => null)
+    if (out) ctx.port(FileCheckpointPort)?.written(dst, sha256(new Uint8Array(out)))
+  }
   const shown = displayPath(ctx.workspaceRoot, dst)
   const message =
     (res.ok ? `已导出 PDF：${shown}` : res.message) + stageNote(res) + residueNote(res)

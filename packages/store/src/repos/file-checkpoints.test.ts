@@ -1,17 +1,17 @@
 /**
- * 文件检查点的账本一侧。覆盖范围：`repos/file-checkpoints.ts`（含按注入输入分段）、`repos/history-edit.ts` 的 `rewindFiles` 与撤回时的删除、
+ * 文件检查点的账本一侧。覆盖范围：`repos/file-checkpoints.ts`（含按注入输入分段与写入后的内容哈希）、迁移 97、`repos/history-edit.ts` 的 `rewindFiles` 与撤回时的删除、
  * `resources.ts` 的 `referencedContentHashes`（检查点引用的正文不被回收）、`fork/conversation.ts` 复制检查点。
  * 工作区文件的还原由 `server/src/checkpoints/restore.test.ts` 覆盖。
  */
 
 import { expect, test } from 'bun:test'
 import type { ConversationId, MessageId, RunId, StepId, WorkspaceId } from '@qywork/core'
-import { ContentStore } from '../content.ts'
+import { ContentStore, contentHashOf } from '../content.ts'
 import { Store } from '../db.ts'
 import { forkConversation } from '../fork/conversation.ts'
 import { referencedContentHashes } from '../resources.ts'
 import { createConversation, deleteConversation } from './conversations.ts'
-import { earliestCheckpoints, recordFileCheckpoint } from './file-checkpoints.ts'
+import { earliestCheckpoints, recordFileCheckpoint, recordFileWritten } from './file-checkpoints.ts'
 import { rewindConversation, rewindFiles } from './history-edit.ts'
 import { appendMessage, listMessages } from './messages.ts'
 import { createRun, finishRun, listRuns } from './runs.ts'
@@ -61,6 +61,8 @@ async function turn(
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text)
+/** 文件工具交给 `written` 的写入后摘要：内容的 SHA-256（十六进制）。 */
+const sha256 = (text: string) => new Bun.CryptoHasher('sha256').update(text).digest('hex')
 const text = (content: ContentStore, hash: string | null) =>
   hash === null ? null : new TextDecoder().decode(content.readAll(hash) ?? new Uint8Array())
 
@@ -262,6 +264,100 @@ test('按段记录：撤回到注入的输入时取该点之后各段最早的�
     expect(
       earliestCheckpoints(store, [t.run]).map((c) => [c.path, text(content, c.contentHash)]),
     ).toEqual([['/w/a.txt', 'a0']])
+  } finally {
+    close()
+  }
+})
+
+/**
+ * 原始失败形状：检查点只记录写入之前的内容，还原时无法判断文件在模型写入之后是否又被修改，用户之后的修改被直接覆盖。
+ */
+test('写入之后记录写入后的内容哈希：同一段以最后一次写入为准，撤回范围内取写入时刻最晚的一条；没有成功写入时为 null', async () => {
+  const { store, content, ws, cv, close } = fresh()
+  try {
+    const first = await turn(store, cv.id, ws.id, '第一问')
+    const sub = createConversation(store, {
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      parentConversationId: cv.id,
+    })
+    const child = await turn(store, sub.id, ws.id, '子任务', { stepId: first.tool, nodeId: 'n1' })
+    // 父轮先记录、子轮后记录，写入顺序相反：最后一次写入属于先记录的父轮。
+    recordFileCheckpoint(store, content, first.run, '/w/a.txt', bytes('a0'))
+    await clockPast(Date.now())
+    recordFileCheckpoint(store, content, child.run, '/w/a.txt', bytes('a0'))
+    recordFileWritten(store, child.run, '/w/a.txt', sha256('子轮写入'))
+    await clockPast(Date.now())
+    recordFileWritten(store, first.run, '/w/a.txt', sha256('父轮第一次写入'))
+    await clockPast(Date.now())
+    recordFileWritten(store, first.run, '/w/a.txt', sha256('父轮最后写入'))
+    // 记录了原内容而写入失败：没有写入后的哈希。
+    recordFileCheckpoint(store, content, first.run, '/w/failed.txt', bytes('f0'))
+    // 没有检查点的路径不记录。
+    recordFileWritten(store, first.run, '/w/unknown.txt', sha256('x'))
+
+    const plan = rewindFiles(store, cv.id, first.message)
+    expect(plan?.map((c) => [c.path, text(content, c.contentHash), c.afterHash])).toEqual([
+      ['/w/a.txt', 'a0', contentHashOf(bytes('父轮最后写入'))],
+      ['/w/failed.txt', 'f0', null],
+    ])
+    const rows = store.db.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM file_checkpoints')
+    expect(rows.get()?.n).toBe(3)
+  } finally {
+    close()
+  }
+})
+
+test('写入后的哈希按段记录：注入输入之后的写入只更新该段的记录', async () => {
+  const { store, content, ws, cv, close } = fresh()
+  try {
+    const t = await turn(store, cv.id, ws.id, '做页面')
+    recordFileCheckpoint(store, content, t.run, '/w/a.txt', bytes('a0'))
+    recordFileWritten(store, t.run, '/w/a.txt', sha256('a1'))
+    const injected = appendStep(store, {
+      runId: t.run,
+      seq: 1,
+      kind: 'user',
+      content: '改',
+      payload: { kind: 'user' } as never,
+    })
+    recordFileCheckpoint(store, content, t.run, '/w/a.txt', bytes('a1'))
+    recordFileWritten(store, t.run, '/w/a.txt', sha256('a2'))
+
+    const after = (id: string) =>
+      rewindFiles(store, cv.id, id as StepId)?.map((c) => [
+        text(content, c.contentHash),
+        c.afterHash,
+      ])
+    expect(after(injected.id)).toEqual([['a1', contentHashOf(bytes('a2'))]])
+    expect(after(t.message)).toEqual([['a0', contentHashOf(bytes('a2'))]])
+    const segments = store.db
+      .query<{ segment: number; after_hash: string | null }, []>(
+        'SELECT segment, after_hash FROM file_checkpoints ORDER BY segment',
+      )
+      .all()
+    expect(segments).toEqual([
+      { segment: 0, after_hash: contentHashOf(bytes('a1')) },
+      { segment: 1, after_hash: contentHashOf(bytes('a2')) },
+    ])
+  } finally {
+    close()
+  }
+})
+
+test('分叉复制写入后的内容哈希', async () => {
+  const { store, content, ws, cv, close } = fresh()
+  try {
+    await turn(store, cv.id, ws.id, '第一问')
+    const second = await turn(store, cv.id, ws.id, '第二问')
+    recordFileCheckpoint(store, content, second.run, '/w/a.txt', bytes('a0'))
+    recordFileWritten(store, second.run, '/w/a.txt', sha256('a1'))
+    const fork = forkConversation(store, cv.id, '分支')
+    const forkSecond = listMessages(store, fork.id)[1]!.id
+    expect(rewindFiles(store, fork.id, forkSecond)?.map((c) => c.afterHash)).toEqual([
+      contentHashOf(bytes('a1')),
+    ])
   } finally {
     close()
   }

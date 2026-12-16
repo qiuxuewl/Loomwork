@@ -589,7 +589,8 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
    * 重新发送时仍可引用。
    *
    * `restoreFiles: true` 时同时把文件工具在被撤回的轮次中修改过的文件还原到撤回点之前（`checkpoints/restore.ts`），
-   * 结果在 `files` 中返回。`GET` 返回将被还原的路径数，界面据此决定是否提供该选择。
+   * 结果在 `files` 中返回；有文件当前无法写入时返回 409 并在 `blocked` 中列出，不撤回，用户解除占用后可以重试。
+   * `GET` 返回将被还原的路径数，界面据此决定是否提供该选择。
    */
   const rewindMatch = /^\/api\/conversations\/([^/]+)\/rewind$/.exec(p)
   if (rewindMatch && req.method === 'GET') {
@@ -623,7 +624,19 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       const plan = rewindFiles(d.store, id, messageId)
       if (!plan) return json({ error: 'message not found', message: '消息不存在' }, 404)
       const root = getWorkspace(d.store, conversation.workspaceId)?.rootPath ?? null
-      files = restoreFiles(plan, d.readContent, root)
+      const outcome = restoreFiles(plan, d.readContent, root)
+      if (!outcome.ok) {
+        const list = outcome.blocked.map((f) => `${f.path}（${f.reason}）`).join('、')
+        return json(
+          {
+            error: 'files_unwritable',
+            message: `文件当前无法写入：${list}`,
+            blocked: outcome.blocked,
+          },
+          409,
+        )
+      }
+      files = outcome.report
     }
     const message = rewindConversation(d.store, id, messageId)
     if (!message) return json({ error: 'message not found', message: '消息不存在' }, 404)
