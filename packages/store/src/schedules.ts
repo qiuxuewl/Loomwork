@@ -24,7 +24,7 @@ import type {
 } from '@qywork/core'
 import { isDue, nextRunAt } from '@qywork/core'
 import type { Store } from './db.ts'
-import { createConversation } from './repos/conversations.ts'
+import { createConversation, permissionModeOf } from './repos/conversations.ts'
 import { normalizeWorkspaceRoot } from './repos/workspaces.ts'
 import type { ScheduleRow } from './rows.ts'
 
@@ -63,6 +63,7 @@ function rowToSchedule(r: ScheduleRow): Schedule {
     ...(r.last_run_at === null ? {} : { lastRunAt: r.last_run_at }),
     ...(r.conversation_id === null ? {} : { conversationId: r.conversation_id }),
     newConversation: r.new_conversation === 1,
+    ...(r.permission_mode === null ? {} : { mode: r.permission_mode }),
   }
 }
 
@@ -122,8 +123,8 @@ export function listSchedules(store: Store, workspaceRoot: string, now: number):
 
 const INSERT_SQL = `INSERT INTO schedules
   (id, workspace_root, title, prompt, kind, every_minutes, at_hour, at_minute,
-   enabled, created_at, last_run_at, conversation_id, new_conversation)
-  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+   enabled, created_at, last_run_at, conversation_id, new_conversation, permission_mode)
+  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 
 function insert(store: Store, s: Schedule): void {
   store.db
@@ -142,6 +143,7 @@ function insert(store: Store, s: Schedule): void {
       s.lastRunAt ?? null,
       s.conversationId ?? null,
       s.newConversation ? 1 : 0,
+      s.mode ?? null,
     )
 }
 
@@ -151,6 +153,7 @@ function insert(store: Store, s: Schedule): void {
  *
  * `conversationId` 是创建任务的会话，触发时消息发送到该会话。归属只能在创建时正确写入，
  * 因此该参数必填；`draft.newConversation` 为真的任务每次触发另建会话，不绑定该会话。
+ * 该会话此刻的权限模式一并记录（`Schedule.mode`），触发时新建的会话取这一模式。
  */
 export function createSchedule(
   store: Store,
@@ -167,6 +170,7 @@ export function createSchedule(
     createdAt: Date.now(),
     newConversation: separate,
     ...(separate ? {} : { conversationId }),
+    mode: permissionModeOf(store, conversationId),
   }
   insert(store, s)
   return s
@@ -267,7 +271,10 @@ interface ClaimInput {
   now: number
   provider: string
   model: string
-  /** 新建会话时的权限模式，即配置中的默认值；复用绑定会话时不使用。 */
+  /**
+   * 配置中的默认权限模式。只用于没有记录模式的任务（`Schedule.mode` 加入之前创建）新建会话；
+   * 其余任务新建会话时取记录的模式，复用绑定会话时不使用。
+   */
   mode: PermissionMode
 }
 
@@ -297,7 +304,7 @@ function claimInTx(
           provider: input.provider,
           model: input.model,
           title: s.title,
-          mode: input.mode,
+          mode: s.mode ?? input.mode,
         })
       : null
   const conversationId = created?.id ?? (s.conversationId as ConversationId)

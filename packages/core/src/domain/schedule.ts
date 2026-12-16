@@ -9,6 +9,8 @@
  * 各自实现会对同一任务给出两个不同的下次时刻。
  */
 
+import type { PermissionMode } from './model.ts'
+
 export type ScheduleKind = 'interval' | 'daily'
 
 /**
@@ -49,6 +51,12 @@ export interface Schedule {
    * 同一任务的历史一部分在绑定会话中、一部分分散在其他会话中。
    */
   newConversation: boolean
+  /**
+   * 创建任务的会话在创建时的权限模式。触发时新建的会话取这一模式，不取配置中的默认值：
+   * 取默认值时，默认为完全访问的配置下，自动审批会话中排定的任务在完全访问的会话中执行。
+   * 由仓储在创建时写入，不由请求方填写；没有该字段的任务（该字段加入之前创建）取配置中的默认值。
+   */
+  mode?: PermissionMode
 }
 
 /**

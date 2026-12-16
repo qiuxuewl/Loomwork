@@ -660,6 +660,8 @@ sidecar 这一步拦截的是只在打包时才暴露的失败（例如 Bun 升�
   （插件启动的子进程不经命令判定，`packages/server/src/plugin-port.ts`；用户在设置页的安装不受此限）。
   MCP 配置工具（`write_mcp_server`、`move_mcp_server`）修改的层文件按文件工具的同一判定检查（`resolveWritablePath`）：
   全局层的 `mcp.json` 是全局数据目录中的凭证文件，`auto` 下既不能写入，也不能把其中的服务迁入工作区中可读的项目层。
+  定时任务触发时新建的会话取创建任务的会话在创建时的权限模式（`Schedule.mode`，`packages/store/src/schedules.ts`），
+  不取配置中的默认值：取默认值时，`auto` 会话中排定的任务可在 `full` 的会话中执行。
 - **凭证剥离与模式无关。** `scrubEnv` 在两种模式下行为相同：它不是裁决，
   而是「明文 key 不进子进程」这一事实。执行模型可写内容的子进程使用同一份剥离后的环境
   （`scrubbedEnv`）：`run_command`、Office worker，以及服务端启动的 git（钩子与 `core.fsmonitor`

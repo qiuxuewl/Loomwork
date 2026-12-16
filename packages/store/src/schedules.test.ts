@@ -10,7 +10,12 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { resolve, sep } from 'node:path'
 import type { ConversationId, RunId, WorkspaceId } from '@qywork/core'
 import { Store } from './db.ts'
-import { createConversation, deleteConversation } from './repos/conversations.ts'
+import {
+  createConversation,
+  deleteConversation,
+  permissionModeOf,
+  setConversationMode,
+} from './repos/conversations.ts'
 import { createRun, finishRun } from './repos/runs.ts'
 import { removeWorkspace, upsertWorkspace } from './repos/workspaces.ts'
 import {
@@ -430,6 +435,47 @@ describe('认领事务', () => {
       ok: false,
       reason: 'busy',
     })
+  })
+})
+
+/**
+ * 触发时新建的会话取创建任务的会话在创建时的权限模式，不取配置中的默认值。原始失败形状：全局默认为完全访问时，
+ * 自动审批会话中的模型以 `create_schedule(new_conversation=true)` 排定的任务在完全访问的新会话中执行，命令不再裁决。
+ */
+describe('新建会话的权限模式', () => {
+  const modeOf = (id: ConversationId) => permissionModeOf(store, id)
+
+  test('自动审批会话排定的任务，默认为完全访问时新建的会话仍为自动审批', () => {
+    setConversationMode(store, homeA, 'auto')
+    dueSchedule(ROOT_A, '日报', { newConversation: true })
+    const [claim] = claimDueSchedules(store, { now: Date.now(), ...CLAIM, mode: 'full' })
+    expect(modeOf(claim!.conversationId)).toBe('auto')
+  })
+
+  test('完全访问会话排定的任务，新建的会话为完全访问', () => {
+    setConversationMode(store, homeA, 'full')
+    dueSchedule(ROOT_A, '日报', { newConversation: true })
+    const [claim] = claimDueSchedules(store, { now: Date.now(), ...CLAIM, mode: 'auto' })
+    expect(modeOf(claim!.conversationId)).toBe('full')
+  })
+
+  test('绑定会话被删除后重建的会话同样取记录的模式；立即执行一次同样如此', () => {
+    setConversationMode(store, homeA, 'auto')
+    const s = dueSchedule(ROOT_A)
+    deleteConversation(store, homeA)
+    const [claim] = claimDueSchedules(store, { now: Date.now(), ...CLAIM, mode: 'full' })
+    expect(modeOf(claim!.conversationId)).toBe('auto')
+
+    deleteConversation(store, claim!.conversationId)
+    const now = claimScheduleNow(store, s.id, ROOT_A, { now: Date.now(), ...CLAIM, mode: 'full' })
+    expect(now.ok && modeOf(now.claim.conversationId)).toBe('auto')
+  })
+
+  test('没有记录模式的任务（本列加入之前创建）取配置中的默认值', () => {
+    dueSchedule(ROOT_A, '日报', { newConversation: true })
+    store.db.query('UPDATE schedules SET permission_mode = NULL').run()
+    const [claim] = claimDueSchedules(store, { now: Date.now(), ...CLAIM, mode: 'full' })
+    expect(modeOf(claim!.conversationId)).toBe('full')
   })
 })
 

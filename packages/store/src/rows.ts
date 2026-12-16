@@ -236,6 +236,8 @@ export interface ScheduleRow {
   conversation_id: string | null
   /** SQLite 没有布尔类型，使用 0/1。1 表示每次触发另建一个会话。 */
   new_conversation: number
+  /** 创建任务的会话在创建时的权限模式；迁移 98 之前创建的任务为 NULL。 */
+  permission_mode: PermissionMode | null
 }
 
 /**
@@ -392,5 +394,6 @@ export const ROW_COLUMNS: Record<string, readonly string[]> = {
     'last_run_at',
     'conversation_id',
     'new_conversation',
+    'permission_mode',
   ],
 }
