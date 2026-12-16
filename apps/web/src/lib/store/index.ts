@@ -32,6 +32,7 @@ export {
   loadTeam,
   loadTeamClis,
   newConversation,
+  openConversation,
   openConversationIn,
   pendingRewind,
   renameConversation,

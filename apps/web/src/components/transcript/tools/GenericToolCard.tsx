@@ -1,4 +1,4 @@
-import { For, Show } from 'solid-js'
+import { For, type JSX, Show } from 'solid-js'
 import { actionDetail } from '../../../lib/render-items.ts'
 import { fileDelta, resultImages, statusWord } from '../../../lib/step-view.ts'
 import type { TranscriptItem } from '../../../lib/store/index.ts'
@@ -8,9 +8,13 @@ import { StepBody } from './StepBody.tsx'
 /**
  * 没有专用卡片的工具：折叠条目，标题为「开头 · 动词 对象」，展开内容由 `StepBody` 按动作选择。
  * 开头、动词与对象都取自 `step.action` 与 `outcome.subject`，不按工具名推断。
- * `onHeadDblClick` 由专用卡片传入。
+ * `onHeadDblClick` 与标题行末尾的操作 `trailing` 由专用卡片传入。
  */
-export function GenericToolCard(props: { item: TranscriptItem; onHeadDblClick?: () => void }) {
+export function GenericToolCard(props: {
+  item: TranscriptItem
+  onHeadDblClick?: () => void
+  trailing?: JSX.Element
+}) {
   const changes = () => fileDelta(props.item.outcome?.fileChanges)
   const detail = () => actionDetail(props.item)
   const images = () =>
@@ -27,6 +31,7 @@ export function GenericToolCard(props: { item: TranscriptItem; onHeadDblClick?: 
         {...(detail() ? { target: detail() } : {})}
         {...(changes() ? { changes: changes()! } : {})}
         {...(props.onHeadDblClick ? { onHeadDblClick: props.onHeadDblClick } : {})}
+        trailing={props.trailing}
       >
         <StepBody item={props.item} />
       </Fold>

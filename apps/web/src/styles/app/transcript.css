@@ -667,6 +667,11 @@
 .fold.failed .fold-word {
   color: var(--danger);
 }
+/* 标题行末尾操作的失败原因，紧跟在按钮之后。 */
+.fold-open-error {
+  flex: none;
+  color: var(--danger);
+}
 .fold-failure-count {
   color: var(--danger-summary);
   transition: color var(--t-fast) var(--ease);

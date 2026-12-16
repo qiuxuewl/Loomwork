@@ -232,6 +232,18 @@ export async function selectConversation(id: string): Promise<void> {
 }
 
 /**
+ * 切换到当前项目中的一条会话。列表中没有该会话时先向服务端读取它：已归档的会话不在列表中，按 id 仍可打开；
+ * 已删除时抛出服务端给出的原因，当前会话不变。不要省略读取直接调用 `selectConversation`：它先切换再加载，
+ * 会话已删除时界面停在一条只有加载错误的会话上。
+ */
+export async function openConversation(id: string): Promise<void> {
+  if (!state.conversations.some((c) => c.id === id)) {
+    await client.api(`/api/conversations/${encodeURIComponent(id)}`)
+  }
+  await selectConversation(id)
+}
+
+/**
  * 发出一条由用户操作触发的指令。
  *
  * `notice` 是上一次操作的回执，新的操作开始时清除：不清除时，被拒绝的操作之后执行成功（例如运行结束后再次压缩），

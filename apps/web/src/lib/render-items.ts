@@ -33,11 +33,12 @@ export type RenderItem =
  * - `workflow` 的图与 `subagent` 的产出：每个都是一整条子会话的入口，是本轮中最需要首先看到的内容。
  *   实测实例：一张四节点的图被并入一个工具组，图的节点全部不可见。
  * - `ask_user` 的问题卡片：执行中需要用户作答，并入折叠后选项不可见。
+ * - `new_conversation` 的「打开」按钮：新开或转交的会话的入口，并入折叠后不可见。
  *
  * 本表只决定是否并入工具组，用哪种卡片渲染由 `ToolCard.tsx` 的 `TOOL_CARDS` 决定，两者互不推导：
  * 工具组的成员同样经 `ToolCard` 渲染，有专用卡片的工具（如 `open_in_panel`）可以位于工具组中。
  */
-const STANDALONE = new Set(['subagent', 'workflow', ASK_USER_TOOL])
+const STANDALONE = new Set(['subagent', 'workflow', 'new_conversation', ASK_USER_TOOL])
 
 /** 只有生产者明确要求内联展示、且结果中确有合法图片时，图片工具才独立成条。 */
 function carriesPresentedImages(item: TranscriptItem): boolean {

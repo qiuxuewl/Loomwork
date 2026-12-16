@@ -39,6 +39,8 @@ export function Fold(props: {
    * 双击中的两次单击各切换一次折叠，结果与双击前相同。
    */
   onHeadDblClick?: () => void
+  /** 标题行末尾的操作，位于状态词之后。按钮的点击不切换折叠：按钮自身是点击的激活目标。 */
+  trailing?: JSX.Element
   children: JSX.Element
 }) {
   /*
@@ -105,6 +107,7 @@ export function Fold(props: {
           <Show when={props.statusWord}>
             <span class="fold-word">{props.statusWord}</span>
           </Show>
+          {props.trailing}
         </span>
       </summary>
       <Show when={open()}>
