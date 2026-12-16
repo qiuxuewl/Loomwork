@@ -18,6 +18,11 @@ export interface FileCheckpoint {
   contentHash: string | null
   /** 撤回范围内最后一次成功写入之后的内容哈希；null 表示范围内没有成功的写入，或记录早于迁移 97。 */
   afterHash: string | null
+  /**
+   * 撤回范围内相邻两段之间，文件是否被文件工具之外的写入改动过（按记录顺序，后一段的原内容与前一段结束时的内容比较）：
+   * `none` 没有；`modified` 有；`unknown` 前一段没有写入后的记录，而后一段的原内容与前一段的原内容不同，无法判定是谁修改的。
+   */
+  outsideWrites: 'none' | 'modified' | 'unknown'
 }
 
 /**
@@ -72,11 +77,17 @@ export function recordFileWritten(store: Store, runId: RunId, path: string, sha2
 }
 
 /**
- * 撤回范围内每个路径最早的一条记录（撤回点之前该路径的内容），以及范围内写入时刻最晚的写入后哈希。按路径排序。
+ * 撤回范围内每个路径最早的一条记录（撤回点之前该路径的内容）、范围内写入时刻最晚的写入后哈希，
+ * 以及相邻两段之间的外部修改（`outsideWrites`）。按路径排序。
  *
  * 范围是整轮删除的 `runIds`，加上被截断的一轮（`cut`）中段号不小于注入点 seq 的记录。
  * 按记录时刻而不是按轮次 id 取最早：子 agent 的轮次在父轮之后创建，却可能先于父轮修改同一文件。
  * 同一毫秒内按插入顺序（rowid）。写入后哈希按写入时刻取最晚的一条，理由相同：父轮与子 agent 的轮次可以交替写入同一文件。
+ *
+ * 不要只比较当前内容与最晚的写入后哈希：用户在两段之间修改文件、模型在其上继续写入时，当前内容就是最晚的一次写入，
+ * 两段之间的修改只能由后一段的原内容与前一段结束时的内容不同看出。一段结束时的内容是它的写入后哈希；
+ * 没有写入后哈希的一段（写入失败，或记录早于迁移 97）按原内容未变处理。父轮与子 agent 交替写入同一文件时，
+ * 按记录顺序比较会把对方的写入判为外部修改：结果是该文件不还原，不会覆盖任何内容。
  */
 export function earliestCheckpoints(
   store: Store,
@@ -98,21 +109,41 @@ export function earliestCheckpoints(
        ORDER BY captured_at, rowid`,
     )
     .all(JSON.stringify(runIds), cut?.runId ?? '', cut?.seq ?? 0)
-  const byPath = new Map<string, FileCheckpoint & { writtenAt: number }>()
+  /** 每个路径的结果，与它最近一段结束时的内容（`end`）及该内容是否来自写入后的记录（`recorded`）。 */
+  const byPath = new Map<
+    string,
+    FileCheckpoint & { writtenAt: number; end: string | null; recorded: boolean }
+  >()
   for (const r of rows) {
-    const entry = byPath.get(r.path) ?? {
-      path: r.path,
-      contentHash: r.content_hash,
-      afterHash: null,
-      writtenAt: -1,
+    const entry = byPath.get(r.path)
+    if (!entry) {
+      byPath.set(r.path, {
+        path: r.path,
+        contentHash: r.content_hash,
+        afterHash: r.after_hash,
+        outsideWrites: 'none',
+        writtenAt: r.after_hash !== null ? (r.written_at ?? -1) : -1,
+        end: r.after_hash ?? r.content_hash,
+        recorded: r.after_hash !== null,
+      })
+      continue
+    }
+    if (r.content_hash !== entry.end && entry.outsideWrites !== 'modified') {
+      entry.outsideWrites = entry.recorded ? 'modified' : 'unknown'
     }
     if (r.after_hash !== null && r.written_at !== null && r.written_at >= entry.writtenAt) {
       entry.afterHash = r.after_hash
       entry.writtenAt = r.written_at
     }
-    byPath.set(r.path, entry)
+    entry.end = r.after_hash ?? r.content_hash
+    entry.recorded = r.after_hash !== null
   }
   return [...byPath.values()]
-    .map(({ path, contentHash, afterHash }) => ({ path, contentHash, afterHash }))
+    .map(({ path, contentHash, afterHash, outsideWrites }) => ({
+      path,
+      contentHash,
+      afterHash,
+      outsideWrites,
+    }))
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
 }

@@ -4,7 +4,9 @@
  * 只写回本会话的文件工具当初写过的路径（记录时已经过该次调用的路径判定），不按当前的权限模式重新判定：
  * 还原由用户发起，撤销的是模型在这些轮次中做过的写入，模式此后可能已经改变。
  * 只覆盖或删除内容仍是模型最后写入的文件（与 `afterHash` 相同）：不同时说明之后被用户、其他会话或命令修改过，
- * 该文件不还原，在结果中报告。没有写入后记录（`afterHash` 为 null）的文件同样不覆盖、不删除：无法判定它是否被修改过。
+ * 该文件不还原，在结果中报告。撤回范围内两段之间被外部修改过（`outsideWrites`）的文件同样不还原：最后一次写入建立在
+ * 外部修改之上时，当前内容等于最后一次写入，比较当前内容无法发现。没有写入后记录（`afterHash` 为 null）或无法判定两段之间
+ * 是否被修改的文件同样不覆盖、不删除。
  * 当前不存在的文件按原内容重建，已是原内容的文件不改动：两者都不会丢失任何内容。
  * 记录之后路径被换成链接（目录联接、符号链接）时拒绝该路径：此时写入或删除的是链接指向的其他位置。
  *
@@ -94,7 +96,7 @@ export function restoreFiles(
  * 写入检查以读写方式打开该文件：被其他程序独占或只读时在此失败，而不是在部分文件已写回之后失败。
  */
 function plan(entry: FileCheckpoint, read: (contentHash: string) => Uint8Array | null): Action {
-  const { path, contentHash, afterHash } = entry
+  const { path, contentHash, afterHash, outsideWrites } = entry
   assertSameLocation(path)
   const current = lstatSync(path, { throwIfNoEntry: false })
   if (current?.isSymbolicLink()) throw new RestoreSkip('路径已指向其他位置')
@@ -104,8 +106,10 @@ function plan(entry: FileCheckpoint, read: (contentHash: string) => Uint8Array |
   if (!current) return original ? { write: original } : null
   const now = contentHashOf(readFileSync(path))
   if (now === contentHash) return null
-  if (afterHash === null) throw new RestoreSkip('未记录写入后的内容')
-  if (now !== afterHash) throw new RestoreSkip('之后已被修改')
+  if (afterHash === null || outsideWrites === 'unknown') {
+    throw new RestoreSkip('未记录写入后的内容')
+  }
+  if (outsideWrites === 'modified' || now !== afterHash) throw new RestoreSkip('之后已被修改')
   closeSync(openSync(path, 'r+'))
   return original ? { write: original } : { unlink: true }
 }

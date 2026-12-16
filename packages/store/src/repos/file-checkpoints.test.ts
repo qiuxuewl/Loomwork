@@ -362,3 +362,46 @@ test('分叉复制写入后的内容哈希', async () => {
     close()
   }
 })
+
+/**
+ * 原始失败形状：用户在两轮模型写入之间修改了文件，撤回到第一轮之前时只比较当前内容与最后一次写入，两者一致，
+ * 用户在两轮之间写入的内容被原内容覆盖，响应报告全部还原成功。
+ */
+test('相邻两段之间的外部修改：后一段的原内容不是前一段写入后的内容时为 modified；前一段没有写入后记录时为 unknown', async () => {
+  const { store, content, ws, cv, close } = fresh()
+  try {
+    const outside = async (befores: (string | null)[], afters: (string | null)[]) => {
+      const t = await turn(store, cv.id, ws.id, '改')
+      const path = `/w/${crypto.randomUUID()}.txt`
+      for (const [i, before] of befores.entries()) {
+        if (i > 0) {
+          appendStep(store, {
+            runId: t.run,
+            seq: 10 + i,
+            kind: 'user',
+            content: '继续',
+            payload: { kind: 'user' } as never,
+          })
+        }
+        await clockPast(Date.now())
+        recordFileCheckpoint(store, content, t.run, path, before === null ? null : bytes(before))
+        const after = afters[i]
+        if (after !== null && after !== undefined)
+          recordFileWritten(store, t.run, path, sha256(after))
+      }
+      return earliestCheckpoints(store, [t.run]).find((c) => c.path === path)!.outsideWrites
+    }
+    // 首尾相接：每一段的原内容都是前一段写入后的内容。
+    expect(await outside(['a0', 'a1', 'a2'], ['a1', 'a2', 'a3'])).toBe('none')
+    // 第二段开始时文件已被改为 u：两段之间有外部修改。
+    expect(await outside(['a0', 'u', 'u2'], ['a1', 'u2', 'a3'])).toBe('modified')
+    // 第一段写入失败：文件仍是原内容，第二段的原内容与之相同。
+    expect(await outside(['a0', 'a0'], [null, 'a1'])).toBe('none')
+    // 第一段没有写入后记录（迁移 97 之前的记录）而第二段的原内容已不同：无法判定是谁修改的。
+    expect(await outside(['a0', 'a1'], [null, 'a2'])).toBe('unknown')
+    // 模型新建、之后被删除、再由模型新建：两段之间文件被删除，属于外部修改。
+    expect(await outside([null, null], ['n1', 'n2'])).toBe('modified')
+  } finally {
+    close()
+  }
+})

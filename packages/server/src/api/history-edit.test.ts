@@ -643,6 +643,49 @@ test('撤回并还原：有文件无法写入时返回 409 并列出路径，记
   }
 })
 
+/**
+ * 原始失败形状：用户在两轮模型写入之间手写了内容，第二轮在其上继续修改；撤回到第一轮之前时当前内容即最后一次写入，
+ * report.md 变回「初稿」，用户手写的内容丢失，响应为 { restored: 1, failed: [] }。
+ */
+test('撤回并还原：用户在两轮模型写入之间修改过的文件不覆盖，报告「之后已被修改」', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'qywork-rewind-between-')))
+  dirs.push(root)
+  const { store, content, ws, cv, post, close } = await setup(root)
+  const registry = new ToolRegistry()
+  registerBuiltinTools(registry)
+  const edit = async (from: string, to: string) => {
+    const ctx = toolContext(store, content, root, listRuns(store, cv.id).at(-1)!.id)
+    await registry.execute('read_file', { path: 'report.md' }, ctx)
+    const edits = [{ old_string: from, new_string: to }]
+    expect((await registry.execute('edit_file', { path: 'report.md', edits }, ctx)).status).toBe(
+      'success',
+    )
+  }
+  try {
+    await writeFile(join(root, 'report.md'), '初稿')
+    const first = await turn(store, cv.id, ws.id, '帮我润色 report.md')
+    await edit('初稿', '润色稿')
+    await writeFile(join(root, 'report.md'), '润色稿\n\n用户手写的内容')
+    await turn(store, cv.id, ws.id, '在末尾加一节总结')
+    await edit('用户手写的内容', '用户手写的内容\n\n## 总结')
+
+    const res = await post(`/api/conversations/${cv.id}/rewind`, {
+      messageId: first,
+      restoreFiles: true,
+    })
+    expect(res?.status).toBe(200)
+    expect(((await res?.json()) as { files: unknown }).files).toEqual({
+      restored: 0,
+      failed: [{ path: 'report.md', reason: '之后已被修改' }],
+    })
+    expect(await readFile(join(root, 'report.md'), 'utf8')).toBe(
+      '润色稿\n\n用户手写的内容\n\n## 总结',
+    )
+  } finally {
+    close()
+  }
+})
+
 /** 一条转入后台的任务的替身：`stop` 之后 `settled` 以没有回执兑现，与真实命令被停止时相同。 */
 function backgroundTask(runId: string, stepId: string) {
   const end = Promise.withResolvers<{ receipt: string | null; fileChanges: [] }>()

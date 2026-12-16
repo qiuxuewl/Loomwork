@@ -1,6 +1,7 @@
 /**
  * 覆盖 `checkpoints/restore.ts`：按检查点写回原内容、删除原本不存在的文件；只覆盖或删除仍是模型最后写入内容的文件，
- * 之后被修改或没有写入后记录的文件跳过并逐个报告；有目标无法写入时不改动任何文件；路径在记录之后被换成链接时拒绝。
+ * 之后被修改（含撤回范围内两段之间的外部修改）或没有写入后记录的文件跳过并逐个报告；有目标无法写入时不改动任何文件；
+ * 路径在记录之后被换成链接时拒绝。
  */
 
 import { afterEach, expect, test } from 'bun:test'
@@ -43,12 +44,32 @@ test('写回原内容、删除原本不存在的文件、重建被删除的文�
   writeFileSync(join(ws, 'unchanged.txt'), '原文未变')
   const outcome = restoreFiles(
     [
-      { path: join(ws, 'modified.txt'), contentHash: put('原文'), afterHash: wrote('模型改过') },
-      { path: join(ws, 'created.txt'), contentHash: null, afterHash: wrote('模型新建') },
-      { path: join(ws, 'gone', 'deep.txt'), contentHash: put('被删除前'), afterHash: wrote('x') },
-      { path: join(ws, 'never.txt'), contentHash: null, afterHash: null },
+      {
+        path: join(ws, 'modified.txt'),
+        contentHash: put('原文'),
+        afterHash: wrote('模型改过'),
+        outsideWrites: 'none',
+      },
+      {
+        path: join(ws, 'created.txt'),
+        contentHash: null,
+        afterHash: wrote('模型新建'),
+        outsideWrites: 'none',
+      },
+      {
+        path: join(ws, 'gone', 'deep.txt'),
+        contentHash: put('被删除前'),
+        afterHash: wrote('x'),
+        outsideWrites: 'none',
+      },
+      { path: join(ws, 'never.txt'), contentHash: null, afterHash: null, outsideWrites: 'none' },
       // 写入失败的一段：没有写入后的记录，文件仍是原内容。
-      { path: join(ws, 'unchanged.txt'), contentHash: put('原文未变'), afterHash: null },
+      {
+        path: join(ws, 'unchanged.txt'),
+        contentHash: put('原文未变'),
+        afterHash: null,
+        outsideWrites: 'none',
+      },
     ],
     read,
     ws,
@@ -73,10 +94,30 @@ test('当前内容不是模型最后写入的内容：不覆盖、不删除，�
   writeFileSync(join(ws, 'ok.txt'), '模型改过')
   const outcome = restoreFiles(
     [
-      { path: join(ws, 'edited.txt'), contentHash: put('原文'), afterHash: wrote('模型改过') },
-      { path: join(ws, 'legacy.txt'), contentHash: put('原文'), afterHash: null },
-      { path: join(ws, 'notes.md'), contentHash: null, afterHash: wrote('模型新建') },
-      { path: join(ws, 'ok.txt'), contentHash: put('原文'), afterHash: wrote('模型改过') },
+      {
+        path: join(ws, 'edited.txt'),
+        contentHash: put('原文'),
+        afterHash: wrote('模型改过'),
+        outsideWrites: 'none',
+      },
+      {
+        path: join(ws, 'legacy.txt'),
+        contentHash: put('原文'),
+        afterHash: null,
+        outsideWrites: 'none',
+      },
+      {
+        path: join(ws, 'notes.md'),
+        contentHash: null,
+        afterHash: wrote('模型新建'),
+        outsideWrites: 'none',
+      },
+      {
+        path: join(ws, 'ok.txt'),
+        contentHash: put('原文'),
+        afterHash: wrote('模型改过'),
+        outsideWrites: 'none',
+      },
     ],
     read,
     ws,
@@ -109,9 +150,20 @@ test('原内容缺失或路径现在是目录：跳过并报告，其余路径�
         path: join(ws, 'missing-blob.txt'),
         contentHash: 'sha256:不存在',
         afterHash: wrote('模型改过'),
+        outsideWrites: 'none',
       },
-      { path: join(ws, 'now-dir'), contentHash: null, afterHash: wrote('x') },
-      { path: join(ws, 'ok.txt'), contentHash: put('原文'), afterHash: wrote('模型改过') },
+      {
+        path: join(ws, 'now-dir'),
+        contentHash: null,
+        afterHash: wrote('x'),
+        outsideWrites: 'none',
+      },
+      {
+        path: join(ws, 'ok.txt'),
+        contentHash: put('原文'),
+        afterHash: wrote('模型改过'),
+        outsideWrites: 'none',
+      },
     ],
     read,
     ws,
@@ -141,12 +193,23 @@ test('有目标当前无法写入：不改动任何文件，返回无法写入�
   try {
     const outcome = restoreFiles(
       [
-        { path: join(ws, 'created.txt'), contentHash: null, afterHash: wrote('模型新建') },
-        { path: join(ws, 'ok.txt'), contentHash: put('原文'), afterHash: wrote('模型改过') },
+        {
+          path: join(ws, 'created.txt'),
+          contentHash: null,
+          afterHash: wrote('模型新建'),
+          outsideWrites: 'none',
+        },
+        {
+          path: join(ws, 'ok.txt'),
+          contentHash: put('原文'),
+          afterHash: wrote('模型改过'),
+          outsideWrites: 'none',
+        },
         {
           path: join(ws, 'readonly.txt'),
           contentHash: put('只读原文'),
           afterHash: wrote('模型改过'),
+          outsideWrites: 'none',
         },
       ],
       read,
@@ -176,8 +239,14 @@ test('记录之后所在目录被换成链接：拒绝该路径，链接指向�
         path: join(ws, 'sub', 'victim.txt'),
         contentHash: null,
         afterHash: wrote('工作区外的文件'),
+        outsideWrites: 'none',
       },
-      { path: join(ws, 'sub', 'new.txt'), contentHash: put('x'), afterHash: wrote('y') },
+      {
+        path: join(ws, 'sub', 'new.txt'),
+        contentHash: put('x'),
+        afterHash: wrote('y'),
+        outsideWrites: 'none',
+      },
     ],
     read,
     ws,
@@ -194,4 +263,52 @@ test('记录之后所在目录被换成链接：拒绝该路径，链接指向�
   })
   expect(readFileSync(join(outside, 'victim.txt'), 'utf8')).toBe('工作区外的文件')
   expect(existsSync(join(outside, 'new.txt'))).toBe(false)
+})
+
+/**
+ * 原始失败形状：用户在两轮模型写入之间修改了文件，第二轮在用户的内容上继续写入；撤回到第一轮之前时当前内容即最后一次写入，
+ * 用户在两轮之间写入的内容被原内容覆盖，响应报告全部还原成功。
+ */
+test('撤回范围内两段之间有外部修改或无法判定：当前内容即使是最后一次写入也不覆盖、不删除', async () => {
+  const ws = await root()
+  writeFileSync(join(ws, 'between.md'), '模型第二轮写入')
+  writeFileSync(join(ws, 'unknown.md'), '模型第二轮写入')
+  writeFileSync(join(ws, 'created.md'), '模型第二轮写入')
+  const outcome = restoreFiles(
+    [
+      {
+        path: join(ws, 'between.md'),
+        contentHash: put('初稿'),
+        afterHash: wrote('模型第二轮写入'),
+        outsideWrites: 'modified',
+      },
+      {
+        path: join(ws, 'created.md'),
+        contentHash: null,
+        afterHash: wrote('模型第二轮写入'),
+        outsideWrites: 'modified',
+      },
+      {
+        path: join(ws, 'unknown.md'),
+        contentHash: put('初稿'),
+        afterHash: wrote('模型第二轮写入'),
+        outsideWrites: 'unknown',
+      },
+    ],
+    read,
+    ws,
+  )
+  expect(outcome).toEqual({
+    ok: true,
+    report: {
+      restored: 0,
+      failed: [
+        { path: 'between.md', reason: '之后已被修改' },
+        { path: 'created.md', reason: '之后已被修改' },
+        { path: 'unknown.md', reason: '未记录写入后的内容' },
+      ],
+    },
+  })
+  expect(readFileSync(join(ws, 'between.md'), 'utf8')).toBe('模型第二轮写入')
+  expect(readFileSync(join(ws, 'created.md'), 'utf8')).toBe('模型第二轮写入')
 })
