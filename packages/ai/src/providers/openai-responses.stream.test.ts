@@ -442,7 +442,7 @@ test('MiMo Responses 回传完整历史思考、标准工具 JSON 及官方输�
   })
   expect(lastBody).not.toHaveProperty('reasoning')
   expect(lastBody).not.toHaveProperty('prompt_cache_key')
-  expect(lastBody.tools?.[0]?.strict).toBeUndefined()
+  expect(lastBody.tools?.[0]?.strict).toBe(false)
   expect(events.find((e) => e.type === 'tool_calls')).toMatchObject({
     calls: [{ name: 'get_weather', arguments: { city: '北京' } }],
   })

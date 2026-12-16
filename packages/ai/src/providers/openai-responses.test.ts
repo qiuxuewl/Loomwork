@@ -316,6 +316,7 @@ describe('工具定义是扁平的', () => {
       name: 'a_tool',
       description: 'a',
       parameters: { type: 'object' },
+      strict: false,
     })
     expect('function' in out[0]!).toBe(false)
   })
@@ -328,6 +329,51 @@ describe('工具定义是扁平的', () => {
       strict: false,
     }
     expect(buildTools([tool])[0]).toMatchObject({ strict: false, parameters: tool.parameters })
+  })
+
+  /**
+   * 原始失败形状：未收录的型号按 `native` 发送，可选参数不在 `required` 中、不可为 null，而定义省略 `strict`；
+   * 接口按严格模式校验，要求填写全部参数，可选参数只能以空串或任取一个枚举值填写，工具随之以参数错误拒绝。
+   */
+  test('native 形状的工具显式声明 strict: false，参数原样发送', () => {
+    const tool = {
+      name: 'write_todos',
+      description: '提交待办',
+      parameters: {
+        type: 'object',
+        properties: { content: { type: 'string' }, blocker: { type: 'string' } },
+        required: ['content'],
+        additionalProperties: false,
+      },
+      strict: true,
+    }
+    expect(buildTools([tool], 'native')[0]).toEqual({
+      type: 'function',
+      name: 'write_todos',
+      description: '提交待办',
+      parameters: tool.parameters,
+      strict: false,
+    })
+  })
+
+  test('openai_strict 形状的工具声明 strict: true，参数改写为严格形状', () => {
+    const tool = {
+      name: 'write_todos',
+      description: '提交待办',
+      parameters: {
+        type: 'object',
+        properties: { content: { type: 'string' }, blocker: { type: 'string' } },
+        required: ['content'],
+        additionalProperties: false,
+      },
+      strict: true,
+    }
+    const out = buildTools([tool], 'openai_strict')[0] as {
+      strict: boolean
+      parameters: { required: string[] }
+    }
+    expect(out.strict).toBe(true)
+    expect(out.parameters.required).toEqual(['content', 'blocker'])
   })
 
   /** 工具渲染在前缀的最前面，顺序变化会使整段缓存失效。 */

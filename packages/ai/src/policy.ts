@@ -192,7 +192,8 @@ export function wireToolsForVariant(
     ? 'openai_strict'
     : 'native'
   if (variant.startsWith('openai_responses:')) {
-    // Responses 可能将省略 strict 的定义转为严格模式；空属性的按需工具须显式退出，否则可能只允许 {}。
+    // Responses 把省略 strict 的定义按严格模式校验，要求填写全部参数。不要在 false 时省略该键：未改写为严格形状的
+    // 参数（可选参数不在 required 中、不可为 null）按严格模式校验时，模型只能以空串或任取一个枚举值填写可选参数。
     return sorted.map((t) => {
       const strict = sendsStrict(t, mode)
       return {
@@ -200,7 +201,7 @@ export function wireToolsForVariant(
         name: t.name,
         description: t.description,
         parameters: strict ? strictify(t.parameters) : t.parameters,
-        ...(strict || t.strict === false ? { strict } : {}),
+        strict,
       }
     })
   }

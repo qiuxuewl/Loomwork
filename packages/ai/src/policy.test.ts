@@ -339,11 +339,22 @@ describe('协议感知估算 estimateSchemasForSpec 与 estimateRequestForSpec',
 
     expect(respStrict).toBeGreaterThan(respNative)
     expect(chatStrict).toBeGreaterThan(chatNative)
-    expect(chatNative).toBeGreaterThan(respNative)
     expect(chatStrict).toBeGreaterThan(respStrict)
 
     // 逐协议核对与适配器实际序列化 JSON 的 estimateJson 一致。
     const sorted = [...sampleTools].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    expect(respNative).toBe(
+      estimateJson(
+        sorted.map((t) => ({
+          type: 'function',
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+          strict: false,
+        })),
+        d,
+      ),
+    )
     expect(anthropicEst).toBe(
       estimateJson(
         sorted.map((t) => ({
