@@ -502,8 +502,9 @@ MCP 一条的现象最值得记录：一个只提供 `resources`、不提供 `to
 
 因此 `classifyCapacityRejection()` 是一个窄判定，宁可漏判也不误判：
 
-- 只识别 400 / 413 / 422；429 即使消息中带 context 也不计入，5xx 同样不计入
-  （服务端故障时压缩无效）
+- 只识别 400 / 413 / 422 与 5xx；429 即使消息中带 context 也不计入。5xx 只按原生容量码识别：
+  代理把上游的 400 包装为 5xx 时原生容量码随正文保留，不识别时同一份超限的请求被不设上限地重发（26.3）、不触发压缩；
+  服务端故障的说明可能含相同的措辞，因此 5xx 不按消息匹配
 - 命中 provider 原生容量码，或消息强匹配；强匹配的**第一项条件是「输入轴」**：
   消息中必须出现 context / prompt / input token，`max_tokens must be ≤ 8192` 不包含其中任何一个
 - 泛化的 `invalid_request_error` 只作日志记录，**不作判据**
@@ -1050,7 +1051,9 @@ Bun 的 fetch 自带 300 秒 socket 空闲超时（`BUN_CONFIG_HTTP_IDLE_TIMEOUT
 恢复执行优先于缓存命中。实测（2026-12-08，一个第三方接口）：同一会话在 33 轮后连续 13 分钟返回
 `Upstream service temporarily unavailable`（HTTP 200 的流内错误），新建会话换键后恢复正常。
 408 与 5xx（含 504、520–524；501、505 不会自行恢复，归为 `invalid_request`）按状态码归为 `provider_unavailable`，
-不依据正文措辞；HTTP 200 而正文是 JSON 错误、无法细分类别时同样归为该码，`code` 为 0 或 `ok` 一类的成功信封不计入。这些失败的重发同样更换键。
+不依据正文措辞。例外是正文写明额度用尽，或带只在客户端错误中使用的错误码（`invalid_api_key`、`authentication_error`、
+`permission_error`、`model_not_found`、`not_found_error`、`invalid_request_error`）：代理把上游的 4xx 包装为 5xx，
+按状态码归为暂时故障时同一个拒绝被不设上限地重发（26.3），因此按正文归类。HTTP 200 而正文是 JSON 错误、无法细分类别时同样归为该码，`code` 为 0 或 `ok` 一类的成功信封不计入。这些失败的重发同样更换键。
 
 ### 26.3 暂时故障不设重发次数上限
 

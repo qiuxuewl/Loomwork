@@ -781,6 +781,89 @@ describe('按用户的下一步动作分类', () => {
     }
   })
 
+  /**
+   * 原始失败形状：代理把上游的鉴权失败、型号不存在、额度用尽与上下文超限包装为 5xx，四种情形都归为可重发的
+   * `provider_unavailable`。暂时故障不设重发次数上限，本轮持续重发同一个被拒绝的请求，上下文超限也不触发压缩。
+   * 四种协议的适配器经本机端点发送真实请求。
+   */
+  test('5xx 的正文写明客户端错误、额度用尽或原生容量码时按正文归类，四种协议一致', async () => {
+    const cases: [number, unknown, string][] = [
+      [
+        500,
+        {
+          error: {
+            message: 'Incorrect API key provided',
+            type: 'invalid_request_error',
+            code: 'invalid_api_key',
+          },
+        },
+        'auth_failed',
+      ],
+      [502, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }, 'auth_failed'],
+      [503, { error: { message: '模型 model-x 不存在', type: 'upstream_error', code: 'model_not_found' } }, 'model_not_found'],
+      [500, { type: 'error', error: { type: 'not_found_error', message: 'model: model-x' } }, 'model_not_found'],
+      [500, { error: { message: '余额不足，请充值后重试', type: 'upstream_error' } }, 'insufficient_quota'],
+      [
+        502,
+        {
+          error: {
+            message:
+              "This model's maximum context length is 128000 tokens. However, your messages resulted in 213000 tokens.",
+            type: 'invalid_request_error',
+            code: 'context_length_exceeded',
+          },
+        },
+        'context_overflow',
+      ],
+    ]
+    for (const [status, body, code] of cases) {
+      for (const [kind, err] of await failuresOf(status, JSON.stringify(body), 'application/json')) {
+        expect([kind, status, err.code]).toEqual([kind, status, code])
+        expect(err.capacity !== undefined).toBe(code === 'context_overflow')
+      }
+    }
+  })
+
+  /** 网关与服务端的真实故障仍是暂时故障：正文只有故障说明、没有写明客户端错误的错误码。 */
+  test('网关故障、过载、限流与连接重置仍归为可重发的码', async () => {
+    const nginx502 =
+      '<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n'
+    const cases: [number, string, string][] = [
+      [502, nginx502, 'provider_unavailable'],
+      [503, '<html><head><title>503 Service Temporarily Unavailable</title></head></html>', 'provider_unavailable'],
+      [504, '<html><head><title>504 Gateway Time-out</title></head></html>', 'provider_unavailable'],
+      [
+        522,
+        '<!DOCTYPE html><html><head><title>api.example.com | 522: Connection timed out</title></head></html>',
+        'provider_unavailable',
+      ],
+      [
+        529,
+        '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
+        'provider_unavailable',
+      ],
+      [
+        500,
+        '{"error":{"message":"The server had an error while processing your request.","type":"server_error"}}',
+        'provider_unavailable',
+      ],
+      [
+        429,
+        '{"error":{"message":"Rate limit reached for requests","type":"requests","code":"rate_limit_exceeded"}}',
+        'rate_limited',
+      ],
+    ]
+    for (const [status, body, code] of cases) {
+      for (const [kind, err] of await failuresOf(status, body)) {
+        expect([kind, status, err.code]).toEqual([kind, status, code])
+      }
+    }
+    expect(
+      classifyProviderError(P, transport('ECONNRESET', 'The socket connection was closed unexpectedly.'))
+        .code,
+    ).toBe('network_error')
+  })
+
   /** 原始失败形状：501 与 505 按「全部 5xx」归为可重发的 `provider_unavailable`，同一份请求重发得到同一答复。 */
   test('501 与 505 归为不重发的 invalid_request，四种协议一致', async () => {
     for (const [status, body] of [

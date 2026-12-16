@@ -1,7 +1,7 @@
 /**
  * 上下文容量拒绝的**窄**分类。
  *
- * **只认定真实的 4xx + provider 原生容量码，或带 token 数的强匹配消息。**
+ * **只认定 4xx + provider 原生容量码或带 token 数的强匹配消息，以及 5xx + 原生容量码。**
  * 泛化的 `invalid_request_error` 与输出 token 的参数校验一律不认定为输入容量问题。
  *
  * 判定范围必须窄：判定过宽时，普通的参数校验错误会被报告为上下文超限，
@@ -21,10 +21,10 @@ const CAPACITY_CODES: ReadonlySet<string> = new Set([
 ])
 
 /**
- * 只认定以下三个状态码。
+ * 按原生容量码或消息匹配认定的状态码。401/403/404/429 即使消息含 "context" 也不是容量问题。
  *
- * 401/403/404/429 即使消息含 "context" 也不是容量问题；5xx 同样不是：
- * 5xx 是服务端故障，压缩无法解决。
+ * 5xx 只按原生容量码认定（`classifyCapacityRejection`）：代理把上游的 400 包装为 5xx 时原生容量码随正文保留，
+ * 不认定时同一份超限的请求被不设上限地重发、不触发压缩；服务端故障的说明可能含相同的措辞，因此不按消息匹配。
  */
 const CAPACITY_STATUS: ReadonlySet<number> = new Set([400, 413, 422])
 
@@ -56,12 +56,14 @@ export interface CapacityRejection {
 /**
  * 仅在**证据充分**时返回容量事实，否则返回 null，由调用方进入通用失败路径。
  *
- * 判定链：状态码在白名单 → 有原生容量码 **或** 消息强匹配 → 提取自报数字。流内错误事件见 `classifyStreamCapacity`。
+ * 判定链：状态码在白名单 → 有原生容量码 **或** 消息强匹配 → 提取自报数字；5xx 只认原生容量码。流内错误事件见 `classifyStreamCapacity`。
  */
 export function classifyCapacityRejection(err: unknown): CapacityRejection | null {
   const status = statusOf(err)
   if (status === null) return null
-  return capacityOf(status, err, payloadsOf(err))
+  const byMessage = CAPACITY_STATUS.has(status)
+  if (!byMessage && status < 500) return null
+  return capacityOf(status, err, payloadsOf(err), byMessage)
 }
 
 /**
@@ -73,16 +75,18 @@ export function classifyStreamCapacity(event: Record<string, unknown>): Capacity
   return capacityOf(null, event, [event])
 }
 
+/** `byMessage` 为假时只按原生容量码认定，消息匹配不作为证据（5xx，见 `CAPACITY_STATUS`）。 */
 function capacityOf(
   status: number | null,
   err: unknown,
   payloads: unknown[],
+  byMessage = true,
 ): CapacityRejection | null {
   const codes = codesOf(err, payloads)
   const nativeCode = codes.find((c) => CAPACITY_CODES.has(c)) ?? null
 
   const text = messageTextOf(err, payloads)
-  const strong = isStrongCapacityMessage(text)
+  const strong = byMessage && isStrongCapacityMessage(text)
 
   // 两项证据均不存在：不是容量问题。
   if (nativeCode === null && !strong) return null
@@ -115,7 +119,7 @@ function statusOf(err: unknown): number | null {
   const res = e.response as Record<string, unknown> | undefined
   if (res) candidates.push(res.status, res.statusCode)
   for (const v of candidates) {
-    if (typeof v === 'number' && CAPACITY_STATUS.has(v)) return v
+    if (typeof v === 'number' && v >= 100 && v < 600) return v
   }
   return null
 }

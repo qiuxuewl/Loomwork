@@ -731,11 +731,12 @@ function classify(
   }
 
   // 错误码先于状态码：智谱、可灵、火山方舟以 429 同时报告限流与欠费，百炼以 400 报告欠费。
+  const bodies = [parsedBody(errorBody), err]
   const code =
     status === undefined
       ? null
-      : (upstreamFailureCode(vendor, [parsedBody(errorBody), err], message) ??
-        httpFailureCode(status, err, message))
+      : (upstreamFailureCode(vendor, bodies, message) ??
+        httpFailureCode(status, err, message, bodies))
   if (code) return build(code)
 
   const transport = classifyTransport(err)
@@ -787,10 +788,16 @@ function failureCodeValue(code: unknown): boolean {
 
 /**
  * HTTP 失败按状态码与原文得到的失败码，对话请求（`classify`）与生成请求（`media/http.ts`）共用；正文中已收录的错误码由调用方
- * 先按 `upstreamFailureCode` 判定。`error` 是接口的错误对象，`message` 是对端原文。本表未列出的 4xx 返回 null，由调用方按自身的判据归类：
+ * 先按 `upstreamFailureCode` 判定。`error` 是接口的错误对象，`message` 是对端原文，`bodies` 是读取错误码的正文或错误对象
+ * （`clientErrorCode`），缺省为 `error`。本表未列出的 4xx 返回 null，由调用方按自身的判据归类：
  * 对话请求归为传输层失败或 `internal_error`，生成请求归为请求被拒绝。上下文超限与技能拒绝由 `classify` 在本函数之前判定，不在本表中。
  */
-export function httpFailureCode(status: number, error: unknown, message: string): ErrorCode | null {
+export function httpFailureCode(
+  status: number,
+  error: unknown,
+  message: string,
+  bodies: readonly unknown[] = [error],
+): ErrorCode | null {
   switch (status) {
     case 401:
       return looksUnconfigured(error) ? 'no_api_key' : 'auth_failed'
@@ -837,8 +844,36 @@ export function httpFailureCode(status: number, error: unknown, message: string)
     default:
       // 408 与其余 5xx（含网关的 504、CDN 的 520–524）按状态码归为暂时不可用。不要交给传输层的文案匹配：
       // 同一个 504，正文写作「Gateway Timeout」时匹配为超时，写作「Gateway Time-out」时归为不重发的 `internal_error`。
-      return status === 408 || status >= 500 ? 'provider_unavailable' : null
+      // 正文写明额度用尽或客户端错误时先于状态码判定：代理把上游的 4xx 包装为 5xx，按状态码归为暂时不可用时，
+      // 同一个拒绝被不设次数上限地重发。
+      if (status !== 408 && status < 500) return null
+      if (quotaExhausted(message)) return 'insufficient_quota'
+      return clientErrorCode(bodies) ?? 'provider_unavailable'
   }
+}
+
+/**
+ * 只在客户端错误中使用的错误码与错误类型（OpenAI 的 `error.code`、Anthropic 的 `error.type`）。只用于 408 与 5xx
+ * （`httpFailureCode`）：4xx 的状态码已给出同一类别，且生成请求查询阶段的 404 `not_found_error` 是任务不存在，不是型号不存在。
+ * 不要加入服务端故障也使用的取值（`api_error`、`server_error`、`overloaded_error`），也不要按原文匹配：
+ * 网关故障的说明可能含「authentication」等词，那是代理一侧的暂时故障。
+ */
+const CLIENT_ERROR_CODES: ReadonlyMap<string, ErrorCode> = new Map([
+  ['invalid_api_key', 'auth_failed'],
+  ['authentication_error', 'auth_failed'],
+  ['permission_error', 'auth_failed'],
+  ['model_not_found', 'model_not_found'],
+  ['not_found_error', 'model_not_found'],
+  ['invalid_request_error', 'invalid_request'],
+])
+
+/** 正文或错误对象中第一个写明为客户端错误的错误码（`codesOf` 的次序）对应的失败码；没有时为 null。 */
+function clientErrorCode(bodies: readonly unknown[]): ErrorCode | null {
+  for (const code of bodies.flatMap(codesOf)) {
+    const verdict = CLIENT_ERROR_CODES.get(code.toLowerCase())
+    if (verdict) return verdict
+  }
+  return null
 }
 
 /**

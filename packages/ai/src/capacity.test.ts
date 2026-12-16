@@ -124,11 +124,19 @@ describe('必须判定为否的情况', () => {
     expect(r).toBeNull()
   })
 
-  test('5xx 不认定：服务端故障无法通过压缩解决', () => {
-    const r = classifyCapacityRejection(
-      apiError({ status: 500, message: 'prompt is too long', body: { code: 'prompt_too_long' } }),
+  /**
+   * 原始失败形状：代理把上游的上下文超限（400 + 原生容量码）包装为 5xx，判为服务端故障后不触发压缩，
+   * 同一份超限的请求被不设上限地重发。只凭消息匹配时 5xx 仍不认定：服务端故障的说明可能含相同的措辞。
+   */
+  test('5xx 只按原生容量码认定，不按消息匹配', () => {
+    const coded = classifyCapacityRejection(
+      apiError({ status: 502, message: 'prompt is too long', body: { code: 'prompt_too_long' } }),
     )
-    expect(r).toBeNull()
+    expect(coded).toMatchObject({ status: 502, matchSource: 'provider_code' })
+    const worded = classifyCapacityRejection(
+      apiError({ status: 500, message: 'prompt is too long: 213000 tokens > 200000 maximum' }),
+    )
+    expect(worded).toBeNull()
   })
 
   test('没有输入轴词汇时，即使含 exceed/limit 也判定为否', () => {
