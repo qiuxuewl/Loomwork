@@ -8,6 +8,7 @@
  * **安全检查依靠清单校验，不依靠确认弹窗。** 本产品只有 `auto` / `full` 两种权限模式，
  * 没有「逐次询问」模式；执行到本工具即视为同意。因此格式不正确时必须立即拒绝，且不写入磁盘：
  * 清单中无法识别的 `permissionEffect`、声明了工具却未声明相应权限，都在安装前拦截。
+ * `auto` 下另拒绝声明 `process:exec` 的清单（`server` 的 `plugin-port.ts`）：该权限使插件的子进程不经命令判定。
  *
  * **安装的是快照。** 安装即整目录复制。之后修改工作区中的源码不影响已安装的副本，修改后需重新安装，
  * 新版本同样先经过清单校验。
@@ -85,7 +86,7 @@ export const installPluginTool: ToolSpec = {
 
     // 复制由端口执行：端口在安装前会再次读取清单，因为 inspect 与安装之间相隔模型的若干步骤，
     // 目录内容可能已与 inspect 时不同。
-    const done = await port.install(dir, { replace })
+    const done = await port.install(dir, { replace, unrestricted: ctx.unrestrictedPaths === true })
     if (!done.ok) {
       return { status: 'failure' as const, message: done.error ?? '安装失败' }
     }

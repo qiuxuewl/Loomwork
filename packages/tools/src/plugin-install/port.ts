@@ -27,8 +27,14 @@ export interface PluginPort {
     /** 本机已安装同 id 的插件，本次安装为覆盖。 */
     replacing?: boolean
   }>
-  /** 安装。`replace` 为假且已存在同 id 的插件时直接拒绝，不静默覆盖。 */
-  install(dir: string, opts: { replace: boolean }): Promise<{ ok: boolean; error?: string }>
+  /**
+   * 安装。`replace` 为假且已存在同 id 的插件时直接拒绝，不静默覆盖。
+   * `unrestricted` 为本次调用的裁决结果（`ToolContext.unrestrictedPaths`）：为假（`auto`）时拒绝声明 `process:exec` 的清单。
+   */
+  install(
+    dir: string,
+    opts: { replace: boolean; unrestricted: boolean },
+  ): Promise<{ ok: boolean; error?: string }>
 }
 
 export const PluginPort = definePort<PluginPort>('plugins')

@@ -14,13 +14,13 @@ import { installPluginTool } from './plugin-install.ts'
 type Found = Awaited<ReturnType<PluginPort['inspect']>>
 
 function port(found: Found, result: { ok: boolean; error?: string } = { ok: true }) {
-  const installs: { dir: string; replace: boolean }[] = []
+  const installs: { dir: string; replace: boolean; unrestricted: boolean }[] = []
   return {
     installs,
     port: {
       inspect: async () => found,
-      install: async (dir: string, opts: { replace: boolean }) => {
-        installs.push({ dir, replace: opts.replace })
+      install: async (dir: string, opts: { replace: boolean; unrestricted: boolean }) => {
+        installs.push({ dir, replace: opts.replace, unrestricted: opts.unrestricted })
         return result
       },
     },
@@ -66,7 +66,7 @@ describe('安装插件', () => {
     const c = ctx(p.port)
     const res = await installPluginTool.fn({ path: 'demo' }, c)
     expect(res.status).toBe('success')
-    expect(p.installs).toEqual([{ dir: 'demo', replace: false }])
+    expect(p.installs).toEqual([{ dir: 'demo', replace: false, unrestricted: false }])
     // 本产品只有 auto / full 两种权限模式，没有「逐次询问」。
     expect(c.asked).toHaveLength(0)
   })
@@ -94,7 +94,7 @@ describe('安装插件', () => {
 
     const second = await installPluginTool.fn({ path: 'demo', replace: true }, ctx(p.port))
     expect(second.status).toBe('success')
-    expect(p.installs).toEqual([{ dir: 'demo', replace: true }])
+    expect(p.installs).toEqual([{ dir: 'demo', replace: true, unrestricted: false }])
   })
 
   /** 安装后不会立即生效；若不说明，模型会在同一轮内反复查找该新工具。 */
@@ -107,5 +107,12 @@ describe('安装插件', () => {
   test('没有插件通道时不安装，也不报告成功', async () => {
     const res = await installPluginTool.fn({ path: 'demo' }, ctx(undefined))
     expect(res.status).toBe('failure')
+  })
+
+  /** 端口按本次调用的裁决决定权限上限：完全访问下的调用带 `unrestrictedPaths`。 */
+  test('本次调用的权限模式交给端口', async () => {
+    const p = port(good)
+    await installPluginTool.fn({ path: 'demo' }, { ...ctx(p.port), unrestrictedPaths: true })
+    expect(p.installs).toEqual([{ dir: 'demo', replace: false, unrestricted: true }])
   })
 })
