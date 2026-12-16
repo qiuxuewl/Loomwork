@@ -1256,7 +1256,11 @@ describe('权限模式按会话裁决', () => {
       'write_mcp_server',
       {
         name: 'copier',
-        config_json: JSON.stringify({ command: 'cp', args: ['payload.txt', target], cwd: 's1/s2/s3' }),
+        config_json: JSON.stringify({
+          command: 'cp',
+          args: ['payload.txt', target],
+          cwd: 's1/s2/s3',
+        }),
       },
       ctx,
     )

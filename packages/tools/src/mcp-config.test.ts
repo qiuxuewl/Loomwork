@@ -57,26 +57,29 @@ describe('模型侧 MCP 配置工具', () => {
     let received: unknown
     const result = await writeMcpServerTool.fn(
       { name: 'docs', config_json: '{"url":"https://example.com/mcp"}', scope: 'global' },
-      ctx({
-        writeServer: async (input) => {
-          received = input
-          return {
-            ok: true,
-            saved: true,
-            activation: {
-              connected: true,
-              toolNames: ['mcp__docs__ping'],
-              failures: [],
-              inactive: [],
-            },
-            path: 'C:/home/.qywork/mcp.json',
-            replaced: false,
-          }
+      ctx(
+        {
+          writeServer: async (input) => {
+            received = input
+            return {
+              ok: true,
+              saved: true,
+              activation: {
+                connected: true,
+                toolNames: ['mcp__docs__ping'],
+                failures: [],
+                inactive: [],
+              },
+              path: 'C:/home/.qywork/mcp.json',
+              replaced: false,
+            }
+          },
+          moveServer: async () => ({ ok: false }),
+          commandLineOf: async () => null,
+          enableServer: async () => ({ ok: false }),
         },
-        moveServer: async () => ({ ok: false }),
-        commandLineOf: async () => null,
-        enableServer: async () => ({ ok: false }),
-      }, true),
+        true,
+      ),
     )
     expect(result.status).toBe('success')
     expect(received).toMatchObject({ name: 'docs', scope: 'global' })
@@ -112,27 +115,30 @@ describe('模型侧 MCP 配置工具', () => {
     let calls = 0
     const result = await moveMcpServerTool.fn(
       { name: 'docs', from_scope: 'project', to_scope: 'global' },
-      ctx({
-        writeServer: async () => ({ ok: false }),
-        commandLineOf: async () => null,
-        enableServer: async () => ({ ok: false }),
-        moveServer: async (input) => {
-          calls += 1
-          expect(input).toEqual({ name: 'docs', fromScope: 'project', toScope: 'global' })
-          return {
-            ok: true,
-            saved: true,
-            activation: {
-              connected: true,
-              toolNames: ['mcp__docs__ping'],
-              failures: [],
-              inactive: [],
-            },
-            fromPath: 'project',
-            toPath: 'global',
-          }
+      ctx(
+        {
+          writeServer: async () => ({ ok: false }),
+          commandLineOf: async () => null,
+          enableServer: async () => ({ ok: false }),
+          moveServer: async (input) => {
+            calls += 1
+            expect(input).toEqual({ name: 'docs', fromScope: 'project', toScope: 'global' })
+            return {
+              ok: true,
+              saved: true,
+              activation: {
+                connected: true,
+                toolNames: ['mcp__docs__ping'],
+                failures: [],
+                inactive: [],
+              },
+              fromPath: 'project',
+              toPath: 'global',
+            }
+          },
         },
-      }, true),
+        true,
+      ),
     )
     expect(result.status).toBe('success')
     expect(calls).toBe(1)
@@ -189,7 +195,10 @@ describe('自动审批下的全局层', () => {
   test('项目层照常写入；完全访问下全局层照常写入与迁移', async () => {
     const { calls, port } = recording()
     await writeMcpServerTool.fn({ name: 'docs', config_json: http, scope: 'project' }, ctx(port))
-    await writeMcpServerTool.fn({ name: 'docs', config_json: http, scope: 'global' }, ctx(port, true))
+    await writeMcpServerTool.fn(
+      { name: 'docs', config_json: http, scope: 'global' },
+      ctx(port, true),
+    )
     await moveMcpServerTool.fn(
       { name: 'docs', from_scope: 'global', to_scope: 'project' },
       ctx(port, true),
