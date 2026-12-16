@@ -175,7 +175,15 @@ export interface ServeOptions {
   lanHost?: string
   /** 浏览器动作之后等待页面静默的两个上限，毫秒。缺省为 `NETWORK_IDLE_MS` 与 `SETTLE_CEILING_MS`，仅用于回归测试。 */
   browserSettle?: { networkIdleMs?: number; ceilingMs?: number }
+  /** `/stream` 连接完成握手的截止时间，毫秒。缺省为 `HELLO_DEADLINE_MS`，仅用于回归测试。 */
+  helloTimeoutMs?: number
 }
+
+/**
+ * `/stream` 连接须在此时长内通过 hello 握手，到期仍未通过时以 1008 关闭。
+ * 不要改为依赖 WebSocket 的空闲超时：它按 ping 的应答重新计时，标准客户端自动应答 ping，不发送 hello 的连接不会因空闲而关闭。
+ */
+const HELLO_DEADLINE_MS = 10_000
 
 /** 首次运行时创建的工作区名称。已写入磁盘的目录名是历史事实，不要修改（D2）。 */
 const DEFAULT_WORKSPACE_NAME = '默认工作区'
@@ -450,6 +458,8 @@ export function serve(opts: ServeOptions) {
   }
 
   const unsubscribers = new Map<string, () => void>()
+  /** `/stream` 连接的握手截止计时器，按连接 id 登记，连接关闭时清除。 */
+  const helloDeadlines = new Map<string, ReturnType<typeof setTimeout>>()
 
   const origin = cloudOrigin()
   const cloud = origin
@@ -779,7 +789,7 @@ export function serve(opts: ServeOptions) {
         /*
          * 令牌在 hello 帧中校验（`handshake.ts`），不在升级时校验：浏览器无法读取升级被拒的状态码，
          * 客户端只能观察到连接关闭，因此无限重连，用户无法得知原因。hello 通过之前，该连接不订阅事件，
-         * 指令一律忽略（`commands.ts`）；不发送 hello 的连接由空闲超时关闭。
+         * 指令一律忽略（`commands.ts`）；未在 `HELLO_DEADLINE_MS` 内通过 hello 的连接由 `open` 中的计时器关闭。
          */
         const ok = srv.upgrade(req, {
           data: {
@@ -998,11 +1008,18 @@ export function serve(opts: ServeOptions) {
           return
         }
         if (ws.data.scope === 'device') lan.attach(ws)
+        helloDeadlines.set(
+          ws.data.id,
+          setTimeout(() => {
+            if (!ws.data.authed) ws.close(1008, 'hello timeout')
+          }, opts.helloTimeoutMs ?? HELLO_DEADLINE_MS),
+        )
         log.info('ws', 'open', { id: ws.data.id, origin: ws.data.origin })
       },
       /*
        * 关闭码与原因是判断哪一端先断开的唯一依据：1000/1001 是对端正常关闭，1006 是未收到
-       * 关闭帧（对端进程已退出或连接被中断），1008 是本端握手拒绝，1013 是本端因发送缓冲超过上限
+       * 关闭帧（对端进程已退出或连接被中断），1008 是本端握手拒绝或握手超时（原因分别为 `unauthorized` 与
+       * `hello timeout`），1013 是本端因发送缓冲超过上限
        * 而关闭（`handshake.ts` 的 `sendOrClose`）。时长用于区分
        * 「连接后立即断开」与「连接数小时后断开」。
        */
@@ -1025,6 +1042,8 @@ export function serve(opts: ServeOptions) {
           else desktopBridge?.close(ws)
           return
         }
+        clearTimeout(helloDeadlines.get(ws.data.id))
+        helloDeadlines.delete(ws.data.id)
         unsubscribers.get(ws.data.id)?.()
         unsubscribers.delete(ws.data.id)
       },
