@@ -867,8 +867,9 @@ describe('按用户的下一步动作分类', () => {
   })
 
   /**
-   * 原始失败形状：代理把上游的鉴权失败、型号不存在、额度用尽与上下文超限包装为 5xx，四种情形都归为可重发的
+   * 原始失败形状：代理把上游的鉴权失败、额度用尽与上下文超限包装为 5xx，三种情形都归为可重发的
    * `provider_unavailable`。暂时故障不设重发次数上限，本轮持续重发同一个被拒绝的请求，上下文超限也不触发压缩。
+   * 型号不存在一类的正文除外：中转接口的后端渠道暂时停用时同样以 5xx 返回这类正文，仍按暂时故障等待恢复。
    * 四种协议的适配器经本机端点发送真实请求。
    */
   test('5xx 的正文写明客户端错误、额度用尽或原生容量码时按正文归类，四种协议一致', async () => {
@@ -898,12 +899,22 @@ describe('按用户的下一步动作分类', () => {
             code: 'model_not_found',
           },
         },
-        'model_not_found',
+        'provider_unavailable',
       ],
       [
         500,
         { type: 'error', error: { type: 'not_found_error', message: 'model: model-x' } },
-        'model_not_found',
+        'provider_unavailable',
+      ],
+      [
+        503,
+        {
+          error: {
+            message: '当前分组 default 下对于模型 model-x 无可用渠道',
+            type: 'invalid_request_error',
+          },
+        },
+        'provider_unavailable',
       ],
       [
         500,
@@ -931,6 +942,27 @@ describe('按用户的下一步动作分类', () => {
       )) {
         expect([kind, status, err.code]).toEqual([kind, status, code])
         expect(err.capacity !== undefined).toBe(code === 'context_overflow')
+      }
+    }
+  })
+
+  /**
+   * 型号不存在按状态码区分：5xx 是中转接口的后端渠道暂时停用，等待恢复；4xx 是接口明确的拒绝，重发得到同一个拒绝。
+   */
+  test('503 + model_not_found 可重发，404 + model_not_found 不重发，四种协议一致', async () => {
+    const body = JSON.stringify({
+      error: {
+        message: 'The model `model-x` does not exist',
+        type: 'invalid_request_error',
+        code: 'model_not_found',
+      },
+    })
+    for (const [status, code] of [
+      [503, 'provider_unavailable'],
+      [404, 'model_not_found'],
+    ] as const) {
+      for (const [kind, err] of await failuresOf(status, body, 'application/json')) {
+        expect([kind, status, err.code]).toEqual([kind, status, code])
       }
     }
   })

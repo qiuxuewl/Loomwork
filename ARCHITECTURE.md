@@ -1078,9 +1078,10 @@ Bun 的 fetch 自带 300 秒 socket 空闲超时（`BUN_CONFIG_HTTP_IDLE_TIMEOUT
 恢复执行优先于缓存命中。实测（2026-12-08，一个第三方接口）：同一会话在 33 轮后连续 13 分钟返回
 `Upstream service temporarily unavailable`（HTTP 200 的流内错误），新建会话换键后恢复正常。
 408 与 5xx（含 504、520–524；501、505 不会自行恢复，归为 `invalid_request`）按状态码归为 `provider_unavailable`，
-不依据正文措辞。例外是正文写明额度用尽，或带只在客户端错误中使用的错误码（`invalid_api_key`、`authentication_error`、
-`permission_error`、`model_not_found`、`not_found_error`、`invalid_request_error`）：代理把上游的 4xx 包装为 5xx，
-按状态码归为暂时故障时同一个拒绝被不设上限地重发（26.3），因此按正文归类。HTTP 200 而正文是 JSON 错误、无法细分类别时同样归为该码，`code` 为 0 或 `ok` 一类的成功信封不计入。这些失败的重发同样更换键。
+不依据正文措辞。例外是正文写明额度用尽，或带鉴权失败、参数错误的错误码（`invalid_api_key`、`authentication_error`、
+`permission_error`、`invalid_request_error`）：代理把上游的 4xx 包装为 5xx，按状态码归为暂时故障时同一个拒绝被不设上限地
+重发（26.3），因此按正文归类。型号不存在一类（`model_not_found`、`not_found_error`，以及「无可用渠道」一类原文）在 5xx 下
+仍为暂时故障：中转接口的后端渠道暂时停用时同样以 503 返回这类正文，按 26.3 持续等待恢复；404 等 4xx 的型号不存在不重发。HTTP 200 而正文是 JSON 错误、无法细分类别时同样归为该码，`code` 为 0 或 `ok` 一类的成功信封不计入。这些失败的重发同样更换键。
 HTTP 200 而一帧也没有的正文由 `readSse` 一处识别（`NotSseBody`）：空正文（含只有保活行）归为 `provider_unavailable`，
 网关在处理请求之前返回空的 200 时重发可以恢复；HTML 页面、非流式的完整答复、成功信封与纯文本归为 `invalid_request`，
 正文取页面标题或原文的开头一段。Base URL 指向网站、端点不按流式答复时，同一份请求重发得到同一种答复，

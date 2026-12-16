@@ -890,16 +890,22 @@ export function httpFailureCode(
       // 408 与其余 5xx（含网关的 504、CDN 的 520–524）按状态码归为暂时不可用。不要交给传输层的文案匹配：
       // 同一个 504，正文写作「Gateway Timeout」时匹配为超时，写作「Gateway Time-out」时归为不重发的 `internal_error`。
       // 正文写明额度用尽或客户端错误时先于状态码判定：代理把上游的 4xx 包装为 5xx，按状态码归为暂时不可用时，
-      // 同一个拒绝被不设次数上限地重发。
+      // 同一个拒绝被不设次数上限地重发。原文写明暂时不可用（含「无可用渠道」）时仍为暂时不可用，先于错误码判定：
+      // 这类正文可能带 `invalid_request_error` 一类的错误类型。
       if (status !== 408 && status < 500) return null
       if (quotaExhausted(message)) return 'insufficient_quota'
+      if (looksRetryableRejection(status, message)) return 'provider_unavailable'
       return clientErrorCode(bodies) ?? 'provider_unavailable'
   }
 }
 
 /**
- * 只在客户端错误中使用的错误码与错误类型（OpenAI 的 `error.code`、Anthropic 的 `error.type`）。只用于 408 与 5xx
- * （`httpFailureCode`）：4xx 的状态码已给出同一类别，且生成请求查询阶段的 404 `not_found_error` 是任务不存在，不是型号不存在。
+ * 408 与 5xx 的正文中写明的错误码与错误类型（OpenAI 的 `error.code`、Anthropic 的 `error.type`）对应的失败码，按 `codesOf`
+ * 的次序取第一个收录的取值。只用于 408 与 5xx（`httpFailureCode`）：4xx 的状态码已给出类别，且生成请求查询阶段的
+ * 404 `not_found_error` 是任务不存在，不是型号不存在。
+ * - 鉴权失败与参数错误：代理把上游的 4xx 包装为 5xx，重发得到同一个拒绝，不可重发。
+ * - 型号不存在（`model_not_found`、`not_found_error`）：仍为暂时不可用。中转接口的后端渠道暂时停用时同样以 5xx 返回这类正文，
+ *   暂时故障持续等待恢复。收录在表中而不是省略：这类正文常同时带 `invalid_request_error`，省略时按后者归为不可重发。
  * 不要加入服务端故障也使用的取值（`api_error`、`server_error`、`overloaded_error`），也不要按原文匹配：
  * 网关故障的说明可能含「authentication」等词，那是代理一侧的暂时故障。
  */
@@ -907,12 +913,12 @@ const CLIENT_ERROR_CODES: ReadonlyMap<string, ErrorCode> = new Map([
   ['invalid_api_key', 'auth_failed'],
   ['authentication_error', 'auth_failed'],
   ['permission_error', 'auth_failed'],
-  ['model_not_found', 'model_not_found'],
-  ['not_found_error', 'model_not_found'],
+  ['model_not_found', 'provider_unavailable'],
+  ['not_found_error', 'provider_unavailable'],
   ['invalid_request_error', 'invalid_request'],
 ])
 
-/** 正文或错误对象中第一个写明为客户端错误的错误码（`codesOf` 的次序）对应的失败码；没有时为 null。 */
+/** 正文或错误对象中第一个收录的错误码（`codesOf` 的次序）对应的失败码；没有时为 null。 */
 function clientErrorCode(bodies: readonly unknown[]): ErrorCode | null {
   for (const code of bodies.flatMap(codesOf)) {
     const verdict = CLIENT_ERROR_CODES.get(code.toLowerCase())
@@ -922,7 +928,8 @@ function clientErrorCode(bodies: readonly unknown[]): ErrorCode | null {
 }
 
 /**
- * 400 / 422 中少数「原样重发可能恢复」的拒绝。
+ * 400 / 422 中少数「原样重发可能恢复」的拒绝。408 与 5xx 同样使用其中的通用措辞（`httpFailureCode`），
+ * 使写明暂时不可用的正文不因带客户端错误类型而归为不可重发。
  *
  * 第三方接口将后端的 5xx 转为 400 是常见做法，仅凭状态码无法区分，文案是唯一线索
  * （判据优先级见文件头第 3 项）。命中的归为可重发的码，其余按 4xx 的本义处理。
