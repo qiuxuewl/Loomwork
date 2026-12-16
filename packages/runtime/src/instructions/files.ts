@@ -9,6 +9,8 @@
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { globalScopeRoot } from '@qywork/agent'
+import type { ConversationId } from '@qywork/core'
+import { getConversation, type Store } from '@qywork/store'
 
 /**
  * 正文进入上下文的位置。
@@ -97,15 +99,38 @@ export function excludedSessions(): ReadonlySet<string> {
   return ids
 }
 
+/** 读取提示词所针对的会话：会话 id 与它所在的账本，排除名单按该会话及其各级上级会话判定。 */
+export interface InstructionSession {
+  store: Store
+  conversationId: ConversationId
+}
+
+/**
+ * 该会话或它的任一上级会话是否在排除名单中。子 agent 的会话使用自己的 id：只按自身判定时，
+ * 被排除的会话派发的子 agent 仍注入插件写入的段落。
+ */
+function excludedFor(session: InstructionSession): boolean {
+  const ids = excludedSessions()
+  if (ids.size === 0) return false
+  const seen = new Set<string>()
+  let id: ConversationId | null = session.conversationId
+  while (id && !seen.has(id)) {
+    if (ids.has(id)) return true
+    seen.add(id)
+    id = getConversation(session.store, id)?.parentConversationId ?? null
+  }
+  return false
+}
+
 /**
  * 读取全部文件的正文，文件不存在时为空串。
  *
  * 同步读取：`makeLoop` 是同步函数，设置接口与它共用本函数，两处读取到的内容相同。
- * 传入会话 id 且该会话在排除名单中时，去掉插件写入的标记块；设置页读取不带会话 id，看到的仍是文件全文。
+ * 传入会话且该会话或其上级会话在排除名单中时，去掉插件写入的标记块；设置页读取不带会话，看到的仍是文件全文。
  */
-export function readInstructions(sessionId?: string): InstructionTexts {
+export function readInstructions(session?: InstructionSession): InstructionTexts {
   const dir = instructionsDir()
-  const excluded = sessionId !== undefined && sessionId !== '' && excludedSessions().has(sessionId)
+  const excluded = session !== undefined && excludedFor(session)
   const out = {} as InstructionTexts
   for (const { name } of INSTRUCTION_FILES) {
     try {

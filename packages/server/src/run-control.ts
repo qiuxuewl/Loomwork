@@ -1262,7 +1262,7 @@ async function compactReserved(
         kind: adapter.kind,
         providerName,
         member: conversation.parentConversationId !== null,
-        sessionId: conversationId,
+        session: { store: deps.store, conversationId },
       })
     const compaction = new RuntimeCompaction({
       store: deps.store,

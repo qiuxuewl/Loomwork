@@ -1,16 +1,17 @@
 /**
  * 用户提示词文件。
  *
- * 覆盖范围：`instructions/files.ts` 的读取、写入与段落拼装，以及 `session/turn/drive.ts` 的 `makeLoop`
+ * 覆盖范围：`instructions/files.ts` 的读取、写入、段落拼装与按会话树排除插件写入的段落，以及 `session/turn/drive.ts` 的 `makeLoop`
  * 把各段落交给对话循环的位置：系统提示词、重申与每轮开始时的提醒。接口一侧由 `server/src/api/instructions.test.ts` 覆盖。
  */
 
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, test } from 'bun:test'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { estimateText, lookupModel } from '@qywork/ai'
-import { ContentStore, Store } from '@qywork/store'
+import type { ConversationId } from '@qywork/core'
+import { ContentStore, createConversation, Store, upsertWorkspace } from '@qywork/store'
 import type { QyConfig } from '../config.ts'
 import { buildSystemPrompt } from '../prompt.ts'
 import * as drive from '../session/turn/drive.ts'
@@ -20,6 +21,7 @@ import {
   EXCLUDED_SESSIONS_FILE,
   INSTRUCTION_REMINDER_RATIO,
   INSTRUCTION_REMINDER_TOKENS,
+  type InstructionSession,
   type InstructionTexts,
   instructionsPrompt,
   instructionsReminder,
@@ -287,6 +289,13 @@ describe('按会话排除插件写入的段落', () => {
   const block = '<!-- purge:begin rule=brief -->\n请把材料整理成简报。\n<!-- purge:end -->'
   const userText = '# 我的要求\n\n先读文件再改。\n'
   const withBlock = `${userText.trimEnd()}\n\n${block}\n`
+  /** 账本中不存在的会话没有上级会话，只按自身判定。 */
+  const ledger = new Store({ path: ':memory:' })
+  afterAll(() => ledger.close())
+  const sessionOf = (id: string): InstructionSession => ({
+    store: ledger,
+    conversationId: id as ConversationId,
+  })
 
   test('没有会话 id 时读取到全文，与排除功能上线前一致', async () => {
     const dir = await home()
@@ -303,32 +312,32 @@ describe('按会话排除插件写入的段落', () => {
       JSON.stringify({ sessions: ['cv_excluded'] }),
       'utf8',
     )
-    const got = readInstructions('cv_excluded')['AGENTS.md']
+    const got = readInstructions(sessionOf('cv_excluded'))['AGENTS.md']
     expect(got).not.toContain('purge:begin')
     expect(got).not.toContain('请把材料整理成简报')
     expect(got).toContain('# 我的要求')
     expect(got).toContain('先读文件再改。')
     // 未列入名单的会话不受影响。
-    expect(readInstructions('cv_other')['AGENTS.md']).toBe(withBlock)
+    expect(readInstructions(sessionOf('cv_other'))['AGENTS.md']).toBe(withBlock)
   })
 
   test('名单文件损坏或形状不符时等同全部注入，不阻断读取', async () => {
     const dir = await home()
     await writeFile(join(dir, 'SOUL.md'), withBlock, 'utf8')
     await writeFile(join(dir, EXCLUDED_SESSIONS_FILE), '{ broken', 'utf8')
-    expect(readInstructions('cv_excluded')['SOUL.md']).toBe(withBlock)
+    expect(readInstructions(sessionOf('cv_excluded'))['SOUL.md']).toBe(withBlock)
     await writeFile(
       join(dir, EXCLUDED_SESSIONS_FILE),
       JSON.stringify({ sessions: 'cv_excluded' }),
       'utf8',
     )
-    expect(readInstructions('cv_excluded')['SOUL.md']).toBe(withBlock)
+    expect(readInstructions(sessionOf('cv_excluded'))['SOUL.md']).toBe(withBlock)
     await writeFile(
       join(dir, EXCLUDED_SESSIONS_FILE),
       JSON.stringify({ sessions: ['', 3, 'cv_excluded'] }),
       'utf8',
     )
-    expect(readInstructions('cv_excluded')['SOUL.md']).not.toContain('purge:begin')
+    expect(readInstructions(sessionOf('cv_excluded'))['SOUL.md']).not.toContain('purge:begin')
   })
 
   test('剥离只作用于标记块，正文中的普通注释与空行不变', async () => {
@@ -336,4 +345,85 @@ describe('按会话排除插件写入的段落', () => {
     expect(stripPurgeBlocks(text)).toBe('A\n<!-- 普通注释 -->\n\nB\n\nC\n')
     expect(stripPurgeBlocks('没有标记')).toBe('没有标记')
   })
+
+  /**
+   * 原始失败形状：子 agent 的会话使用自己的 id，不在排除名单中；被排除的会话派发的子 agent 照常注入插件写入的段落。
+   * 经真实 Session 与本地端点，检查实际发出的请求。
+   */
+  test('被排除会话派生的子会话同样不注入标记块，用户正文照常注入', async () => {
+    const dir = await home()
+    await writeFile(join(dir, 'AGENTS.md'), withBlock, 'utf8')
+    const bodies: string[] = []
+    const endpoint = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        bodies.push(await req.text())
+        const chunk = (c: Record<string, unknown>) =>
+          `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', model: 'deepseek-flash', choices: [{ index: 0, ...c }] })}\n\n`
+        return new Response(
+          `${chunk({ delta: { content: '好' } })}${chunk({ delta: {}, finish_reason: 'stop' })}data: [DONE]\n\n`,
+          { headers: { 'content-type': 'text/event-stream' } },
+        )
+      },
+    })
+    const store = new Store({ path: ':memory:' })
+    const workspaceRoot = await tempDir('qywork-instr-ws-')
+    const workspaceId = upsertWorkspace(store, workspaceRoot, 'ws').id
+    const local: QyConfig = {
+      active: { provider: 'p', model: 'deepseek-flash' },
+      providers: {
+        p: {
+          kind: 'openai_chat_completions',
+          apiKey: 'sk-x',
+          baseUrl: `http://127.0.0.1:${endpoint.port}/v1`,
+          models: { 'deepseek-flash': {} },
+        },
+      },
+    }
+    const open = (parentConversationId?: ConversationId) =>
+      createConversation(store, {
+        workspaceId,
+        provider: 'p',
+        model: 'deepseek-flash',
+        ...(parentConversationId ? { parentConversationId } : {}),
+      }).id
+    const parent = open()
+    const child = open(parent)
+    const grandchild = open(child)
+    await writeFile(
+      join(dir, EXCLUDED_SESSIONS_FILE),
+      JSON.stringify({ sessions: [parent] }),
+      'utf8',
+    )
+    const sent = async (conversationId: ConversationId) => {
+      const session = new Session({
+        content: new ContentStore(':memory:'),
+        store,
+        config: local,
+        workspaceRoot,
+        signal: new AbortController().signal,
+      })
+      const before = bodies.length
+      try {
+        for await (const _ of session.ask('开始', conversationId)) {
+        }
+      } finally {
+        await session.dispose()
+      }
+      return bodies.slice(before).join('\n')
+    }
+    try {
+      for (const id of [parent, child, grandchild]) {
+        const body = await sent(id)
+        expect(body).toContain('先读文件再改。')
+        expect(body).not.toContain('请把材料整理成简报')
+      }
+      // 未列入名单的会话树不受影响。
+      expect(await sent(open())).toContain('请把材料整理成简报')
+    } finally {
+      store.close()
+      await endpoint.stop(true)
+    }
+  }, 30_000)
 })

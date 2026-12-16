@@ -63,7 +63,11 @@ import {
 } from '@qywork/store'
 import { RuntimeCompaction } from './compaction.ts'
 import type { QyConfig } from './config.ts'
-import { instructionsPrompt, readInstructions } from './instructions/files.ts'
+import {
+  type InstructionSession,
+  instructionsPrompt,
+  readInstructions,
+} from './instructions/files.ts'
 import { withAttachments } from './session/attachments.ts'
 import {
   buildSessionSystemPrompt,
@@ -243,13 +247,13 @@ export function envelopeFromRegistry(
   adapter: CurrentEnvelope['adapter'],
   providerName: string,
   extraSystem?: string,
-  sessionId?: string,
+  session?: InstructionSession,
 ): CurrentEnvelope {
   const text = buildSessionSystemPrompt(
     registry,
     adapter.spec,
     extraSystem,
-    instructionsPrompt(readInstructions(sessionId)),
+    instructionsPrompt(readInstructions(session)),
   )
   const system: ChatRequest['system'] = [{ text, cacheBreakpoint: true }]
   const tools = registry.schemas()
@@ -277,8 +281,8 @@ export function panelEnvelopeFor(opts: {
   allowedTools?: readonly string[]
   member?: boolean
   extraSystem?: string
-  /** 传入后与 `makeLoop` 一致：该会话在排除名单中时不计入插件写入的段落。 */
-  sessionId?: string
+  /** 传入后与 `makeLoop` 一致：该会话或其上级会话在排除名单中时不计入插件写入的段落。 */
+  session?: InstructionSession
 }): CurrentEnvelope {
   const registry = new ToolRegistry()
   const ports = opts.workspaceRoot
@@ -297,13 +301,7 @@ export function panelEnvelopeFor(opts: {
       ...(opts.kind === 'openai_chat_completions' ? { video: opts.spec.video } : {}),
     },
   }
-  return envelopeFromRegistry(
-    registry,
-    adapter,
-    opts.providerName,
-    opts.extraSystem,
-    opts.sessionId,
-  )
+  return envelopeFromRegistry(registry, adapter, opts.providerName, opts.extraSystem, opts.session)
 }
 
 async function estimateNext(
