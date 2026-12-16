@@ -10,7 +10,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { ProviderKind } from '@qywork/core'
+import type { ErrorCode, ProviderKind } from '@qywork/core'
 import { APIConnectionError } from 'openai'
 import {
   classifyProviderError,
@@ -337,7 +337,8 @@ describe('按用户的下一步动作分类', () => {
    * 归为暂时不可用；暂时故障不设重发次数上限，同一个被拒绝的请求持续重发。
    */
   test('流内 error 的数值错误码按 HTTP 状态码的含义归类', () => {
-    const byNumber = (code: number, message: string) => classifyStreamError(P, { code, message }).code
+    const byNumber = (code: number, message: string) =>
+      classifyStreamError(P, { code, message }).code
     expect(byNumber(401, '无效的令牌')).toBe('auth_failed')
     expect(byNumber(403, 'Forbidden')).toBe('auth_failed')
     expect(byNumber(404, 'No such model')).toBe('model_not_found')
@@ -366,8 +367,7 @@ describe('按用户的下一步动作分类', () => {
   })
 
   test('Responses 的提示词与图片错误码归为 invalid_request，服务端错误仍可重发', () => {
-    const byCode = (code: string) =>
-      classifyStreamError(P, { code, message: 'provider 原话' }).code
+    const byCode = (code: string) => classifyStreamError(P, { code, message: 'provider 原话' }).code
     for (const code of [
       'invalid_prompt',
       'invalid_image',
@@ -872,7 +872,7 @@ describe('按用户的下一步动作分类', () => {
    * 四种协议的适配器经本机端点发送真实请求。
    */
   test('5xx 的正文写明客户端错误、额度用尽或原生容量码时按正文归类，四种协议一致', async () => {
-    const cases: [number, unknown, string][] = [
+    const cases: [number, unknown, ErrorCode][] = [
       [
         500,
         {
@@ -884,10 +884,32 @@ describe('按用户的下一步动作分类', () => {
         },
         'auth_failed',
       ],
-      [502, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }, 'auth_failed'],
-      [503, { error: { message: '模型 model-x 不存在', type: 'upstream_error', code: 'model_not_found' } }, 'model_not_found'],
-      [500, { type: 'error', error: { type: 'not_found_error', message: 'model: model-x' } }, 'model_not_found'],
-      [500, { error: { message: '余额不足，请充值后重试', type: 'upstream_error' } }, 'insufficient_quota'],
+      [
+        502,
+        { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } },
+        'auth_failed',
+      ],
+      [
+        503,
+        {
+          error: {
+            message: '模型 model-x 不存在',
+            type: 'upstream_error',
+            code: 'model_not_found',
+          },
+        },
+        'model_not_found',
+      ],
+      [
+        500,
+        { type: 'error', error: { type: 'not_found_error', message: 'model: model-x' } },
+        'model_not_found',
+      ],
+      [
+        500,
+        { error: { message: '余额不足，请充值后重试', type: 'upstream_error' } },
+        'insufficient_quota',
+      ],
       [
         502,
         {
@@ -902,7 +924,11 @@ describe('按用户的下一步动作分类', () => {
       ],
     ]
     for (const [status, body, code] of cases) {
-      for (const [kind, err] of await failuresOf(status, JSON.stringify(body), 'application/json')) {
+      for (const [kind, err] of await failuresOf(
+        status,
+        JSON.stringify(body),
+        'application/json',
+      )) {
         expect([kind, status, err.code]).toEqual([kind, status, code])
         expect(err.capacity !== undefined).toBe(code === 'context_overflow')
       }
@@ -913,10 +939,18 @@ describe('按用户的下一步动作分类', () => {
   test('网关故障、过载、限流与连接重置仍归为可重发的码', async () => {
     const nginx502 =
       '<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n'
-    const cases: [number, string, string][] = [
+    const cases: [number, string, ErrorCode][] = [
       [502, nginx502, 'provider_unavailable'],
-      [503, '<html><head><title>503 Service Temporarily Unavailable</title></head></html>', 'provider_unavailable'],
-      [504, '<html><head><title>504 Gateway Time-out</title></head></html>', 'provider_unavailable'],
+      [
+        503,
+        '<html><head><title>503 Service Temporarily Unavailable</title></head></html>',
+        'provider_unavailable',
+      ],
+      [
+        504,
+        '<html><head><title>504 Gateway Time-out</title></head></html>',
+        'provider_unavailable',
+      ],
       [
         522,
         '<!DOCTYPE html><html><head><title>api.example.com | 522: Connection timed out</title></head></html>',
@@ -944,8 +978,10 @@ describe('按用户的下一步动作分类', () => {
       }
     }
     expect(
-      classifyProviderError(P, transport('ECONNRESET', 'The socket connection was closed unexpectedly.'))
-        .code,
+      classifyProviderError(
+        P,
+        transport('ECONNRESET', 'The socket connection was closed unexpectedly.'),
+      ).code,
     ).toBe('network_error')
   })
 
@@ -1045,7 +1081,8 @@ describe('按用户的下一步动作分类', () => {
    * 只有空正文（含只有保活行）仍是暂时故障：网关在请求处理之前返回空的 200 时重发可以恢复。
    */
   test('200 的 HTML 与其他非 SSE 正文不可重发并保留原文，空正文仍为暂时故障，四种协议一致', async () => {
-    const page = '<!doctype html><html><head><title>Console</title></head><body><div id="app"></div></body></html>'
+    const page =
+      '<!doctype html><html><head><title>Console</title></head><body><div id="app"></div></body></html>'
     for (const [kind, err] of await failuresOf(200, page)) {
       expect([kind, err.code, err.message, err.rejected]).toEqual([
         kind,

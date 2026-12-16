@@ -806,7 +806,11 @@ function classifyNotSse(
         : null)
   if (error) return classifyStreamError(provider, error, vendor)
   if (!text) {
-    return new ProviderError({ code: 'provider_unavailable', message: '响应为 200 但正文为空', provider })
+    return new ProviderError({
+      code: 'provider_unavailable',
+      message: '响应为 200 但正文为空',
+      provider,
+    })
   }
   const shown = body ? text : (bodyMessage(text) ?? text)
   return new ProviderError({
