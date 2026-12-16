@@ -211,3 +211,30 @@ test('保存失败：编辑区保留输入并显示服务端给出的原因，�
     page.done()
   }
 })
+
+/**
+ * 原始失败形状：修改已有钩子时保存被服务端拒绝（422），编辑区回到原条目的内容，原因也不显示；
+ * 编辑期间配置被重新读取（`config.changed`）时，已输入的内容同样被清空。
+ */
+test('修改已有钩子：保存失败或配置重新读取后，编辑区保留输入，失败时显示服务端给出的原因', async () => {
+  const reason = '钩子第 1 项的 timeout 须为 1–600 的整数'
+  const page = await mount([{ event: 'Stop', command: 'run-tests.sh' }], reason)
+  try {
+    click(page.section('Stop').querySelector('.entry-main')!)
+    const [command, timeout] = page.inputs()
+    expect(command!.value).toBe('run-tests.sh')
+    type(command!, 'run-tests.sh --all')
+    type(timeout!, '99999')
+    const { reloadConfig } = await import('./configStore.ts')
+    await reloadConfig()
+    expect(page.inputs().map((i) => i.value)).toEqual(['run-tests.sh --all', '99999'])
+    page.save()
+    expect(
+      await until(() => page.host.querySelector('.hook-edit-error')?.textContent === reason),
+    ).toBe(true)
+    expect(page.inputs().map((i) => i.value)).toEqual(['run-tests.sh --all', '99999'])
+    expect(page.cards('Stop')).toEqual([])
+  } finally {
+    page.done()
+  }
+})

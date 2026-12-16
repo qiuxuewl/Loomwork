@@ -6,7 +6,7 @@ import {
   type HookEvent,
   TOOL_HOOK_EVENTS,
 } from '@qywork/core'
-import { createSignal, For, Show } from 'solid-js'
+import { createSignal, For, Index, Show } from 'solid-js'
 import { suspendUntil } from '../../lib/resource.ts'
 import { createConfirm } from '../confirm-target.tsx'
 import { IconTrash } from '../Icons.tsx'
@@ -31,8 +31,10 @@ const EVENT_DESC: Record<HookEvent, string> = {
   Stop: '本轮将结束时',
 }
 
-/** 正在编辑的钩子：`index` 为 null 表示在 `event` 一组中新增。 */
-type Editing = { event: HookEvent; index: number | null }
+/**
+ * 正在编辑的钩子：`target` 是打开编辑区时该位置上的条目，保存时据它核对条目未在其他位置修改；为 null 表示在 `event` 一组中新增。
+ */
+type Editing = { event: HookEvent; target: { index: number; hook: HookEntry } | null }
 
 /**
  * 钩子：按时机分组列出全局配置中的钩子，在页内新增、修改、删除与启用停用。
@@ -50,6 +52,11 @@ export default function HooksSettings() {
     (config()?.hooks ?? []).flatMap((hook, index) =>
       hook.event === event ? [{ hook, index }] : [],
     )
+  /** 位置 `index` 上正在编辑的条目；该位置未在编辑时为 null。 */
+  const editingAt = (index: number) => {
+    const target = editing()?.target
+    return target?.index === index ? target : null
+  }
 
   const apply = async (edit: Parameters<typeof replaceConfig>[0]) => {
     setError(null)
@@ -77,37 +84,42 @@ export default function HooksSettings() {
                 class="btn-ghost sm"
                 type="button"
                 aria-label={`新增 ${event} 钩子`}
-                onClick={() => setEditing({ event, index: null })}
+                onClick={() => setEditing({ event, target: null })}
               >
                 新增
               </button>
             }
           >
             <div class="entry-list">
-              <For each={entries(event)}>
-                {({ hook, index }) => (
+              {/*
+               * 按位置渲染，不要改为 <For>：`entries` 每次读取配置都生成新的对象，<For> 按引用匹配，
+               * 保存时的乐观更新、失败后的回滚与重新读取都会重建整行，编辑区随之重建，已输入的内容与失败原因丢失。
+               */}
+              <Index each={entries(event)}>
+                {(entry) => (
                   <Show
-                    when={editing()?.index === index}
+                    when={editingAt(entry().index)}
                     fallback={
                       <EntryCard
-                        name={hook.command}
-                        {...(describe(hook) ? { desc: describe(hook) } : {})}
-                        onOpen={() => setEditing({ event, index })}
+                        name={entry().hook.command}
+                        {...(describe(entry().hook) ? { desc: describe(entry().hook) } : {})}
+                        onOpen={() => setEditing({ event, target: entry() })}
                         actions={
                           <>
                             <OnOff
-                              label={`启用钩子 ${hook.command}`}
-                              on={hook.enabled !== false}
-                              onPick={(on) =>
+                              label={`启用钩子 ${entry().hook.command}`}
+                              on={entry().hook.enabled !== false}
+                              onPick={(on) => {
+                                const { index, hook } = entry()
                                 void apply(replaceHook(index, hook, withEnabled(hook, on)))
-                              }
+                              }}
                             />
                             <button
                               class="icon-btn"
                               type="button"
-                              aria-label={`删除钩子 ${hook.command}`}
+                              aria-label={`删除钩子 ${entry().hook.command}`}
                               data-tip="删除"
-                              onClick={() => removal.ask({ index, hook })}
+                              onClick={() => removal.ask(entry())}
                             >
                               <IconTrash size={13} />
                             </button>
@@ -116,16 +128,20 @@ export default function HooksSettings() {
                       />
                     }
                   >
-                    <HookEditor
-                      event={event}
-                      initial={hook}
-                      onSave={(next) => replaceConfig(replaceHook(index, hook, next))}
-                      onClose={() => setEditing(null)}
-                    />
+                    {(target) => (
+                      <HookEditor
+                        event={event}
+                        initial={target().hook}
+                        onSave={(next) =>
+                          replaceConfig(replaceHook(target().index, target().hook, next))
+                        }
+                        onClose={() => setEditing(null)}
+                      />
+                    )}
                   </Show>
                 )}
-              </For>
-              <Show when={editing()?.event === event && editing()?.index === null}>
+              </Index>
+              <Show when={editing()?.event === event && editing()?.target === null}>
                 <HookEditor
                   event={event}
                   onSave={(next) => replaceConfig(addHook(next))}
