@@ -1,7 +1,7 @@
 /**
  * 覆盖 `ConversationRow.tsx` 的删除路径，以及 `Sidebar.tsx` 中承接它的提示区域
  * （`.side-error`）。两种失败语义必须显示在同一处，因此连同侧栏一起挂载测试。
- * 另覆盖重命名输入框的失焦：失焦即提交，Esc 不提交。原始失败形状：手机键盘的「完成」只使输入框失焦，
+ * 另覆盖重命名输入框的失焦：失焦即提交，Esc 不提交，输入法组字中的 Esc 不取消重命名。原始失败形状：手机键盘的「完成」只使输入框失焦，
  * 失焦即取消时输入的名称被丢弃。
  * 另覆盖会话行与项目行（`ProjectRow.tsx`）的右键：打开与 `⋯` 相同的菜单。原始失败形状：在行上按右键没有菜单。
  * 另覆盖左栏的三项：会话行行内的归档与删除、每个项目默认列出的会话数（`Sidebar.tsx`）、项目的重命名。
@@ -508,6 +508,33 @@ describe('重命名输入框的失焦', () => {
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(renamed).toEqual([])
     expect(host.querySelector('.conv-rename')).toBeNull()
+  })
+
+  /**
+   * 原始失败形状：用输入法输入标题时按 Esc 取消候选（macOS 的 WebKit 上 `keyCode` 为 229），重命名随之取消，
+   * 输入框移除，已输入的标题丢失。
+   */
+  test('输入法组字中的 Esc 不取消重命名', async () => {
+    const renamed: string[] = []
+    const { host, input } = await startRename(renamed)
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        keyCode: 229,
+        bubbles: true,
+      } as KeyboardEventInit),
+    )
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(host.querySelector<HTMLInputElement>('.conv-rename')?.value).toBe('新的标题')
+    input.dispatchEvent(new FocusEvent('blur'))
+    await waitFor(
+      () => renamed.length === 1,
+      () => JSON.stringify(renamed),
+    )
+    expect(renamed).toEqual(['新的标题'])
   })
 })
 

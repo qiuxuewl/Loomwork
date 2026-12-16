@@ -289,7 +289,7 @@ export function RenameInput(props: {
           settled = true
           submit()
         }
-        if (e.key === 'Escape') {
+        if (e.key === 'Escape' && !composing(e)) {
           settled = true
           props.onCancel()
         }

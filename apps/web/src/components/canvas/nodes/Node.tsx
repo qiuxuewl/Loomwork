@@ -104,7 +104,7 @@ export function Node(p: { id: string }) {
             ref={(el) => requestAnimationFrame(() => el.select())}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !composing(e)) commitName(e.currentTarget.value)
-              if (e.key === 'Escape') canvas.setRenaming(null)
+              if (e.key === 'Escape' && !composing(e)) canvas.setRenaming(null)
             }}
             onBlur={(e) => commitName(e.currentTarget.value)}
           />

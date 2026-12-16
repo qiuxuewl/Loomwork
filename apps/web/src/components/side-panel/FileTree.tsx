@@ -226,7 +226,7 @@ function NameRow(props: {
             settled = true
             props.ctx.submitName(name())
           }
-          if (e.key === 'Escape') {
+          if (e.key === 'Escape' && !composing(e)) {
             settled = true
             props.ctx.cancelName()
           }
