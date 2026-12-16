@@ -233,6 +233,10 @@ export const handlePluginsApi: ApiHandler = async (url, req, d) => {
   // 指定了错误的目录会报告安装成功，随后在下一次加载时成为一条 failure，
   // 此时已难以追溯所指定的路径。
   if (p === '/api/plugins/install' && req.method === 'POST') {
+    // 插件在之后的每次加载时执行，设备被吊销后仍已安装。
+    if (d.caller === 'remote') {
+      return json({ error: 'forbidden', message: '经远程访问不能安装插件' }, 403)
+    }
     const body = (await req.json().catch(() => null)) as { path?: string } | null
     const src = body?.path?.trim()
     if (!src) return json({ error: 'bad request', message: '缺少目录路径' }, 400)

@@ -99,6 +99,10 @@ export const handleMcpApi: ApiHandler = async (url, req, d) => {
   if (p === '/api/mcp/import' && req.method === 'POST') {
     const scope = writableScope(url.searchParams.get('scope'))
     if (!scope) return json({ error: 'bad request', message: '只能写入项目层或全局层' }, 400)
+    // 全局层的服务对全部项目启动且无需确认，设备被吊销后仍在配置中。
+    if (scope === 'global' && d.caller === 'remote') {
+      return json({ error: 'forbidden', message: '经远程访问不能写入全局层的 MCP 配置' }, 403)
+    }
     const body = (await req.json().catch(() => null)) as { path?: string } | null
     const src = body?.path?.trim()
     if (!src) return json({ error: 'bad request', message: '缺少文件路径' }, 400)

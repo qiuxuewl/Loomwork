@@ -3,9 +3,12 @@
  *
  * 没有该接口时，修改配置只有两种方式：手动编辑 JSON，或运行 `qy init` 重新覆盖。
  *
- * 明文 key 不离开本进程：GET 只返回 `hasApiKey` 布尔值，PUT 时若某档案
- * 未携带 apiKey 但标记了 hasApiKey，则沿用已存储的值。否则「打开设置页、不做修改直接保存」
- * 会静默清除用户的 key，直到下一次调用模型才报错。
+ * 明文凭证不离开本进程：GET 只返回 `hasApiKey` 布尔值，名称形似凭证的请求头只返回屏蔽标记（`REDACTED`）。
+ * PUT 时若某档案未携带 apiKey 但标记了 hasApiKey、或请求头的值是屏蔽标记，则沿用已存储的值。否则「打开设置页、
+ * 不做修改直接保存」会静默清除用户的凭证，直到下一次调用模型才报错。
+ *
+ * 经远程访问到达的写入（`ApiDeps.caller`）另有两条限制：不能修改钩子（钩子在之后的每一轮执行命令，吊销设备不撤销它），
+ * 不能在沿用已保存凭证的同时改变接口地址（否则本机把凭证发往远程设备指定的地址）。
  */
 
 import { createHash } from 'node:crypto'
@@ -20,7 +23,7 @@ import {
   saveConfig,
 } from '@qywork/runtime'
 import { renameConversationProvider } from '@qywork/store'
-import { DEFAULT_ENV_ALLOW, withFileLocks } from '@qywork/tools'
+import { CREDENTIAL_NAME_PATTERN, DEFAULT_ENV_ALLOW, REDACTED, withFileLocks } from '@qywork/tools'
 import { type ApiHandler, json } from './types.ts'
 
 /**
@@ -33,12 +36,13 @@ function configVersion(cfg: QyConfig): string {
 }
 
 /**
- * 接口对外的数据结构：`apiKey` 替换为布尔值 `hasApiKey`，`headers` 随接口下发。
+ * 接口对外的数据结构：`apiKey` 替换为布尔值 `hasApiKey`，`headers` 随接口下发，名称形似凭证（`CREDENTIAL_NAME_PATTERN`）
+ * 的请求头的值替换为屏蔽标记。
  *
  * 请求头随接口往返而不是像 `apiKey` 那样只写：设置页有请求头的编辑入口，
  * 不下发时界面只能显示空值，用户无法看出该接口已带的 `User-Agent` 等放行条件，
  * 一次编辑就会把整份请求头覆盖掉。第三方接口按客户端标识（User-Agent）白名单放行，
- * 请求头因此是配置的一部分，不是只有凭证才放在里面。
+ * 请求头因此是配置的一部分，不是只有凭证才放在里面。凭证型请求头以屏蔽标记往返，回写时由 `mergeConfig` 换回原值。
  */
 export type RedactedProvider = Omit<StoredProvider, 'apiKey'> & { hasApiKey: boolean }
 export type RedactedConfig = Omit<QyConfig, 'providers'> & {
@@ -46,16 +50,78 @@ export type RedactedConfig = Omit<QyConfig, 'providers'> & {
 }
 
 /**
- * 明文 key 不离开本进程：移除 `apiKey`，替换为表示是否已配置的布尔值。`headers` 保留，
- * 理由见 `RedactedProvider`。
+ * 明文凭证不离开本进程：移除 `apiKey`，替换为表示是否已配置的布尔值；凭证型请求头的值换为屏蔽标记。
+ * `qy config` 输出同一结果。
  */
 export function redactConfig(cfg: QyConfig): RedactedConfig {
   const providers: Record<string, RedactedProvider> = {}
   for (const [name, p] of Object.entries(cfg.providers)) {
-    const { apiKey, ...rest } = p
-    providers[name] = { ...rest, hasApiKey: Boolean(apiKey) }
+    const { apiKey, headers, ...rest } = p
+    providers[name] = {
+      ...rest,
+      ...(headers ? { headers: maskHeaders(headers) } : {}),
+      hasApiKey: Boolean(apiKey),
+    }
   }
   return { ...cfg, providers }
+}
+
+function maskHeaders(headers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).map(([name, value]) => [
+      name,
+      CREDENTIAL_NAME_PATTERN.test(name) ? REDACTED : value,
+    ]),
+  )
+}
+
+/** 按名称（不区分大小写）取已保存的请求头的值。 */
+function headerValue(
+  headers: Record<string, string> | undefined,
+  name: string,
+): string | undefined {
+  const key = Object.keys(headers ?? {}).find((k) => k.toLowerCase() === name.toLowerCase())
+  return key === undefined ? undefined : headers?.[key]
+}
+
+/** 值为屏蔽标记的凭证型请求头：回写时须换回已保存的值。 */
+function isMasked(name: string, value: string): boolean {
+  return value === REDACTED && CREDENTIAL_NAME_PATTERN.test(name)
+}
+
+function maskedHeaderNames(headers: Record<string, string> | undefined): string[] {
+  return Object.entries(headers ?? {})
+    .filter(([name, value]) => isMasked(name, value))
+    .map(([name]) => name)
+}
+
+/**
+ * 经远程访问到达的配置写入不能执行的修改，返回拒绝理由；没有时为 null。
+ * - 钩子：在之后的每一轮执行命令，设备被吊销后仍在配置中。
+ * - 改变接口地址而沿用已保存的 key 或凭证型请求头：本机随即把这些凭证发往设备指定的地址。同时填写新值时不拒绝。
+ */
+function remoteRefusal(
+  current: QyConfig,
+  incoming: RedactedConfig,
+  rename: { from: string; to: string } | undefined,
+): string | null {
+  if (JSON.stringify(incoming.hooks ?? []) !== JSON.stringify(current.hooks ?? [])) {
+    return '经远程访问不能修改钩子'
+  }
+  for (const [name, p] of Object.entries(incoming.providers ?? {})) {
+    const prior = current.providers[rename?.to === name ? rename.from : name]
+    if (!prior || (p.baseUrl ?? '') === (prior.baseUrl ?? '')) continue
+    const keepsKey =
+      (p as { apiKey?: string }).apiKey === undefined && p.hasApiKey && Boolean(prior.apiKey)
+    const keepsHeader =
+      p.headers === undefined
+        ? Object.keys(prior.headers ?? {}).some((h) => CREDENTIAL_NAME_PATTERN.test(h))
+        : maskedHeaderNames(p.headers).length > 0
+    if (keepsKey || keepsHeader) {
+      return `经远程访问修改接口 ${name} 的地址时，须重新填写 API Key 与凭证请求头`
+    }
+  }
+  return null
 }
 
 /**
@@ -94,7 +160,16 @@ export function mergeConfig(
      * 未携带时按改名映射沿用已存储的值。后者保留旧客户端与只发送部分字段的调用的行为，
      * 否则它们的一次保存会把已配置的 `User-Agent` 静默清除。
      */
-    const headers = submitted !== undefined ? submitted : current.providers[source]?.headers
+    const stored = current.providers[source]?.headers
+    const headers =
+      submitted !== undefined
+        ? Object.fromEntries(
+            Object.entries(submitted).map(([key, value]) => [
+              key,
+              isMasked(key, value) ? (headerValue(stored, key) ?? value) : value,
+            ]),
+          )
+        : stored
     const kept = headers && Object.keys(headers).length > 0 ? headers : undefined
     providers[name] = {
       ...(rest as StoredProvider),
@@ -103,6 +178,9 @@ export function mergeConfig(
     }
   }
   const merged: QyConfig = { ...current, ...incoming, providers }
+  // 远程访问的设置只经 `/api/lan` 写入（远程监听器对该路径返回 404）：以提交的值为准时，设备可经本接口修改二维码中的地址。
+  if (current.lanAccess) merged.lanAccess = current.lanAccess
+  else delete merged.lanAccess
   /*
    * active、mediaDefaults 与 goalEvaluator 不脱敏，以前端提交的值为准：未携带即表示没有该项
    * （最后一个模型已删除，或评估模型改回与会话相同）。不要用 `{ ...current, ...incoming }` 保留旧值：
@@ -236,6 +314,21 @@ export const handleConfigApi: ApiHandler = async (url, req, d) => {
       ) {
         return json({ error: 'invalid', message: '无法保留接口密钥，请重新加载设置后重试' }, 422)
       }
+      // 屏蔽标记只能换回已保存的值：该请求头没有已保存的值时拒绝，不把标记写入配置。
+      for (const [name, provider] of Object.entries(incoming.providers ?? {})) {
+        const stored = current.providers[rename?.to === name ? rename.from : name]?.headers
+        const missing = maskedHeaderNames(provider.headers).filter(
+          (h) => headerValue(stored, h) === undefined,
+        )
+        if (missing.length) {
+          return json(
+            { error: 'invalid', message: `无法保留请求头 ${missing.join('、')} 的值，请重新填写` },
+            422,
+          )
+        }
+      }
+      const refused = d.caller === 'remote' ? remoteRefusal(current, incoming, rename) : null
+      if (refused) return json({ error: 'forbidden', message: refused }, 403)
       return mergeConfig(current, incoming, rename)
     })
     if (result instanceof Response) return result

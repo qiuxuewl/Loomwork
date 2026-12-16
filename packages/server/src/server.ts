@@ -55,6 +55,7 @@ import { PROVIDER_KEY_PATH, watchConfig } from './api/config.ts'
 import { handleApi, json } from './api/index.ts'
 import { LAN_API_PATH } from './api/lan.ts'
 import { publishPanelTabs } from './api/panel.ts'
+import type { ApiCaller } from './api/types.ts'
 import { serveArt } from './art.ts'
 import { BrowserBridge } from './browser/bridge.ts'
 import { browserCapability } from './browser/capability.ts'
@@ -616,6 +617,8 @@ export function serve(opts: ServeOptions) {
    * - 关闭远程访问时 `stop(true)` 断开全部远程连接，主监听器上的桌面端连接不受影响；
    * - 经隧道或本机反向代理到达的请求在本机看来都来自回环地址，而 `/internal/*` 与原生宿主路径只凭回环地址与宿主凭据判定，
    *   因此这里对它们一律返回 404；取回已保存的 API Key 的路径与远程访问的管理接口同样返回 404。
+   * - 其余请求以 `caller: 'remote'` 交给同一份 handler，按请求内容而不是路径判定的限制（钩子、接口地址、全局层 MCP 导入、
+   *   插件安装）由各处理器读取该字段；不要在此另列路径。
    *
    * 各监听器共用同一份 handler，因此共用同一个 bus / runs / store。handler 在下方定义，这里经后赋值的引用使用它。
    */
@@ -636,7 +639,7 @@ export function serve(opts: ServeOptions) {
         ) {
           return new Response('not found', { status: 404 })
         }
-        const forward = () => handlers.fetch(req, srv, scope)
+        const forward = () => handlers.fetch(req, srv, scope, 'remote')
         const res =
           scope === 'device'
             ? await lan.handle(req, srv.requestIP(req)?.address ?? '', forward)
@@ -716,10 +719,16 @@ export function serve(opts: ServeOptions) {
     maxRequestBodySize: MAX_HTTP_REQUEST_BODY_BYTES,
 
     /**
-     * 请求的分派，各监听器共用。`scope` 是请求到达的监听器所接受的凭据，原样交给 `Pairing.verify`：
-     * Bun 调用时只传入前两个参数，主监听器因此取缺省值，按进程令牌鉴权；远程监听器显式传入（`serveRemote`）。
+     * 请求的分派，各监听器共用。`scope` 是请求到达的监听器所接受的凭据，原样交给 `Pairing.verify`；`caller` 交给各 API 处理器
+     * （`ApiCaller`）。Bun 调用时只传入前两个参数，主监听器因此取缺省值，按进程令牌鉴权、按本机请求处理；
+     * 远程监听器显式传入（`serveRemote`）。
      */
-    async fetch(req: Request, srv: Bun.Server<SocketData>, scope: AuthScope = 'process') {
+    async fetch(
+      req: Request,
+      srv: Bun.Server<SocketData>,
+      scope: AuthScope = 'process',
+      caller: ApiCaller = 'local',
+    ) {
       const url = new URL(req.url)
 
       if (url.pathname === '/internal/app-update') {
@@ -851,6 +860,7 @@ export function serve(opts: ServeOptions) {
         }
         try {
           const res = await handleApi(url, req, {
+            caller,
             store: opts.store,
             config: opts.config,
             bus,

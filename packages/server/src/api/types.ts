@@ -24,7 +24,15 @@ import type { Pairing } from '../pairing.ts'
 import type { RenderQueue } from '../render/queue.ts'
 import type { RunManager } from '../runs.ts'
 
+/**
+ * 请求到达的监听器：`remote` 为远程监听器（局域网直连与云端隧道），`local` 为主监听器。
+ * 由 `server.ts` 的 `serveRemote` 传入，是「是否经远程访问」的唯一判定；处理器只读取本字段，不按地址或请求头推断。
+ */
+export type ApiCaller = 'local' | 'remote'
+
 export interface ApiDeps {
+  /** 见 `ApiCaller`。 */
+  caller: ApiCaller
   store: Store
   config: QyConfig
   bus: EventBus

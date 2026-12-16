@@ -32,7 +32,6 @@ import {
   fileLogSink,
   loadConfig,
   MCP_CONFIG,
-  type QyConfig,
   resolveModel,
   Session,
 } from '@qywork/runtime'
@@ -52,10 +51,8 @@ import {
 import { ContentStore, contentPathFor, type ProcessExitObservation, Store } from '@qywork/store'
 import {
   CommandPort,
-  CREDENTIAL_NAME_PATTERN,
   detectSandbox,
   OfficePort,
-  REDACTED,
   runCommandRunner,
   setCommandRunner,
   startCommandRunner,
@@ -157,7 +154,8 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === 'config') {
     const cfg = await loadConfig()
     process.stdout.write(`配置文件：${configPath()}\n账本：${dataPath()}\n\n`)
-    process.stdout.write(`${JSON.stringify(printableConfig(cfg), null, 2)}\n`)
+    // 与 `GET /api/config` 同一实现：`apiKey` 换为 `hasApiKey`，凭证型请求头的值换为屏蔽标记（CLAUDE.md E 节）。
+    process.stdout.write(`${JSON.stringify(redactConfig(cfg), null, 2)}\n`)
     // 体检结果写入 stderr：stdout 中的 JSON 需要能直接通过管道交给 jq，混入提示文字后不再是合法 JSON。
     for (const p of [...diagnoseConfig(cfg), ...diagnoseRunnable(cfg), ...configNotices(cfg)]) {
       process.stderr.write(`\n${YELLOW}⚠${RESET} ${p}\n`)
@@ -199,25 +197,6 @@ async function main(argv: string[]): Promise<number> {
 
   process.stderr.write(`未知命令：${cmd}\n\n${usage()}`)
   return 2
-}
-
-/**
- * `qy config` 输出的配置。明文凭证不随配置输出（CLAUDE.md E 节）：接口的 `apiKey` 换为 `hasApiKey`，与 `GET /api/config`
- * 是同一实现；名称形似凭证的请求头（`CREDENTIAL_NAME_PATTERN`，`collectSecrets` 按同一判据收集）的值换为屏蔽标记。
- * `GET /api/config` 保留请求头的原值，供设置页编辑。
- */
-function printableConfig(cfg: QyConfig): ReturnType<typeof redactConfig> {
-  const shown = redactConfig(cfg)
-  for (const provider of Object.values(shown.providers)) {
-    if (!provider.headers) continue
-    provider.headers = Object.fromEntries(
-      Object.entries(provider.headers).map(([name, value]) => [
-        name,
-        CREDENTIAL_NAME_PATTERN.test(name) ? REDACTED : value,
-      ]),
-    )
-  }
-  return shown
 }
 
 /** 存在未知参数时报错并返回退出码 2；否则返回 null。 */
