@@ -2,13 +2,16 @@
  * 数据的定期备份：主账本与正文库每天备份一次，每次一个以开始时刻命名的目录，保留最近 `KEEP` 份。
  *
  * 本模块不保存状态：上一次备份的时刻取自备份目录中各子目录的名称，每个 tick 重新读取。
- * 备份先写入带 `.partial` 后缀的目录，全部写完后改名；带该后缀的目录是中断的备份，下一次备份之前删除。
+ * 备份先写入带 `.partial` 后缀的目录，全部写完后改名。本次未写成完整的一份（检查点未能清空、复制或改名出错）时当场删除该目录；
+ * 进程在复制期间退出时留下的该目录，下一次备份之前删除。
+ * 剩余空间不足以容纳全部副本并保留 `RESERVE_BYTES` 时不备份：副本写满磁盘时，账本与正文库随后的写入失败。
  *
  * 有写入账本的任务在运行时不备份：复制期间检查点暂停（`store` 的 `backupDatabases`），-wal 文件随写入增长。
  */
 
 import type { Database } from 'bun:sqlite'
-import { mkdir, readdir, rename, rm } from 'node:fs/promises'
+import { statSync } from 'node:fs'
+import { mkdir, readdir, rename, rm, statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 import { log } from '@qywork/core'
 import { backupDatabases } from '@qywork/store'
@@ -24,6 +27,9 @@ const BACKUP_TICK_MS = 10 * 60 * 1000
 
 const PARTIAL = '.partial'
 
+/** 副本写完之后磁盘上至少保留的空间：复制期间与之后账本、正文库与工作区仍在写入。 */
+const RESERVE_BYTES = 512 * 1024 * 1024
+
 export interface DataBackupDeps {
   /** 待备份的库，`name` 是它在备份目录中的文件名。 */
   databases: readonly { db: Database; name: string }[]
@@ -34,6 +40,19 @@ export interface DataBackupDeps {
   /** 是否有写入账本的任务在运行。 */
   busy(): boolean
   now?(): number
+  /** 备份目录所在卷的剩余空间（字节），缺省按 `statfs` 读取。 */
+  freeSpace?(dir: string): Promise<number>
+}
+
+async function statfsFree(dir: string): Promise<number> {
+  const fs = await statfs(dir)
+  return fs.bavail * fs.bsize
+}
+
+/** 一个库的副本所需的空间：主文件加 -wal 文件。备份前的检查点把 -wal 中的内容写回主文件。 */
+function copySize(filename: string): number {
+  const size = (path: string) => statSync(path, { throwIfNoEntry: false })?.size ?? 0
+  return size(filename) + size(`${filename}-wal`)
 }
 
 /** 备份目录的名称：本地时间的 `年月日-时分秒`，按名称排序即按时间排序。 */
@@ -62,7 +81,7 @@ export function backupTime(name: string): number | null {
 }
 
 /**
- * 到期时备份一次。返回本次的结果：`done` 已写入一份，`skipped` 未到期、未开启、有写入账本的任务在运行或上一次尚未结束，
+ * 到期时备份一次。返回本次的结果：`done` 已写入一份，`skipped` 未到期、未开启、有写入账本的任务在运行、上一次尚未结束或剩余空间不足，
  * `retry` 数据库此刻无法取得一致的副本（见 `backupDatabases`），下一个 tick 重试。
  */
 export function startDataBackup(
@@ -84,17 +103,27 @@ export function startDataBackup(
       for (const name of names.filter((n) => n.endsWith(PARTIAL))) {
         await rm(join(deps.dir, name), { recursive: true, force: true })
       }
+      await mkdir(deps.dir, { recursive: true })
+      const needed = deps.databases.reduce((n, { db }) => n + copySize(db.filename), 0)
+      const free = await (deps.freeSpace ?? statfsFree)(deps.dir)
+      if (free < needed + RESERVE_BYTES) {
+        log.warn('backup', '剩余空间不足，本次未备份', { dir: deps.dir, needed, free })
+        return 'skipped'
+      }
       const name = backupName(now())
       const partial = join(deps.dir, `${name}${PARTIAL}`)
       await mkdir(partial, { recursive: true })
-      const written = await backupDatabases(
-        deps.databases.map(({ db, name: file }) => ({ db, to: join(partial, file) })),
-      )
-      if (!written) {
-        await rm(partial, { recursive: true, force: true })
-        return 'retry'
+      let kept = false
+      try {
+        const written = await backupDatabases(
+          deps.databases.map(({ db, name: file }) => ({ db, to: join(partial, file) })),
+        )
+        if (!written) return 'retry'
+        await rename(partial, join(deps.dir, name))
+        kept = true
+      } finally {
+        if (!kept) await rm(partial, { recursive: true, force: true })
       }
-      await rename(partial, join(deps.dir, name))
       // 新的一份写完之后才删除旧的：先删除时，写入失败会使可用的备份少于 `KEEP` 份。
       for (const old of [...complete, name].sort().slice(0, -KEEP)) {
         await rm(join(deps.dir, old), { recursive: true, force: true })

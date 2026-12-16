@@ -1,5 +1,5 @@
 /**
- * 覆盖 `data-backup.ts`：到期判定、开关与忙态、保留份数、中断的备份的清理，以及目录名称与时刻的互换；
+ * 覆盖 `data-backup.ts`：到期判定、开关与忙态、保留份数、中断与失败的备份的清理、剩余空间不足时跳过，以及目录名称与时刻的互换；
  * 以及 `server.ts` 交给备份的忙态判据（不含后台命令）。
  */
 
@@ -27,19 +27,20 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
-/** 两个 WAL 模式的库与一个备份调度；时刻、开关与忙态由返回的对象改写。 */
-async function setup() {
+/** 两个 WAL 模式的库与一个备份调度；时刻、开关、忙态与剩余空间由返回的对象改写。 */
+async function setup(opts: { names?: string[] } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'qy-data-backup-'))
   dirs.push(root)
-  const databases = ['qywork.sqlite3', 'qywork_content.sqlite3'].map((name) => {
-    const db = new Database(join(root, name), { create: true })
+  const names = opts.names ?? ['qywork.sqlite3', 'qywork_content.sqlite3']
+  const databases = names.map((name, i) => {
+    const db = new Database(join(root, `db-${i}.sqlite3`), { create: true })
     open.push(db)
     db.exec('PRAGMA journal_mode = WAL')
     db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY)')
     db.exec('INSERT INTO t DEFAULT VALUES')
     return { db, name }
   })
-  const state = { now: START, enabled: true, busy: false }
+  const state = { now: START, enabled: true, busy: false, free: Number.MAX_SAFE_INTEGER }
   const dir = join(root, 'backups')
   const backup = startDataBackup(
     {
@@ -48,6 +49,7 @@ async function setup() {
       enabled: () => state.enabled,
       busy: () => state.busy,
       now: () => state.now,
+      freeSpace: async () => state.free,
     },
     // 计时器不参与：各用例直接调用 `run`。
     DAY,
@@ -153,6 +155,28 @@ test('中断的备份不计为已备份，下一次备份之前删除', async ()
   const { dir, run, list } = await setup()
   await mkdir(join(dir, '20261207-090000.partial'), { recursive: true })
   await writeFile(join(dir, '20261207-090000.partial', 'qywork.sqlite3'), 'half')
+  expect(await run()).toBe('done')
+  expect(await list()).toEqual(['20261207-103000'])
+})
+
+/**
+ * 原始失败形状：复制中途出错（磁盘写满、文件被占用）时，本次的 .partial 目录与其中已复制的整份账本留在磁盘上，
+ * 直到下一次到期的备份开始时才删除；磁盘写满时剩余空间在此期间保持为零。
+ */
+test('复制中途失败：删除本次的 .partial 目录，不留下已复制的副本', async () => {
+  // 第二个库的副本名称含 NUL，复制它时抛出；此时第一个库已复制完成。
+  const { run, dir } = await setup({ names: ['qywork.sqlite3', 'bad\0name.sqlite3'] })
+  await expect(run()).rejects.toThrow()
+  expect(await readdir(dir)).toEqual([])
+})
+
+/** 原始失败形状：备份前不检查剩余空间，副本写满磁盘，账本与正文库随后的写入失败。 */
+test('剩余空间不足以容纳全部副本并保留余量时跳过，不写入任何内容；空间足够时照常备份', async () => {
+  const { state, dir, run, list } = await setup()
+  state.free = 1024
+  expect(await run()).toBe('skipped')
+  expect(await readdir(dir).catch(() => [])).toEqual([])
+  state.free = Number.MAX_SAFE_INTEGER
   expect(await run()).toBe('done')
   expect(await list()).toEqual(['20261207-103000'])
 })
