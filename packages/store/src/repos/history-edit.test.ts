@@ -1,5 +1,6 @@
 /**
- * 会话历史的整体修改。覆盖范围：`repos/history-edit.ts` 的 `rewindConversation`：撤回到消息（整轮），与撤回到运行中注入的用户输入（截断该轮）。
+ * 会话历史的整体修改。覆盖范围：`repos/history-edit.ts` 的 `rewindConversation`：撤回到消息（整轮），与撤回到运行中注入的用户输入（截断该轮），
+ * 返回被删除的子会话；`rewindRuns`：撤回将删除的轮次与被截断的步骤。
  */
 
 import { expect, test } from 'bun:test'
@@ -8,7 +9,7 @@ import { Store } from '../db.ts'
 import { registerResource } from '../resources.ts'
 import { createConversation, getConversation, listChildConversations } from './conversations.ts'
 import { fileReadHash, recordFileRead } from './file-reads.ts'
-import { rewindConversation } from './history-edit.ts'
+import { rewindConversation, rewindRuns } from './history-edit.ts'
 import { appendMessage, listMessages } from './messages.ts'
 import { listProviderRequests, openProviderRequest } from './provider-requests.ts'
 import { appendRunMedia, createRun, finishRun, getRun, listRuns, updateRunUsage } from './runs.ts'
@@ -86,7 +87,10 @@ test('撤回：删除该消息与其后的消息、轮次和步骤，返回被�
     await turn(store, cv.id, ws.id, '第三问')
 
     const taken = rewindConversation(store, cv.id, second.message)
-    expect(taken).toEqual({ content: '第二问', attachments: [] })
+    expect(taken).toEqual({
+      input: { content: '第二问', attachments: [] },
+      removedConversations: [],
+    })
 
     expect(listMessages(store, cv.id).map((m) => m.content)).toEqual(['第一问'])
     expect(listRuns(store, cv.id).map((r) => r.id)).toEqual([first.run])
@@ -138,12 +142,28 @@ test('撤回：被删除的步骤派发出的子会话一并删除，撤回点�
       parentConversationId: cv.id,
       title: '后派发的',
     })
-    await turn(store, dropped.id, ws.id, '子任务二', { stepId: second.tool, nodeId: 'n1' })
+    const droppedRun = await turn(store, dropped.id, ws.id, '子任务二', {
+      stepId: second.tool,
+      nodeId: 'n1',
+    })
     // 先派发的子会话在撤回点之后又被续接了一轮：只删除这一轮，子会话保留。
-    await turn(store, kept.id, ws.id, '续接', { stepId: second.tool, nodeId: 'n2' })
+    const resumed = await turn(store, kept.id, ws.id, '续接', { stepId: second.tool, nodeId: 'n2' })
 
-    rewindConversation(store, cv.id, second.message)
+    const grandchild = createConversation(store, {
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      parentConversationId: dropped.id,
+      title: '后派发的子会话再派发的',
+    })
+    const removedRuns = rewindRuns(store, cv.id, second.message)
 
+    // 撤回返回被删除的子会话，含随之级联删除的后代：调用方据此清理它们的临时目录与附件目录。
+    expect(rewindConversation(store, cv.id, second.message)?.removedConversations.sort()).toEqual(
+      [dropped.id, grandchild.id].sort(),
+    )
+    expect(removedRuns?.cutSteps).toEqual([])
+    expect(removedRuns?.runs.sort()).toEqual([second.run, droppedRun.run, resumed.run].sort())
     expect(listChildConversations(store, cv.id).map((c) => c.title)).toEqual(['先派发的'])
     expect(getConversation(store, dropped.id)).toBeNull()
     expect(listMessages(store, kept.id).map((m) => m.content)).toEqual(['子任务一'])
@@ -335,9 +355,26 @@ test('撤回到运行中注入的输入：该轮截断于该输入，其后的�
   try {
     const t = await injectedTurn(store, cv.id, ws.id)
 
+    // 截断的一轮不整轮删除：它在注入点及之后的步骤列入 `cutSteps`，之后的轮次与注入后派发的子会话轮次整轮删除。
+    const scope = rewindRuns(store, cv.id, t.injected.id)
+    expect(scope?.cutSteps).toEqual(
+      listSteps(store, t.run)
+        .filter((s) => s.seq >= t.injected.seq)
+        .map((s) => s.id),
+    )
+    expect(scope?.runs).toContain(t.later.run)
+    expect(scope?.runs).not.toContain(t.run)
+    expect(scope?.runs).not.toContain(t.kept.run)
+    expect(scope?.runs).toEqual(
+      expect.arrayContaining(listRuns(store, t.droppedChild.id).map((r) => r.id)),
+    )
+
     expect(rewindConversation(store, cv.id, t.injected.id)).toEqual({
-      content: '改成蓝色',
-      attachments: [{ type: 'file', path: 'a.png', name: 'a.png', mime: 'image/png', size: 1 }],
+      input: {
+        content: '改成蓝色',
+        attachments: [{ type: 'file', path: 'a.png', name: 'a.png', mime: 'image/png', size: 1 }],
+      },
+      removedConversations: [t.droppedChild.id],
     })
 
     expect(listMessages(store, cv.id).map((m) => m.content)).toEqual(['第一问', '做一个页面'])

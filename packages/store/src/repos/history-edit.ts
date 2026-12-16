@@ -22,6 +22,7 @@ import type {
 type UsageTurn = RunUsage['turns'][number]
 
 import { readJson, type Store, writeJson } from '../db.ts'
+import { listConversationTreeIds } from '../fork/tree.ts'
 import { pruneRequestEnvelopes } from '../monitor/envelopes.ts'
 import type { MessageRow } from '../rows.ts'
 import { earliestCheckpoints, type FileCheckpoint } from './file-checkpoints.ts'
@@ -185,7 +186,23 @@ export function rewindFiles(
 }
 
 /**
- * 撤回到一条用户输入之前，返回被撤回的正文与附件供调用方放回输入框。`id` 是消息 id 或注入输入的步骤 id。
+ * 撤回到这条用户输入之前时删除的执行：整轮删除的轮次（含逐层派发的子会话轮次），与被截断的一轮中删除的步骤。
+ * 调用方据此在撤回之前停止由它们启动、仍在运行的后台命令。`id` 不是本会话的撤回点时返回 null。
+ */
+export function rewindRuns(
+  store: Store,
+  conversationId: ConversationId,
+  id: MessageId | StepId,
+): { runs: string[]; cutSteps: string[] } | null {
+  const point = pointOf(store, conversationId, id)
+  if (!point) return null
+  const { runs, cutSteps } = rewindScope(store, conversationId, point)
+  return { runs, cutSteps }
+}
+
+/**
+ * 撤回到一条用户输入之前，返回被撤回的正文与附件供调用方放回输入框，以及随之删除的子会话（含级联删除的后代）：
+ * 调用方据此删除它们在账本之外的目录。`id` 是消息 id 或注入输入的步骤 id。
  *
  * 删除撤回点及其后的全部消息与轮次。撤回点是注入的输入时，该轮截断：seq 不小于它的步骤、它之后发出的请求记录、
  * 登记的中间资源、目标评估与文件检查点（段号不小于它）删除，轮次行上由这些记录推出的列按保留部分重写（`truncateRun`）。
@@ -203,10 +220,12 @@ export function rewindConversation(
   store: Store,
   conversationId: ConversationId,
   id: MessageId | StepId,
-): RewoundInput | null {
+): { input: RewoundInput; removedConversations: ConversationId[] } | null {
   return store.tx(() => {
     const point = pointOf(store, conversationId, id)
     if (!point) return null
+    // 删除之前列出整棵会话树：子会话被删除后，经外键级联删除的后代无法再从账本列出。
+    const tree = listConversationTreeIds(store, conversationId)
 
     const op = point.after.inclusive ? '>=' : '>'
     const messages = idsOf(
@@ -269,7 +288,8 @@ export function rewindConversation(
       .run(Date.now(), conversationId)
 
     pruneRequestEnvelopes(store)
-    return point.input
+    const exists = store.db.query('SELECT 1 FROM conversations WHERE id = ?')
+    return { input: point.input, removedConversations: tree.filter((cv) => !exists.get(cv)) }
   })
 }
 

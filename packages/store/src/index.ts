@@ -73,7 +73,7 @@ export {
 // 会话读取文件时的内容哈希：写入前的新鲜度校验
 export { fileReadHash, recordFileRead } from './repos/file-reads.ts'
 // 会话历史的整体修改：撤回到一条用户消息之前，以及撤回时可还原的文件
-export { rewindConversation, rewindFiles } from './repos/history-edit.ts'
+export { rewindConversation, rewindFiles, rewindRuns } from './repos/history-edit.ts'
 // 读写：消息；以用户消息分页的历史页与变更页
 export {
   appendMessage,

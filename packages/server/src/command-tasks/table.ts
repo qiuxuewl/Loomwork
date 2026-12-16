@@ -211,6 +211,24 @@ export class CommandTaskTable {
     for (const task of this.byConversation.get(conversationId)?.values() ?? []) task.stop()
   }
 
+  /**
+   * 结束由这些轮次（`runIds`）或步骤（`stepIds`）启动的后台命令，不论属于哪个会话，等到它们全部退出。被停止的命令不投递回执。
+   * 撤回删除这些轮次与步骤之前调用：之后结束的命令的回执会在撤回后的会话中发起一轮，而模型的历史中已没有该任务。
+   */
+  async stopFrom(runIds: readonly string[], stepIds: readonly string[]): Promise<void> {
+    const runs = new Set(runIds)
+    const steps = new Set(stepIds)
+    const ending: Promise<boolean>[] = []
+    for (const table of this.byConversation.values()) {
+      for (const task of table.values()) {
+        if (!runs.has(task.runId) && !steps.has(task.stepId)) continue
+        task.stop()
+        ending.push(task.ended)
+      }
+    }
+    await Promise.all(ending)
+  }
+
   /** 服务退出：结束全部后台命令。被停止的命令不投递回执。 */
   stopAll(): void {
     for (const table of this.byConversation.values()) {

@@ -79,6 +79,7 @@ import {
   requestWithPrevious,
   rewindConversation,
   rewindFiles,
+  rewindRuns,
   setConversationTitle,
   usageEntries,
   usageTotals,
@@ -390,6 +391,23 @@ async function boardCanvases(d: ApiRequestDeps, targets: string[]): Promise<stri
   return [...new Set(found.filter((p): p is string => p !== null))]
 }
 
+/**
+ * 删除已从账本删除的会话在账本之外的目录：工作区中的会话临时目录（`root` 为 null 时工作区已移除，跳过）与附件目录。
+ * 删除会话与撤回删除的子会话共用。
+ *
+ * 附件目录只删除该目录，不按 `Attachment.path` 逐条删除：路径型附件指向用户自己的文件（拖入的原图、项目中的文档），
+ * 逐条删除即删除用户数据。该目录中只存放没有其他副本的字节（剪贴板位图、浏览器上传），删除不影响其他记录。
+ * 附件目录删除失败不改变调用方的结果：回收的是磁盘空间，与正确性无关。
+ */
+async function removeConversationFiles(
+  root: string | null | undefined,
+  ids: readonly ConversationId[],
+): Promise<void> {
+  if (root) await removeConversationTemp(root, ids)
+  for (const cv of ids)
+    await rm(attachmentsDirOf(cv), { recursive: true, force: true }).catch(() => {})
+}
+
 export const handleConversationsApi: ApiHandler = async (url, req, d) => {
   /** 界面只显示声明 inline 的工具图像，只为这些 step 读取字节；其余 step 只带引用。 */
   const withInlineImages = (step: Step): Step =>
@@ -547,7 +565,9 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       // 副本的消息按原顺序生成新 id，分叉点之后的第一条消息在两条会话中的序号相同。
       const next = listMessages(d.store, fork.id)[at + 1]
       if (next) {
-        rewindConversation(d.store, fork.id, next.id)
+        // 副本中被删除的子会话的附件目录由 `forkConversation` 复制而来，随之删除。
+        const removed = rewindConversation(d.store, fork.id, next.id)?.removedConversations ?? []
+        await removeConversationFiles(getWorkspace(d.store, fork.workspaceId)?.rootPath, removed)
         try {
           d.collectGarbage()
         } catch {
@@ -591,6 +611,8 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
    * `restoreFiles: true` 时同时把文件工具在被撤回的轮次中修改过的文件还原到撤回点之前（`checkpoints/restore.ts`），
    * 结果在 `files` 中返回；有文件当前无法写入时返回 409 并在 `blocked` 中列出，不撤回，用户解除占用后可以重试。
    * `GET` 返回将被还原的路径数，界面据此决定是否提供该选择。
+   *
+   * 被撤回的轮次与被截断的步骤启动的后台命令在撤回之前结束；撤回删除的子会话的临时目录与附件目录随之删除。
    */
   const rewindMatch = /^\/api\/conversations\/([^/]+)\/rewind$/.exec(p)
   if (rewindMatch && req.method === 'GET') {
@@ -618,12 +640,21 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
         ? (body.messageId as MessageId | StepId)
         : null
     if (!messageId) return json({ error: '缺少 messageId' }, 422)
-    // 还原在删除记录之前、与忙碌检查在同一个同步段中完成，理由见 `restoreFiles`。
+    const scope = rewindRuns(d.store, id, messageId)
+    if (!scope) return json({ error: 'message not found', message: '消息不存在' }, 404)
+    /*
+     * 先结束被撤回的轮次与步骤启动的后台命令并等到它们退出：仍在运行的命令会在还原之后继续写入文件，
+     * 结束时的回执会在撤回后的会话中发起一轮。被停止的命令不投递回执。
+     */
+    await d.commands.stopFrom(scope.runs, scope.cutSteps)
+    // 等待期间可能开始了新的一轮：忙碌检查、还原与改写须在同一个同步段中，其间有 await 时新的一轮可以在检查之后写入这些行。
+    if (d.runs.isBusy(id)) return json({ error: '该会话正在执行，请先中断' }, 409)
+    // 还原在删除记录之前完成，理由见 `restoreFiles`。
     let files: RestoreReport | null = null
+    const root = getWorkspace(d.store, conversation.workspaceId)?.rootPath ?? null
     if (body.restoreFiles === true) {
       const plan = rewindFiles(d.store, id, messageId)
       if (!plan) return json({ error: 'message not found', message: '消息不存在' }, 404)
-      const root = getWorkspace(d.store, conversation.workspaceId)?.rootPath ?? null
       const outcome = restoreFiles(plan, d.readContent, root)
       if (!outcome.ok) {
         const list = outcome.blocked.map((f) => `${f.path}（${f.reason}）`).join('、')
@@ -638,8 +669,10 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       }
       files = outcome.report
     }
-    const message = rewindConversation(d.store, id, messageId)
-    if (!message) return json({ error: 'message not found', message: '消息不存在' }, 404)
+    const rewound = rewindConversation(d.store, id, messageId)
+    if (!rewound) return json({ error: 'message not found', message: '消息不存在' }, 404)
+    const message = rewound.input
+    await removeConversationFiles(root, rewound.removedConversations)
     try {
       d.collectGarbage()
     } catch {
@@ -725,17 +758,8 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       d.bus.publish({ type: 'conversation.deleted', conversationId: id })
       // 关闭该会话名下的内置浏览器 AI 页面：会话删除后页面归属无从追溯，保留即成为孤立页面。
       await d.closeBrowserPages(id)
-      // 临时目录按删除之前列出的会话树删除：子会话随父会话级联删除后无法再从账本列出。
-      if (root) await removeConversationTemp(root, tree)
-      /*
-       * 附件目录随会话一并删除。只删除该目录，不按 `Attachment.path` 逐条删除：
-       * 路径型附件指向用户自己的文件（拖入的原图、项目中的文档），逐条删除即删除用户数据。
-       * 该目录中只存放没有其他副本的字节（剪贴板位图、浏览器上传），删除不影响其他记录。
-       *
-       * 删除失败不改变接口结果：回收的是磁盘空间，与正确性无关。
-       */
-      for (const cv of tree)
-        await rm(attachmentsDirOf(cv), { recursive: true, force: true }).catch(() => {})
+      // 目录按删除之前列出的会话树删除：子会话随父会话级联删除后无法再从账本列出。
+      await removeConversationFiles(root, tree)
       /*
        * 正文回收放在主库删除提交之后。若放在同一事务中，事务回滚会恢复引用，
        * 而已删除的字节无法恢复，形成悬空引用。

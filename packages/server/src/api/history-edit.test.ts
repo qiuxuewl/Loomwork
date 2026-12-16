@@ -4,7 +4,8 @@
  * 覆盖范围：`api/conversations.ts` 的 `POST /api/conversations/<id>/rewind`，以及 `/fork` 带 `messageId` 的形状：
  * 前置条件（会话存在、不是子会话、没有运行中的轮次或子 agent）、广播的事件、分支截断的位置与附件的复制；
  * `GET .../rewind` 的可还原文件数与 `restoreFiles` 的还原（检查点经真实的文件工具记录）：之后被修改的文件跳过，
- * 有文件无法写入时整次撤回返回 409。
+ * 有文件无法写入时整次撤回返回 409；撤回停止被删除的轮次启动的后台命令（`command-tasks/table.ts` 的 `stopFrom`），
+ * 删除被撤回删除的子会话的临时目录与附件目录。
  * 账本一侧的删除由 `store/src/repos/history-edit.test.ts` 覆盖，整棵会话树的复制由 `store/src/fork/` 与
  * `conversations/fork.test.ts` 覆盖，此处不重复。
  */
@@ -24,6 +25,7 @@ import {
   createConversation,
   createRun,
   finishRun,
+  getConversation,
   listConversations,
   listMessages,
   listRuns,
@@ -32,7 +34,13 @@ import {
   Store,
   upsertWorkspace,
 } from '@qywork/store'
-import { commandShell, FileCheckpointPort, registerBuiltinTools } from '@qywork/tools'
+import {
+  commandShell,
+  conversationTempDir,
+  FileCheckpointPort,
+  registerBuiltinTools,
+} from '@qywork/tools'
+import { CommandTaskTable } from '../command-tasks/table.ts'
 import { forkWithAttachments } from '../conversations/fork.ts'
 import { attachmentsDirOf } from './attachments.ts'
 import { handleConversationsApi } from './conversations.ts'
@@ -78,6 +86,7 @@ async function setup(root = '/tmp/ws') {
     forkConversation: (id: ConversationId, title: string) =>
       forkWithAttachments(store, content, id, title, (owner) => delegating.has(owner)),
     readContent: (hash: string) => content.readAll(hash),
+    commands: new CommandTaskTable(() => {}, store),
   } as unknown as ApiRequestDeps
   const post = (path: string, body: unknown = {}) => {
     const url = new URL(`http://x${path}`)
@@ -629,6 +638,131 @@ test('撤回并还原：有文件无法写入时返回 409 并列出路径，记
     })
     expect(((await retry?.json()) as { files: unknown }).files).toEqual({ restored: 2, failed: [] })
     expect(await readFile(join(root, 'data.csv'), 'utf8')).toBe('原始数据')
+  } finally {
+    close()
+  }
+})
+
+/** 一条转入后台的任务的替身：`stop` 之后 `settled` 以没有回执兑现，与真实命令被停止时相同。 */
+function backgroundTask(runId: string, stepId: string) {
+  const end = Promise.withResolvers<{ receipt: string | null; fileChanges: [] }>()
+  const state = { stopped: false }
+  return {
+    state,
+    task: {
+      command: `任务 ${stepId}`,
+      stepId,
+      runId,
+      output: () => ({ stdout: '', stderr: '', dropped: { stdout: 0, stderr: 0 } }) as never,
+      input: null,
+      stop: () => {
+        state.stopped = true
+        end.resolve({ receipt: null, fileChanges: [] })
+      },
+      settled: end.promise,
+    },
+  }
+}
+
+/**
+ * 原始失败形状：撤回不停止被撤回轮次启动的后台命令：命令结束时回执在撤回后的会话中发起一轮，模型的历史中没有该任务，
+ * 命令在还原之后仍可继续写入文件；撤回删除的子会话的临时目录与附件目录留在磁盘上。
+ */
+test('撤回停止被删除的轮次与被截断的步骤启动的后台命令，不投递回执；之前轮次的命令继续运行；被删除的子会话的临时目录与附件目录一并删除', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'qywork-rewind-commands-')))
+  dirs.push(root)
+  const { store, ws, cv, deps, post, close } = await setup(root)
+  const table = deps.commands
+  const delivered: string[] = []
+  const deliver = (f: { content: string }) => void delivered.push(f.content)
+  try {
+    await turn(store, cv.id, ws.id, '第一问')
+    const keptRun = listRuns(store, cv.id).at(-1)!.id
+    const keptStep = appendStep(store, { runId: keptRun, seq: 0, kind: 'tool_action' })
+    const second = await turn(store, cv.id, ws.id, '第二问')
+    const droppedRun = listRuns(store, cv.id).at(-1)!.id
+    const dispatch = appendStep(store, { runId: droppedRun, seq: 0, kind: 'tool_action' })
+    const child = createConversation(store, {
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      parentConversationId: cv.id,
+      title: '子任务',
+    })
+    const childMessage = appendMessage(store, {
+      conversationId: child.id,
+      role: 'user',
+      content: '子任务',
+    })
+    const childRun = createRun(store, {
+      conversationId: child.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: crypto.randomUUID(),
+      userMessageId: childMessage.id,
+      messageIdUpperBound: childMessage.id,
+      contextSnapshot: [],
+      dispatch: { stepId: dispatch.id, nodeId: 'n1' },
+    })
+    finishRun(store, childRun.id, { status: 'done', stopReason: 'completed' })
+    const childStep = appendStep(store, { runId: childRun.id, seq: 0, kind: 'tool_action' })
+
+    const kept = backgroundTask(keptRun, keptStep.id)
+    const dropped = backgroundTask(droppedRun, dispatch.id)
+    const inChild = backgroundTask(childRun.id, childStep.id)
+    table.adopt(cv.id, kept.task, deliver)
+    table.adopt(cv.id, dropped.task, deliver)
+    table.adopt(child.id, inChild.task, deliver)
+    await mkdir(conversationTempDir(root, child.id), { recursive: true })
+    await mkdir(attachmentsDirOf(child.id), { recursive: true })
+    await writeFile(join(attachmentsDirOf(child.id), 'a.png'), 'x')
+
+    const res = await post(`/api/conversations/${cv.id}/rewind`, { messageId: second })
+    expect(res?.status).toBe(200)
+    expect([kept.state.stopped, dropped.state.stopped, inChild.state.stopped]).toEqual([
+      false,
+      true,
+      true,
+    ])
+    expect(table.listOf(cv.id).map((c) => c.command)).toEqual([kept.task.command])
+    expect(table.listOf(child.id)).toEqual([])
+    expect(delivered).toEqual([])
+    expect(getConversation(store, child.id)).toBeNull()
+    expect(existsSync(conversationTempDir(root, child.id))).toBe(false)
+    expect(existsSync(attachmentsDirOf(child.id))).toBe(false)
+    kept.task.stop()
+  } finally {
+    close()
+  }
+})
+
+test('撤回到注入的输入：停止该轮在注入点之后的步骤启动的后台命令，注入点之前启动的继续运行', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'qywork-rewind-cut-commands-')))
+  dirs.push(root)
+  const { store, ws, cv, deps, post, close } = await setup(root)
+  const table = deps.commands
+  try {
+    await turn(store, cv.id, ws.id, '做一个页面')
+    const run = listRuns(store, cv.id).at(-1)!.id
+    const before = appendStep(store, { runId: run, seq: 0, kind: 'tool_action' })
+    const injected = appendStep(store, {
+      runId: run,
+      seq: 1,
+      kind: 'user',
+      content: '改成蓝色',
+      payload: { kind: 'user' },
+    })
+    const after = appendStep(store, { runId: run, seq: 2, kind: 'tool_action' })
+    const early = backgroundTask(run, before.id)
+    const late = backgroundTask(run, after.id)
+    table.adopt(cv.id, early.task, () => {})
+    table.adopt(cv.id, late.task, () => {})
+
+    const res = await post(`/api/conversations/${cv.id}/rewind`, { messageId: injected.id })
+    expect(res?.status).toBe(200)
+    expect([early.state.stopped, late.state.stopped]).toEqual([false, true])
+    early.task.stop()
   } finally {
     close()
   }
