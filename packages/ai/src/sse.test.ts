@@ -151,8 +151,31 @@ test('正文不是 SSE 而是 JSON 时抛出 NotSseBody，携带去除注释行�
     expect((err as NotSseBody).body).toBe(json.trim())
   }
   expect(await thrownBy('data: {"a":1}\n\n')).toBeNull()
-  expect(await thrownBy('<html><title>Welcome</title></html>')).toBeNull()
-  expect(await thrownBy(': keep-alive\n\n')).toBeNull()
+})
+
+/**
+ * 原始失败形状：正文是 HTML 页面或只有保活行时读取器不输出任何帧也不报错，各适配器报告「流在终态之前结束」或
+ * 「不含任何 SSE 数据」，归为暂时故障并持续重发；页面标题等原文丢失。一帧也没有时一律抛出 NotSseBody，由 errors.ts 归类。
+ */
+test('一帧也没有时抛出 NotSseBody：HTML 携带原文，只有保活行或空正文时为空串', async () => {
+  const thrownBy = async (...chunks: string[]) => {
+    try {
+      await collect(...chunks)
+      return null
+    } catch (err) {
+      return err
+    }
+  }
+  for (const [chunks, body] of [
+    [['<html><title>Welcome</title></html>'], '<html><title>Welcome</title></html>'],
+    [[': keep-alive\n\n'], ''],
+    [[''], ''],
+    [['OK'], 'OK'],
+  ] as const) {
+    const err = await thrownBy(...chunks)
+    expect(err).toBeInstanceOf(NotSseBody)
+    expect((err as NotSseBody).body).toBe(body)
+  }
 })
 
 /** 逐段送入分帧器，返回输出的各段；`cuts` 为切分处的字节偏移。 */

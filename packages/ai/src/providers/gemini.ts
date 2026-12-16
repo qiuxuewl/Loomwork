@@ -262,7 +262,8 @@ export class GeminiAdapter implements LlmAdapter {
         }
       }
 
-      // 流已结束但未收到 `finishReason`，表示传输被截断，处理方式与其他适配器相同。
+      // 流已结束但未收到 `finishReason`，表示传输被截断，处理方式与其他适配器相同；一帧也没有的正文不到达此处
+      // （`readSse` 的 `NotSseBody`）。
       if (!settled) {
         throw new ProviderError({
           code: 'network_error',

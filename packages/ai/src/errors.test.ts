@@ -1029,13 +1029,43 @@ describe('按用户的下一步动作分类', () => {
         }
       }
     }
-    // 不是错误对象的 JSON（端点未按流式答复）：没有可归类的字段，归为暂时不可用，正文保留原文的开头一段。
+    // 不是错误对象的 JSON（端点未按流式答复）：同一份请求重发得到同一种答复，不可重发，正文保留原文的开头一段。
     for (const [kind, err] of await failuresOf(200, '{"id":"r1","object":"chat.completion"}')) {
       expect([kind, err.code, err.message]).toEqual([
         kind,
-        'provider_unavailable',
+        'invalid_request',
         '响应不是 SSE：{"id":"r1","object":"chat.completion"}',
       ])
+    }
+  })
+
+  /**
+   * 原始失败形状：Base URL 指向网站时接口以 200 答复 HTML 首页，chat 协议报告「响应为 200 但不含任何 SSE 数据」，
+   * 另三种协议报告「流在终态之前结束」，都归为暂时故障并不设上限地重发，页面标题丢失。
+   * 只有空正文（含只有保活行）仍是暂时故障：网关在请求处理之前返回空的 200 时重发可以恢复。
+   */
+  test('200 的 HTML 与其他非 SSE 正文不可重发并保留原文，空正文仍为暂时故障，四种协议一致', async () => {
+    const page = '<!doctype html><html><head><title>Console</title></head><body><div id="app"></div></body></html>'
+    for (const [kind, err] of await failuresOf(200, page)) {
+      expect([kind, err.code, err.message, err.rejected]).toEqual([
+        kind,
+        'invalid_request',
+        '响应不是 SSE：Console',
+        false,
+      ])
+    }
+    for (const [kind, err] of await failuresOf(200, 'OK', 'text/plain')) {
+      expect([kind, err.code, err.message]).toEqual([kind, 'invalid_request', '响应不是 SSE：OK'])
+    }
+    for (const body of ['', ': keep-alive\n\n']) {
+      for (const [kind, err] of await failuresOf(200, body, 'text/event-stream')) {
+        expect([kind, err.code, err.message, err.rejected]).toEqual([
+          kind,
+          'provider_unavailable',
+          '响应为 200 但正文为空',
+          false,
+        ])
+      }
     }
   })
 
@@ -1052,7 +1082,7 @@ describe('按用户的下一步动作分类', () => {
       for (const [kind, err] of await failuresOf(200, body, 'application/json')) {
         expect([kind, err.code, err.message, err.rejected]).toEqual([
           kind,
-          'provider_unavailable',
+          'invalid_request',
           `响应不是 SSE：${body}`,
           false,
         ])

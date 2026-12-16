@@ -204,7 +204,6 @@ export class OpenAICompatAdapter implements LlmAdapter {
         ...(trace.cloudRequestId ? { cloudRequestId: trace.cloudRequestId } : {}),
       }
 
-      let chunks = 0
       for await (const frame of readSse(res.body)) {
         // 收到终止标记即结束读取：读取器随即取消 body，不等待对端 FIN。
         if (frame.data === SSE_DONE) break
@@ -217,7 +216,6 @@ export class OpenAICompatAdapter implements LlmAdapter {
           throw classifyStreamError('openai_chat_completions', inlineError, this.vendor)
         }
         const chunk = parsed as unknown as CompatChunk
-        chunks++
         if (chunk.usage) applyUsage(counts, chunk.usage)
 
         const choice = chunk.choices?.[0]
@@ -299,36 +297,15 @@ export class OpenAICompatAdapter implements LlmAdapter {
       }
 
       /*
-       * 没有任何 chunk 表示这不是一次模型答复，必须报错。
-       *
-       * 判据放在此处而不是上层：只有此处能确认「SSE 流为空」。
-       * 离开本函数后，`usage` 与 `done` 会无条件 yield，上层统计事件数永远不为 0。
-       *
-       * 实测形状：Base URL 缺少 `/v1` 时，第三方接口对错误路径返回 200 与一个 HTML 首页，
-       * 解析器无法读取任何 chunk 且不抛错，该轮记为 0 token、0 步骤、`completed`，
-       * 消息已发送而没有任何输出，账本中也无法查到原因。
-       * `normalizeBaseUrl` 已消除该成因，但其他成因（反向代理丢弃流、
-       * 网关返回空的 200）仍然存在，而静默失败比任何具体成因都严重。
-       */
-      if (chunks === 0) {
-        throw new ProviderError({
-          code: 'provider_unavailable',
-          message: '响应为 200 但不含任何 SSE 数据',
-          provider: 'openai_chat_completions',
-          detail: { model: req.model },
-        })
-      }
-
-      /*
-       * 流已结束但从未收到 `finish_reason`，表示传输被截断，而非模型输出完毕。
+       * 流已结束但从未收到 `finish_reason`，表示传输被截断，而非模型输出完毕。一帧也没有的正文（HTML 页面、空正文）
+       * 不到达此处：`readSse` 抛出 `NotSseBody`，由 `errors.ts` 归类。
        *
        * 判据是 `finish_reason` 而非 `[DONE]`：部分第三方接口不发送终止标记，以 `[DONE]` 为判据
        * 会将正常结束报告为断流。
        *
        * 协议要求最后一个 chunk 带 `finish_reason`，用量也在同一 chunk 中。
        * 两者同时缺失只有一个成因：连接在模型输出完毕之前中断。默认值 `end_turn`
-       * 会将其记为正常完成，使思考中断的一轮被记为成功，
-       * 账本上该轮为 0 token、无法对账，与 `chunks === 0` 属于同一类静默失败。
+       * 会将其记为正常完成，使思考中断的一轮被记为成功，账本上该轮为 0 token、无法对账。
        *
        * 实测形状（2026-08-21，某第三方接口）：带 tools 的长思考请求
        * 约一半次数在 reasoning 中途结束响应体，既没有 `finish_reason`
@@ -336,9 +313,8 @@ export class OpenAICompatAdapter implements LlmAdapter {
        *
        * 记为传输失败而非 provider 拒绝：没有 HTTP 状态码，无法判断是否计费，
        * 因此已累积的 usage 随错误一并上报（见 `usage` 字段），账本行记为 `uncertain`
-       * 但数值真实。该轮由 `agent/loop/attempt.ts` 自动重发（上限见 `RESEND_LIMIT`）：正文未显示的
-       * 原样重发，已显示的将正文作为上一条消息写入 transcript 后带当前上下文继续发送；重发次数用尽后
-       * 界面显示一条说明「已收到多少、在何处断开」的错误，而不是一次虚假的成功。
+       * 但数值真实。该轮由 `agent/loop/attempt.ts` 按暂时故障自动重发：正文未显示的原样重发，
+       * 已显示的将正文作为上一条消息写入 transcript 后带当前上下文继续发送，而不是记为一次虚假的成功。
        */
       usage = normalizedUsage(counts)
       if (!rawFinish) {

@@ -359,8 +359,8 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
        * 用量也停留在估算值，该轮读数无法对账。
        *
        * 记为传输失败而非 provider 拒绝：没有 HTTP 状态码，无法判断是否计费，
-       * 账本行因此记为 `uncertain`。已接收量由 `agent/loop/attempt.ts` 的
-       * 现场读数补充，因此此处不再区分「没有任何事件」与「中途断开」两种描述。
+       * 账本行因此记为 `uncertain`。已接收量由 `agent/loop/attempt.ts` 的现场读数补充。
+       * 一帧也没有的正文（HTML 页面、空正文）不到达此处：`readSse` 抛出 `NotSseBody`，由 `errors.ts` 归类。
        */
       if (!settled) {
         throw new ProviderError({

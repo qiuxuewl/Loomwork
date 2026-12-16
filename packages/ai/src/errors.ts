@@ -780,12 +780,15 @@ function classify(
 }
 
 /**
- * 以 200 答复、正文是 JSON 而不是 SSE 的响应（`sse.ts` 的 `NotSseBody`）。
+ * 以 200 答复、一帧也没有的响应（`sse.ts` 的 `NotSseBody`），三种归类：
  *
- * 正文是接口的错误对象（带 `error` 字段，或顶层错误码 `code`）时按流内错误事件归类：原文与错误码都在其中，
- * 额度、鉴权等类别与流内错误事件相同，不重发。不要按传输中断归类：那样原文丢失，且额度用尽也会被重发。
- * 其余 JSON（端点未按流式答复）没有可归类的字段，归为暂时不可用，正文取原文的开头一段。
- * 成功信封（`{"code":0,"data":…}`、`"error":""`）不是错误对象：按错误对象归类时原文丢失，且记为接口拒绝。
+ * - 正文是接口的错误对象（带 `error` 字段，或顶层错误码 `code`）：按流内错误事件归类，原文与错误码都在其中，
+ *   额度、鉴权等类别与流内错误事件相同。不要按传输中断归类：那样原文丢失，且额度用尽也会被重发。
+ * - 空正文（含只有保活行）：暂时不可用。网关在处理请求之前返回空的 200 时，重发可以恢复。
+ * - 其余正文（HTML 页面、非流式的完整答复、成功信封、纯文本）：`invalid_request`。Base URL 指向网站或端点不按流式答复时，
+ *   同一份请求重发得到同一种答复；归为暂时故障时不设上限地重发，非流式的完整答复每次都计费。正文取 HTML 的标题
+ *   （`bodyMessage`）或原文的开头一段。成功信封（`{"code":0,"data":…}`、`"error":""`）不是错误对象：
+ *   按错误对象归类时原文丢失，且记为接口拒绝。
  */
 function classifyNotSse(
   provider: ProviderKind,
@@ -802,9 +805,13 @@ function classifyNotSse(
         ? body
         : null)
   if (error) return classifyStreamError(provider, error, vendor)
+  if (!text) {
+    return new ProviderError({ code: 'provider_unavailable', message: '响应为 200 但正文为空', provider })
+  }
+  const shown = body ? text : (bodyMessage(text) ?? text)
   return new ProviderError({
-    code: 'provider_unavailable',
-    message: `响应不是 SSE：${text.slice(0, 500)}`,
+    code: 'invalid_request',
+    message: `响应不是 SSE：${shown.slice(0, 500)}`,
     provider,
   })
 }

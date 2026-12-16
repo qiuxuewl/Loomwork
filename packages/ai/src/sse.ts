@@ -13,7 +13,8 @@
  *   它是 chat/completions 的终止标记，另两种协议不发送。
  * - **正文出错时原样抛出**，包括连接被重置等读取错误。不要在此处改写为
  *   协议错误：断流与流内错误事件的重试语义不同。
- * - **正文不是 SSE 而是一个 JSON 值时抛出 `NotSseBody`**，携带正文原文，由 `errors.ts` 按其中的错误对象归类。
+ * - **响应体读完时一帧也没有即抛出 `NotSseBody`**，携带正文原文（JSON 错误对象、HTML 页面、空正文），由 `errors.ts`
+ *   一处归类。适配器在终态之前结束时报告的「中途截断」只针对至少收到一帧的流。
  */
 
 /** chat/completions 的终止标记。它不是协议事件，没有 JSON 体。 */
@@ -133,8 +134,9 @@ function frameOf(text: string): SseFrame | null {
 }
 
 /**
- * 响应体读完时没有任何帧，正文是一个 JSON 值：接口以 200 答复了 JSON 错误对象。按 SSE 分帧时该正文是一个没有 `data:` 行的帧，
- * 原文随之丢失，各适配器只能报告「流在终态之前结束」并重发。`body` 是去除注释行之后的正文原文。
+ * 响应体读完时没有任何帧：接口以 200 答复了 JSON 错误对象、非流式的完整答复、HTML 页面，或空正文。按 SSE 分帧时这些正文
+ * 没有 `data:` 行，不在此抛出时原文随之丢失，各适配器只能报告「流在终态之前结束」，按暂时故障持续重发。
+ * `body` 是去除注释行与首尾空白之后的正文原文，只有保活行或空正文时为空串。
  */
 export class NotSseBody extends Error {
   readonly body: string
@@ -167,8 +169,7 @@ export async function* readSse(
         }
       }
       if (result.done) {
-        const text = framed ? '' : (unframed + decoder.decode()).trim()
-        if (text.startsWith('{') || text.startsWith('[')) throw new NotSseBody(text)
+        if (!framed) throw new NotSseBody((unframed + decoder.decode()).trim())
         return
       }
     }

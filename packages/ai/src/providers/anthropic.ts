@@ -280,7 +280,7 @@ export class AnthropicAdapter implements LlmAdapter {
        *
        * 默认值 `end_turn` 会将连接中断记为正常完成，使输出中断的一轮被记为成功，
        * 该轮读数无法对账。此处记为传输失败而非 provider 拒绝：没有 HTTP 状态码，
-       * 无法判断是否计费，账本行因此记为 `uncertain`。
+       * 无法判断是否计费，账本行因此记为 `uncertain`。一帧也没有的正文不到达此处（`readSse` 的 `NotSseBody`）。
        */
       if (!settled) {
         throw new ProviderError({
