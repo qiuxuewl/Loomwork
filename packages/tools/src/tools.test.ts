@@ -226,6 +226,40 @@ describe('路径不存在的回执写明错在哪里', () => {
 })
 
 /**
+ * Windows 上 shell 中的路径经 Win32 规范化：最后一段末尾的点与空格去掉，中间各段末尾的单个点去掉。Bun 以 NT 路径访问文件，
+ * 不做这一步。原始失败形状：模型在文件名之后多写了空格或点（`main.ts `、`main.ts.`），`read_file` 答复「路径不存在」，
+ * 而命令中的同一写法读取到该文件；账本中某模型的路径不存在回执多数属于这种情形。
+ */
+describe.if(process.platform === 'win32')('Windows 路径段末尾的点与空格', () => {
+  test('按 Win32 规则去掉后读取同一文件；三个及以上的点组成的中间段与问号不处理', async () => {
+    const root = await workspace()
+    const expected = join(await realpath(root), 'src', 'main.ts')
+    for (const path of ['src/main.ts ', 'src/main.ts.', 'src/main.ts. .', 'src./main.ts']) {
+      const out = await registry().execute('read_file', { path }, ctx(root))
+      expect({ path, status: out.status }).toEqual({ path, status: 'success' })
+      expect(await resolveInWorkspace(root, path, { mustExist: true })).toBe(expected)
+    }
+    for (const path of ['src/.../main.ts', 'src/main.ts?', 'src /main.ts']) {
+      await expect(resolveInWorkspace(root, path, { mustExist: true })).rejects.toBeInstanceOf(
+        PathNotFoundError,
+      )
+    }
+  })
+
+  test('位置与凭证文件按去掉之后的路径判定', async () => {
+    const root = await workspace()
+    const qywork = join(await mkdtemp(join(tmpdir(), 'qywork-trail-')), '.qywork')
+    await mkdir(qywork, { recursive: true })
+    await writeFile(join(qywork, 'config.json'), '{}\n')
+    for (const path of [join(qywork, 'config.json.'), join(qywork, 'config.json ')]) {
+      await expect(resolveInWorkspace(rootsOf(ctx(root)), path)).rejects.toBeInstanceOf(
+        CredentialPathError,
+      )
+    }
+  })
+})
+
+/**
  * 「完全访问」即全部权限，路径边界也由它决定。
  *
  * 原始失败（会话 `cv_0msw3jst9`）：用户开启完全访问，`read_file` 读取桌面上的

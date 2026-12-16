@@ -292,7 +292,7 @@ async function resolveScoped(
   access: 'read' | 'write',
 ): Promise<{ path: string; workspaceReal: string | null }> {
   // 从 file URL 解出的路径已是文件系统字面值，不再解码文件名中的百分号。
-  const raw = opts.literal ? candidate : decodeSafely(candidate)
+  const raw = win32Trim(opts.literal ? candidate : decodeSafely(candidate))
 
   // 相对路径的基准始终是工作区，不是额外根目录；额外根目录只能用绝对路径访问。
   // 否则 `read_file("notes.md")` 会在多个根目录中逐个尝试，
@@ -481,6 +481,25 @@ async function realpathOf(p: string): Promise<string> {
  */
 function withDriveSep(real: string): string {
   return /^[A-Za-z]:$/.test(real) ? `${real}${sep}` : real
+}
+
+/**
+ * Windows 上按 Win32 的路径规范化去掉段末的点与空格：路径不以分隔符结尾时，最后一段去掉末尾全部的点与空格；
+ * 中间各段末尾只有一个点时去掉该点。`.` 与 `..` 段不处理，三个及以上的点组成的中间段是合法名称，同样不处理。
+ * 命令中的路径经 Win32 规范化，Bun 以 NT 路径访问文件、不做这一步：不处理时 `a.txt ` 对文件工具不存在，
+ * 对 shell 即 `a.txt`。位置与凭证文件的判定、读写都使用处理之后的路径。`\\?\` 前缀的路径在 Win32 中同样不规范化。
+ */
+function win32Trim(path: string): string {
+  if (process.platform !== 'win32' || /^[\\/]{2}\?[\\/]/.test(path)) return path
+  const parts = path.split(/([\\/])/)
+  const last = parts.length - 1
+  for (let i = 0; i <= last; i += 2) {
+    const seg = parts[i] as string
+    if (seg === '.' || seg === '..') continue
+    if (i === last) parts[i] = seg.replace(/[. ]+$/, '')
+    else if (seg.endsWith('.') && !seg.endsWith('..')) parts[i] = seg.slice(0, -1)
+  }
+  return parts.join('')
 }
 
 /**
