@@ -969,17 +969,25 @@ describe('读取范围', () => {
 
   /**
    * 原始失败形状：经远程访问配对的设备把全局数据目录添加为项目，`/api/files/raw?path=config.json` 答复 200 与明文 key。
-   * 服务端的文件接口不带 `commandScope`，凭证文件的判定只对模型工具生效。
+   * 服务端的文件接口按调用方设置 `denyCredentialFiles`：经远程访问到达的请求拒绝凭证文件，本机界面的请求不拒绝
+   * （本机界面预览、删除项目中的 `.npmrc` 照常）。
    */
-  test('服务端直接传入工作区路径的读取同样拒绝凭证文件，包括根目录即全局数据目录时；完全访问下不拒绝', async () => {
+  test('服务端直接传入工作区路径的调用只在设置 denyCredentialFiles 时拒绝凭证文件；完全访问下不拒绝', async () => {
     const { root, qywork } = await scopeTree()
     await writeFile(join(root, '.npmrc'), '//registry.example.com/:_authToken=x\n')
+    const remote = (workspaceRoot: string) => ({ workspaceRoot, denyCredentialFiles: true })
+    await expect(
+      resolveInWorkspace(remote(qywork), 'config.json', { mustExist: true, literal: true }),
+    ).rejects.toBeInstanceOf(CredentialPathError)
+    await expect(
+      resolveInWorkspace(remote(root), '.npmrc', { mustExist: true }),
+    ).rejects.toBeInstanceOf(CredentialPathError)
+    await expect(resolveInWorkspace(root, '.npmrc', { mustExist: true })).resolves.toBe(
+      join(root, '.npmrc'),
+    )
     await expect(
       resolveInWorkspace(qywork, 'config.json', { mustExist: true, literal: true }),
-    ).rejects.toBeInstanceOf(CredentialPathError)
-    await expect(resolveInWorkspace(root, '.npmrc', { mustExist: true })).rejects.toBeInstanceOf(
-      CredentialPathError,
-    )
+    ).resolves.toBe(join(qywork, 'config.json'))
     await expect(
       resolveInWorkspace({ workspaceRoot: qywork, unrestricted: true }, 'config.json', {
         mustExist: true,

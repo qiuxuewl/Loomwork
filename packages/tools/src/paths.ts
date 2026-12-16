@@ -159,12 +159,18 @@ export interface WorkspaceRoots {
    * 读写范围与命令裁决（`decideCommand`）相同：
    * - 读取：根目录之外的位置同样可读；内核沙箱生效的平台上，沙箱屏蔽的凭证目录（`defaultMaskPaths`）除外。
    * - 写入：根目录之外、且不在家目录、全局数据目录或系统目录中的位置同样可写。
+   * - 凭证文件（`mentionsCredentialFile`）在任何位置都拒绝，包括根目录内。
    *
    * 由 `rootsOf` 为模型的工具设置。服务端直接传入工作区路径的调用（画布文件、界面中的文件操作、插件）
    * 不设置，读写限于根目录：这些调用之后按工作区内的相对路径记录结果。
-   * 凭证文件（`mentionsCredentialFile`）不论是否设置都拒绝，包括根目录内；`unrestricted` 下不拒绝。
    */
   commandScope?: boolean
+  /**
+   * 凭证文件（`mentionsCredentialFile`）拒绝，包括根目录内。服务端的文件接口为经远程访问到达的请求设置
+   * （`ApiDeps.caller`）：设备可以把全局数据目录添加为项目，不设置时 `config.json` 经文件接口原样返回。
+   * 本机界面的请求不设置：用户预览、删除项目中的 `.npmrc` 照常。设置 `commandScope` 时同样拒绝，不必另设。
+   */
+  denyCredentialFiles?: boolean
 }
 
 /** 调用方可以只传工作区路径字符串：多数调用点没有额外根目录。 */
@@ -286,7 +292,14 @@ interface ResolveOptions {
  * `workspaceReal` 是工作区根的真实路径，供受保护目录的判定使用；`full` 下不判定归属，为 null。
  */
 async function resolveScoped(
-  { workspaceRoot, additional, readOnly, unrestricted, commandScope }: WorkspaceRoots,
+  {
+    workspaceRoot,
+    additional,
+    readOnly,
+    unrestricted,
+    commandScope,
+    denyCredentialFiles,
+  }: WorkspaceRoots,
   candidate: string,
   opts: ResolveOptions,
   access: 'read' | 'write',
@@ -343,12 +356,10 @@ async function resolveScoped(
    * 顺序相反时，「文件不存在」这一回复本身就泄露了工作区外某个路径是否存在，
    * 而拦截边界外的访问正是这一层的职责。
    *
-   * 凭证文件按真实路径判定，经符号链接或目录联接指向凭证文件的路径同样拒绝。判定对全部调用方生效，
-   * 包括服务端直接传入工作区路径的调用：经远程访问到达的请求可以把全局数据目录添加为项目，
-   * 只对模型工具判定时 `config.json` 经文件接口原样返回。
+   * 凭证文件按真实路径判定，经符号链接或目录联接指向凭证文件的路径同样拒绝（`commandScope` 或 `denyCredentialFiles`）。
    * 只读根目录在可写根之后判定，判定使用真实路径，因此技能目录中指向目录外的链接不放行。
    */
-  if (mentionsCredentialFile(targetReal)) {
+  if ((commandScope || denyCredentialFiles) && mentionsCredentialFile(targetReal)) {
     throw new CredentialPathError(candidate, opts.param)
   }
   const granted = place === 'root' || (await withinAny(readOnly ?? [], targetReal))

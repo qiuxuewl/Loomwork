@@ -136,14 +136,16 @@ export class CanvasAssets {
 
   /**
    * 从系统拖入的本机文件（绝对路径）：位于工作区中的直接引用，位于工作区外的按原名复制到 `uploads/`。
-   * 第一个文件以 `near` 为中心查找空位，之后的依次排在前一个右侧。返回新节点的 id；任一路径不存在、不是文件或是凭证文件时停止并报错。
-   * 凭证文件按真实路径判定（`mentionsCredentialFile`，与文件接口同一判定）：复制到工作区之后即可经文件接口读取。
+   * 第一个文件以 `near` 为中心查找空位，之后的依次排在前一个右侧。返回新节点的 id；任一路径不存在或不是文件时停止并报错。
+   * `denyCredentialFiles` 时凭证文件同样停止并报错（`mentionsCredentialFile`，按真实路径判定，与文件接口同一判定）：
+   * 经远程访问到达的导入设置它，复制到工作区之后即可经文件接口读取。
    */
   async importPaths(
     workspaceRoot: string,
     path: string,
     files: string[],
     near: { x: number; y: number },
+    denyCredentialFiles: boolean,
   ): Promise<string[]> {
     await this.docs.locate(workspaceRoot, path)
     const ids: string[] = []
@@ -152,7 +154,9 @@ export class CanvasAssets {
         throw new CanvasFailure(`${file} 不存在`, 404)
       })
       if (!(await stat(abs)).isFile()) throw new CanvasFailure(`${file} 不是文件`, 422)
-      if (mentionsCredentialFile(abs)) throw new CanvasFailure(`${file} 是凭证文件，不能导入`, 422)
+      if (denyCredentialFiles && mentionsCredentialFile(abs)) {
+        throw new CanvasFailure(`${file} 是凭证文件，不能导入`, 422)
+      }
       const inside = await this.docs.relativeTo(workspaceRoot, abs).catch(() => null)
       const rel =
         inside ??

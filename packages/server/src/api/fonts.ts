@@ -43,7 +43,7 @@ import {
 import { fontRoots, resolveInWorkspace } from '@qywork/tools'
 import { faceDigest, faceFile } from '../media-jobs.ts'
 import { documentCodePoints } from './font-subset.ts'
-import { type ApiHandler, json } from './types.ts'
+import { type ApiHandler, filesRoots, json } from './types.ts'
 
 const FONT_FILE = /\.(ttf|otf|ttc|otc)$/i
 
@@ -469,7 +469,7 @@ export const handleFontsApi: ApiHandler = async (url, req, d) => {
   if (doc !== null) {
     let abs: string
     try {
-      abs = await resolveInWorkspace(d.workspaceRoot, doc, { mustExist: true, literal: true })
+      abs = await resolveInWorkspace(filesRoots(d), doc, { mustExist: true, literal: true })
     } catch {
       return json({ error: 'invalid', message: `${doc} 不在当前项目中` }, 422)
     }

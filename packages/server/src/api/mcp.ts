@@ -10,8 +10,11 @@
  *
  * **导入现有配置。** `/api/mcp/import` 读取本机上的一个文件，把其中的 server 合并到本层。用户通常
  * 从其他 MCP 客户端整段复制配置，要求先另存为文件再指定路径：同名冲突可以在此报告。
- * 凭证文件（`mentionsCredentialFile`，按真实路径判定）不读取：全局层的 `mcp.json` 合并进项目层之后，
- * 其中的 `env` 与 `headers` 即可经文件接口读取。
+ *
+ * 经远程访问到达的导入（`ApiDeps.caller`）另有三条限制：不写入全局层（全局层的服务对全部项目启动且无需确认）；
+ * 写入项目层的条目不记为已确认，回到待确认，由本机用户经模型询问后启用；不读取凭证文件
+ * （`mentionsCredentialFile`，按真实路径判定），全局层的 `mcp.json` 合并进项目层之后，其中的 `env` 与 `headers`
+ * 即可经文件接口读取。三者都在吊销设备后仍然有效。本机界面的导入不受这些限制。
  */
 
 import { readFile, realpath } from 'node:fs/promises'
@@ -99,7 +102,6 @@ export const handleMcpApi: ApiHandler = async (url, req, d) => {
   if (p === '/api/mcp/import' && req.method === 'POST') {
     const scope = writableScope(url.searchParams.get('scope'))
     if (!scope) return json({ error: 'bad request', message: '只能写入项目层或全局层' }, 400)
-    // 全局层的服务对全部项目启动且无需确认，设备被吊销后仍在配置中。
     if (scope === 'global' && d.caller === 'remote') {
       return json({ error: 'forbidden', message: '经远程访问不能写入全局层的 MCP 配置' }, 403)
     }
@@ -107,11 +109,10 @@ export const handleMcpApi: ApiHandler = async (url, req, d) => {
     const src = body?.path?.trim()
     if (!src) return json({ error: 'bad request', message: '缺少文件路径' }, 400)
 
-    const real = await realpath(src).catch(() => null)
-    if (real !== null && mentionsCredentialFile(real)) {
+    if (d.caller === 'remote' && mentionsCredentialFile(await realpath(src).catch(() => src))) {
       return json({ error: 'invalid', message: `该文件是凭证文件，不能导入：${src}` }, 422)
     }
-    const raw = real === null ? null : await readFile(real, 'utf8').catch(() => null)
+    const raw = await readFile(src, 'utf8').catch(() => null)
     if (raw === null) return json({ error: 'invalid', message: `无法读取该文件：${src}` }, 422)
     const incoming = parseMcpConfig(raw)
     const names = Object.keys(incoming.servers)
@@ -124,7 +125,9 @@ export const handleMcpApi: ApiHandler = async (url, req, d) => {
       )
     }
 
-    const merged = await mergeMcpServers(d.workspaceRoot, scope, incoming.servers)
+    const merged = await mergeMcpServers(d.workspaceRoot, scope, incoming.servers, {
+      approve: d.caller !== 'remote',
+    })
     if (!merged.ok) {
       return json(
         {

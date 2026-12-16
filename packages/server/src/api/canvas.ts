@@ -223,10 +223,13 @@ export const handleCanvasApi: ApiHandler = async (url, req, d) => {
       if (!path || !files.length) return invalid('缺少画布路径或文件')
       if (typeof near?.x !== 'number' || typeof near.y !== 'number') return invalid('缺少位置')
       return json({
-        ids: await d.canvas.assets.importPaths(d.workspaceRoot, path, files, {
-          x: near.x,
-          y: near.y,
-        }),
+        ids: await d.canvas.assets.importPaths(
+          d.workspaceRoot,
+          path,
+          files,
+          { x: near.x, y: near.y },
+          d.caller === 'remote',
+        ),
       })
     }
 

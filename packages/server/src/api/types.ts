@@ -13,6 +13,7 @@
 import type { Conversation, ConversationId, Step, Workspace } from '@qywork/core'
 import type { CurrentEnvelope, OfficeHost, panelEnvelopeFor, QyConfig } from '@qywork/runtime'
 import type { ScheduleClaim, Store } from '@qywork/store'
+import type { WorkspaceRoots } from '@qywork/tools'
 import type { BrowserPages } from '../browser/remote/pages.ts'
 import type { EventBus } from '../bus.ts'
 import type { CanvasService } from '../canvas/service.ts'
@@ -115,6 +116,17 @@ export interface ApiDeps {
 export interface ApiRequestDeps extends ApiDeps {
   workspaceRoot: string
   workspaceId: string
+}
+
+/**
+ * 服务端文件接口交给 `resolveInWorkspace` 的根目录：经远程访问到达的请求拒绝凭证文件
+ * （`WorkspaceRoots.denyCredentialFiles`），本机界面的请求不拒绝。
+ */
+export function filesRoots(d: ApiRequestDeps): WorkspaceRoots {
+  return {
+    workspaceRoot: d.workspaceRoot,
+    ...(d.caller === 'remote' ? { denyCredentialFiles: true } : {}),
+  }
 }
 
 /**

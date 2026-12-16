@@ -156,7 +156,12 @@ const INSTALLERS: Record<InstallableKind, Installer> = {
   async mcp(detail, ctx, opts) {
     opts?.onEvent?.({ type: 'stage', stage: 'apply' })
     const { name, server } = detail.meta as SquareMetaByKind['mcp']
-    const result = await mergeMcpServers(ctx.workspaceRoot, 'global', { [name]: server })
+    const result = await mergeMcpServers(
+      ctx.workspaceRoot,
+      'global',
+      { [name]: server },
+      { approve: true },
+    )
     if (result.ok) return { ok: true, message: `已添加全局 MCP ${name}` }
     return { ok: false, status: result.kind === 'conflict' ? 409 : 422, error: result.error }
   },

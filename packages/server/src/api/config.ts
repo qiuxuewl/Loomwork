@@ -7,8 +7,8 @@
  * PUT 时若某档案未携带 apiKey 但标记了 hasApiKey、或请求头的值是屏蔽标记，则沿用已存储的值。否则「打开设置页、
  * 不做修改直接保存」会静默清除用户的凭证，直到下一次调用模型才报错。
  *
- * 经远程访问到达的写入（`ApiDeps.caller`）另有两条限制：不能修改钩子（钩子在之后的每一轮执行命令，吊销设备不撤销它），
- * 不能在沿用已保存凭证的同时改变接口地址（否则本机把凭证发往远程设备指定的地址）。
+ * 经远程访问到达的写入（`ApiDeps.caller`）另有两条限制：不能修改指向本机要执行的程序或命令的字段（`REMOTE_FIXED_FIELDS`，
+ * 这些字段不经会话即执行，吊销设备不撤销它们），不能在沿用已保存凭证的同时改变接口地址（否则本机把凭证发往远程设备指定的地址）。
  */
 
 import { createHash } from 'node:crypto'
@@ -96,8 +96,18 @@ function maskedHeaderNames(headers: Record<string, string> | undefined): string[
 }
 
 /**
+ * 指向本机要执行的程序或命令的配置字段，值为拒绝时的称呼。经远程访问到达的写入不能修改这些字段：它们不经会话即在本机执行
+ * （`officePython` 由 Office 环境探测与 Office 工具启动，查询运行环境即执行；`hooks` 在工具执行前后、消息发送时与一轮将结束时执行），
+ * 设备被吊销后仍在配置中。配置新增这类字段时加入本表，不在 `remoteRefusal` 中另写判断。
+ */
+const REMOTE_FIXED_FIELDS: Readonly<Partial<Record<keyof QyConfig, string>>> = {
+  officePython: 'Office 使用的 Python',
+  hooks: '钩子',
+}
+
+/**
  * 经远程访问到达的配置写入不能执行的修改，返回拒绝理由；没有时为 null。
- * - 钩子：在之后的每一轮执行命令，设备被吊销后仍在配置中。
+ * - `REMOTE_FIXED_FIELDS` 中的字段：与磁盘上的值不同即拒绝。
  * - 改变接口地址而沿用已保存的 key 或凭证型请求头：本机随即把这些凭证发往设备指定的地址。同时填写新值时不拒绝。
  */
 function remoteRefusal(
@@ -105,8 +115,11 @@ function remoteRefusal(
   incoming: RedactedConfig,
   rename: { from: string; to: string } | undefined,
 ): string | null {
-  if (JSON.stringify(incoming.hooks ?? []) !== JSON.stringify(current.hooks ?? [])) {
-    return '经远程访问不能修改钩子'
+  for (const [field, label] of Object.entries(REMOTE_FIXED_FIELDS)) {
+    const key = field as keyof QyConfig
+    if (JSON.stringify(incoming[key] ?? null) !== JSON.stringify(current[key] ?? null)) {
+      return `经远程访问不能修改${label}`
+    }
   }
   for (const [name, p] of Object.entries(incoming.providers ?? {})) {
     const prior = current.providers[rename?.to === name ? rename.from : name]

@@ -154,6 +154,7 @@ export {
   resolveInWorkspace,
   resolveWritablePath,
   rootsOf,
+  type WorkspaceRoots,
   workspacePythonBin,
   workspacePythonDir,
 } from './paths.ts'

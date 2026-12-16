@@ -140,6 +140,7 @@ export async function mergeMcpServers(
   workspaceRoot: string,
   scope: WritableMcpScope,
   incoming: Record<string, unknown>,
+  opts: { approve: boolean },
 ): Promise<
   | { ok: true; saved: true; path: string; names: string[]; activation: McpActivation }
   | { ok: false; kind: 'invalid' | 'conflict'; error: string; names?: string[] }
@@ -165,8 +166,9 @@ export async function mergeMcpServers(
       approved[name] = checked.value as ApprovedSpec
     }
     await saveLayer(layer.doc)
-    // 导入由用户在设置页发起：写入项目层的条目即已确认。
-    if (scope === 'project') await approveMcpServers(workspaceRoot, approved)
+    // 本机设置页的导入由用户发起，写入项目层的条目即已确认。`approve` 为 false（经远程访问到达的导入）时不确认：
+    // 条目回到待确认，不启动，由本机用户经模型询问后启用。
+    if (scope === 'project' && opts.approve) await approveMcpServers(workspaceRoot, approved)
     return {
       ok: true,
       saved: true,

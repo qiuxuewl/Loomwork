@@ -503,16 +503,17 @@ describe('画布服务：上传', () => {
       PATH,
       [join(root, '角色', '小满.png'), join(outside, '街景.png')],
       { x: 0, y: 0 },
+      false,
     )
     const doc = await onDisk(root)
     const paths = ids.map((id) => (doc.nodes.find((n) => n.id === id) as { path: string }).path)
     expect(paths).toEqual(['角色/小满.png', 'uploads/街景.png'])
     expect(await readFile(join(root, 'uploads', '街景.png'), 'utf8')).toBe('street')
     await expect(
-      svc.assets.importPaths(root, PATH, [join(outside, '没有.png')], { x: 0, y: 0 }),
+      svc.assets.importPaths(root, PATH, [join(outside, '没有.png')], { x: 0, y: 0 }, false),
     ).rejects.toMatchObject({ status: 404 })
     await expect(
-      svc.assets.importPaths(root, PATH, [outside], { x: 0, y: 0 }),
+      svc.assets.importPaths(root, PATH, [outside], { x: 0, y: 0 }, false),
     ).rejects.toMatchObject({
       status: 422,
     })

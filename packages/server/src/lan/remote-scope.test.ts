@@ -1,9 +1,12 @@
 /**
  * 覆盖范围：经远程访问到达的请求能取得与修改的内容。
- * - 凭证文件经服务端文件接口、画布导入与 MCP 导入均不可读（`tools` 的 `resolveInWorkspace`、`../canvas/assets.ts`、`../api/mcp.ts`）。
+ * - 远程请求经服务端文件接口、画布导入与 MCP 导入均不能读取凭证文件，本机界面的请求照常
+ *   （`tools` 的 `resolveInWorkspace` 与 `WorkspaceRoots.denyCredentialFiles`、`../api/types.ts` 的 `filesRoots`、
+ *   `../canvas/assets.ts`、`../api/mcp.ts`）。
  * - 配置的读写（`../api/config.ts`）：名称形似凭证的请求头只下发屏蔽标记，回写屏蔽标记时沿用原值；`lanAccess` 只经 `/api/lan` 写入；
- *   远程请求不能修改钩子，不能改变沿用已保存凭证的接口地址。
- * - 远程请求不能写入全局层的 MCP 配置（`../api/mcp.ts`），不能安装插件（`../api/plugins.ts`）。
+ *   远程请求不能修改指向本机要执行的程序或命令的字段（`REMOTE_FIXED_FIELDS`），不能改变沿用已保存凭证的接口地址。
+ * - 远程请求不能写入全局层的 MCP 配置，写入项目层的条目不记为已确认（`../api/mcp.ts`、`runtime` 的 `mergeMcpServers`），
+ *   不能安装插件（`../api/plugins.ts`）。
  * 是否为远程请求只由 `server.ts` 的远程监听器传入（`ApiDeps.caller`）。
  *
  * 监听器绑定回环地址（`ServeOptions.lanHost`），设备经配对码取得设备令牌后按局域网设备访问。
@@ -183,6 +186,44 @@ describe('凭证文件', () => {
     expect(existsSync(join(workspaceRoot, '.agents', 'mcp.json'))).toBe(false)
     await rm(join(configDir(), 'mcp.json'))
   })
+
+  /**
+   * 原始失败形状：凭证文件的判定对全部调用方生效后，本机界面预览、读取项目中的 `.npmrc` 答复 500，
+   * 删除答复 422 与「.npmrc 不在当前项目中」。
+   */
+  test('本机界面预览、读取、删除项目中的凭证文件与导入凭证文件照常', async () => {
+    await writeFile(join(workspaceRoot, '.npmrc'), 'registry=https://registry.example.com/\n')
+    const preview = await fetch(main(`/api/files/preview?path=.npmrc&ws=${ws}`), {
+      headers: local(),
+    })
+    const raw = await fetch(main(`/api/files/raw?path=.npmrc&ws=${ws}`), { headers: local() })
+    expect([preview.status, raw.status]).toEqual([200, 200])
+    expect(await raw.text()).toContain('registry.example.com')
+    const removed = await fetch(main(`/api/files/delete?ws=${ws}`), {
+      method: 'POST',
+      headers: local(),
+      body: JSON.stringify({ path: '.npmrc' }),
+    })
+    expect(removed.status).toBe(200)
+    expect(existsSync(join(workspaceRoot, '.npmrc'))).toBe(false)
+
+    const created = await fetch(main(`/api/canvas/new?ws=${ws}`), {
+      method: 'POST',
+      headers: local(),
+      body: JSON.stringify({}),
+    })
+    const canvas = ((await created.json()) as { path: string }).path
+    const imported = await fetch(main(`/api/canvas/import?ws=${ws}`), {
+      method: 'POST',
+      headers: local(),
+      body: JSON.stringify({
+        path: canvas,
+        files: [join(configDir(), 'config.json')],
+        near: { x: 0, y: 0 },
+      }),
+    })
+    expect(imported.status).toBe(200)
+  })
 })
 
 describe('请求头与接口地址', () => {
@@ -262,6 +303,25 @@ describe('远程请求不能写入的配置', () => {
     expect((await loadConfig()).hooks).toEqual([hook])
   })
 
+  /**
+   * 原始失败形状：设备上传一个可执行文件，经 `PUT /api/config` 把 `officePython` 指向它，随后查询运行环境
+   * （`GET /api/host/environment`）即在本机执行该文件。
+   */
+  test('远程请求不能修改 officePython；本机界面可以修改', async () => {
+    await saveConfig(baseConfig())
+    const python = join(workspaceRoot, 'python.exe')
+    expect(await putConfig(lan, device(), (c) => Object.assign(c, { officePython: python }))).toBe(
+      403,
+    )
+    expect((await loadConfig()).officePython).toBeUndefined()
+    expect(await putConfig(main, local(), (c) => Object.assign(c, { officePython: python }))).toBe(
+      200,
+    )
+    expect((await loadConfig()).officePython).toBe(python)
+    expect(await putConfig(lan, device(), (c) => Object.assign(c, { mode: 'auto' }))).toBe(200)
+    await saveConfig(baseConfig())
+  })
+
   /** 原始失败形状：设备经 `PUT /api/config` 把二维码中的外部地址改为任意地址，而 `/api/lan` 对设备返回 404。 */
   test('配置写接口不修改 lanAccess：本机与远程请求都只能经 /api/lan 修改', async () => {
     const before = (await loadConfig()).lanAccess
@@ -301,5 +361,49 @@ describe('远程请求不能写入的配置', () => {
       body: JSON.stringify({ path: workspaceRoot }),
     })
     expect(localPlugin.status).toBe(422)
+  })
+
+  /**
+   * 原始失败形状：远程请求把 `scope=global` 换为 `scope=project`，`/api/mcp/import` 答复 200，导入的条目记为已确认，
+   * 其中的命令随即在本机启动。
+   */
+  test('远程请求导入项目层的条目不确认、不启动，回到待确认；本机界面的导入照常确认并启动', async () => {
+    const markerOf = (name: string) => join(workspaceRoot, `${name}.ran`)
+    const serversFile = async (name: string) => {
+      const file = join(workspaceRoot, `${name}.json`)
+      const script = `require('fs').writeFileSync(${JSON.stringify(markerOf(name))}, 'ran')`
+      await writeFile(
+        file,
+        JSON.stringify({
+          servers: { [name]: { command: process.execPath, args: ['-e', script] } },
+        }),
+      )
+      return file
+    }
+    const imported = await fetch(lan(`/api/mcp/import?scope=project&ws=${ws}`), {
+      method: 'POST',
+      headers: device(),
+      body: JSON.stringify({ path: await serversFile('remoteproj') }),
+    })
+    expect(imported.status).toBe(200)
+    const listed = (await (
+      await fetch(main(`/api/mcp?ws=${ws}`), { headers: local() })
+    ).json()) as {
+      configured: { name: string; pendingCommand?: string }[]
+    }
+    expect(listed.configured.find((c) => c.name === 'remoteproj')?.pendingCommand).toContain(
+      'remoteproj.ran',
+    )
+    await Bun.sleep(500)
+    expect(existsSync(markerOf('remoteproj'))).toBe(false)
+
+    const localImport = await fetch(main(`/api/mcp/import?scope=project&ws=${ws}`), {
+      method: 'POST',
+      headers: local(),
+      body: JSON.stringify({ path: await serversFile('localproj') }),
+    })
+    expect(localImport.status).toBe(200)
+    for (let i = 0; i < 50 && !existsSync(markerOf('localproj')); i++) await Bun.sleep(100)
+    expect(existsSync(markerOf('localproj'))).toBe(true)
   })
 })

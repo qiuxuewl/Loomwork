@@ -32,7 +32,7 @@ import {
 import { bytesResponse, UNTRUSTED_FILE_HEADERS } from '../http-util.ts'
 import { scaledImage } from '../media-jobs.ts'
 import { frameClipOf } from '../video/frame-clip.ts'
-import { type ApiHandler, json } from './types.ts'
+import { type ApiHandler, filesRoots, json } from './types.ts'
 
 /** `/api/files/raw` 的 `w` 可缩小的位图类型；GIF 只取第一帧，SVG 无需缩小，均原样返回。 */
 const SCALABLE = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/bmp'])
@@ -67,7 +67,7 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
   if (p === '/api/files/tree') {
     const rel = q.get('path') ?? '.'
     // 使用同一套路径约束：HTTP 入口与工具入口不能有两套安全策略。
-    const dir = await resolveInWorkspace(d.workspaceRoot, rel, { mustExist: true, literal: true })
+    const dir = await resolveInWorkspace(filesRoots(d), rel, { mustExist: true, literal: true })
     const depth = Math.min(6, Math.max(1, Number(q.get('depth') ?? 2)))
     return json({ nodes: await listTree(dir, rel === '.' ? '' : rel, depth) })
   }
@@ -117,7 +117,7 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
     }
     let abs: string
     try {
-      abs = await resolveInWorkspace(d.workspaceRoot, rel, {
+      abs = await resolveInWorkspace(filesRoots(d), rel, {
         literal: true,
         followFinalSymlink: false,
       })
@@ -147,7 +147,7 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
     }
     let abs: string
     try {
-      abs = await resolveInWorkspace(d.workspaceRoot, rel, {
+      abs = await resolveInWorkspace(filesRoots(d), rel, {
         mustExist: true,
         literal: true,
         followFinalSymlink: false,
@@ -178,7 +178,7 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
     if (!rel) return json({ error: 'invalid', message: '缺少要删除的路径' }, 422)
     let abs: string
     try {
-      abs = await resolveInWorkspace(d.workspaceRoot, rel, {
+      abs = await resolveInWorkspace(filesRoots(d), rel, {
         mustExist: true,
         literal: true,
         followFinalSymlink: false,
@@ -196,7 +196,7 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
   if (p === '/api/files/preview') {
     const rel = q.get('path')
     if (!rel) return json({ error: 'path required', message: '缺少路径' }, 400)
-    const abs = await resolveInWorkspace(d.workspaceRoot, rel, { mustExist: true, literal: true })
+    const abs = await resolveInWorkspace(filesRoots(d), rel, { mustExist: true, literal: true })
     return json(await preview(abs, rel))
   }
 
@@ -218,7 +218,7 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
     if (frame !== null && !(Number.isFinite(frame) && frame >= 0)) {
       return json({ error: 'invalid', message: '时刻不合法' }, 422)
     }
-    const abs = await resolveInWorkspace(d.workspaceRoot, rel, { mustExist: true, literal: true })
+    const abs = await resolveInWorkspace(filesRoots(d), rel, { mustExist: true, literal: true })
     const raw = await openRaw(abs, rel)
     if (!raw) return json({ error: 'not_found', message: '文件不存在' }, 404)
     const cache = q.get('v') ? 'private, max-age=31536000, immutable' : 'no-store'
