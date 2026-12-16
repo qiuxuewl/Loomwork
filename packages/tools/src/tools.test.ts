@@ -932,6 +932,26 @@ describe('读取范围', () => {
       PathEscapeError,
     )
   })
+
+  /**
+   * 原始失败形状：经远程访问配对的设备把全局数据目录添加为项目，`/api/files/raw?path=config.json` 答复 200 与明文 key。
+   * 服务端的文件接口不带 `commandScope`，凭证文件的判定只对模型工具生效。
+   */
+  test('服务端直接传入工作区路径的读取同样拒绝凭证文件，包括根目录即全局数据目录时；完全访问下不拒绝', async () => {
+    const { root, qywork } = await scopeTree()
+    await writeFile(join(root, '.npmrc'), '//registry.example.com/:_authToken=x\n')
+    await expect(
+      resolveInWorkspace(qywork, 'config.json', { mustExist: true, literal: true }),
+    ).rejects.toBeInstanceOf(CredentialPathError)
+    await expect(resolveInWorkspace(root, '.npmrc', { mustExist: true })).rejects.toBeInstanceOf(
+      CredentialPathError,
+    )
+    await expect(
+      resolveInWorkspace({ workspaceRoot: qywork, unrestricted: true }, 'config.json', {
+        mustExist: true,
+      }),
+    ).resolves.toBe(join(qywork, 'config.json'))
+  })
 })
 
 describe('文件工具', () => {

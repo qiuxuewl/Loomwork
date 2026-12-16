@@ -2,6 +2,7 @@
 
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { mentionsCredentialFile } from '@qywork/agent'
 import { artPageSize, canvasFileKind, canvasMediaOf, displayNameOf } from '@qywork/core'
 import { type CanvasRender, landFiles } from '@qywork/tools'
 import { type CanvasDocs, CanvasFailure } from './docs.ts'
@@ -135,7 +136,8 @@ export class CanvasAssets {
 
   /**
    * 从系统拖入的本机文件（绝对路径）：位于工作区中的直接引用，位于工作区外的按原名复制到 `uploads/`。
-   * 第一个文件以 `near` 为中心查找空位，之后的依次排在前一个右侧。返回新节点的 id；任一路径不存在或不是文件时停止并报错。
+   * 第一个文件以 `near` 为中心查找空位，之后的依次排在前一个右侧。返回新节点的 id；任一路径不存在、不是文件或是凭证文件时停止并报错。
+   * 凭证文件按真实路径判定（`mentionsCredentialFile`，与文件接口同一判定）：复制到工作区之后即可经文件接口读取。
    */
   async importPaths(
     workspaceRoot: string,
@@ -150,6 +152,7 @@ export class CanvasAssets {
         throw new CanvasFailure(`${file} 不存在`, 404)
       })
       if (!(await stat(abs)).isFile()) throw new CanvasFailure(`${file} 不是文件`, 422)
+      if (mentionsCredentialFile(abs)) throw new CanvasFailure(`${file} 是凭证文件，不能导入`, 422)
       const inside = await this.docs.relativeTo(workspaceRoot, abs).catch(() => null)
       const rel =
         inside ??

@@ -627,7 +627,8 @@ sidecar 这一步拦截的是只在打包时才暴露的失败（例如 Bun 升�
   `fsutil hardlink create`）把链接指向的位置按写入目标判定：同一条命令中先建链接再经它写入时，链接尚不存在，无法展开。
   shell 一侧按写入目标判定，只读取工作区外文件、写入工作区内的命令不拒绝。
   模型工具的读写范围与 shell 一侧相同（`WorkspaceRoots.commandScope`）；服务端直接传入工作区路径的调用
-  （画布文件、界面中的文件操作、插件）读写仍限于根目录。
+  （画布文件、界面中的文件操作、插件）读写仍限于根目录，其中的凭证文件同样拒绝；画布导入与 MCP 导入按绝对路径读取的文件
+  经同一个 `mentionsCredentialFile` 判定。否则经远程访问到达的请求把全局数据目录添加为项目，即可经文件接口读取明文 key。
   读取两侧都不限于根目录，凭证文件除外：两侧调用同一个 `mentionsCredentialFile`
   （`packages/agent/src/paths/credentials.ts`），shell 按命令全文判定，并把各路径词按当前目录解析、展开为真实路径后再判定，
   含通配符的路径词与复制命令的来源另与凭证文件的位置逐段比较（`reachesCredentialFile`，按目录名推出的位置

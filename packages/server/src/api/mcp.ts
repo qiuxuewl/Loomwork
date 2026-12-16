@@ -10,9 +10,12 @@
  *
  * **导入现有配置。** `/api/mcp/import` 读取本机上的一个文件，把其中的 server 合并到本层。用户通常
  * 从其他 MCP 客户端整段复制配置，要求先另存为文件再指定路径：同名冲突可以在此报告。
+ * 凭证文件（`mentionsCredentialFile`，按真实路径判定）不读取：全局层的 `mcp.json` 合并进项目层之后，
+ * 其中的 `env` 与 `headers` 即可经文件接口读取。
  */
 
-import { readFile } from 'node:fs/promises'
+import { readFile, realpath } from 'node:fs/promises'
+import { mentionsCredentialFile } from '@qywork/agent'
 import { parseMcpConfig } from '@qywork/core'
 import { MCP_CONFIG, mergeMcpServers, removeMcpServer } from '@qywork/runtime'
 import { type ApiHandler, json } from './types.ts'
@@ -100,7 +103,11 @@ export const handleMcpApi: ApiHandler = async (url, req, d) => {
     const src = body?.path?.trim()
     if (!src) return json({ error: 'bad request', message: '缺少文件路径' }, 400)
 
-    const raw = await readFile(src, 'utf8').catch(() => null)
+    const real = await realpath(src).catch(() => null)
+    if (real !== null && mentionsCredentialFile(real)) {
+      return json({ error: 'invalid', message: `该文件是凭证文件，不能导入：${src}` }, 422)
+    }
+    const raw = real === null ? null : await readFile(real, 'utf8').catch(() => null)
     if (raw === null) return json({ error: 'invalid', message: `无法读取该文件：${src}` }, 422)
     const incoming = parseMcpConfig(raw)
     const names = Object.keys(incoming.servers)
