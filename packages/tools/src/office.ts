@@ -67,6 +67,30 @@ function sha256(bytes: Uint8Array): string {
   return new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
 }
 
+/**
+ * 写入目标当前的字节；不存在时 `bytes` 为 null，存在而无法读取时为本次调用的失败结果。
+ * 不要把读取失败按不存在处理：检查点会记为「原本不存在」，撤回并还原时该文件被删除；`write_office` 还会按新建处理，
+ * 跳过「已存在但尚未读取」的校验。
+ */
+async function targetBytes(
+  ctx: ToolContext,
+  abs: string,
+): Promise<{ bytes: Uint8Array | null } | { failure: ToolOutcome }> {
+  try {
+    return { bytes: new Uint8Array(await readFile(abs)) }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return { bytes: null }
+    return {
+      failure: {
+        status: 'failure',
+        executed: false,
+        message: `${displayPath(ctx.workspaceRoot, abs)} 已存在但无法读取（${code ?? String(err)}），未写入。`,
+      },
+    }
+  }
+}
+
 async function guide(ctx: ToolContext, port: OfficePort, args: Record<string, unknown>) {
   const format = String(args.format ?? '')
   if (!(FORMATS as readonly string[]).includes(format)) {
@@ -131,9 +155,10 @@ async function write(ctx: ToolContext, port: OfficePort, args: Record<string, un
   for (const p of outputArgs) {
     const abs = await resolveWritablePath(roots, p)
     if (!formatOf(abs)) return failArgs(`${p} 不是 .docx、.pptx 或 .xlsx 文件`)
-    const current = await readFile(abs).catch(() => null)
-    before.push([abs, current && new Uint8Array(current)])
-    if (current === null) {
+    const target = await targetBytes(ctx, abs)
+    if ('failure' in target) return target.failure
+    before.push([abs, target.bytes])
+    if (target.bytes === null) {
       outputs.push({ path: abs, expected_sha256: null })
       continue
     }
@@ -246,9 +271,10 @@ async function exportPdf(ctx: ToolContext, port: OfficePort, args: Record<string
       : `${abs.slice(0, -extname(abs).length)}.pdf`
   if (extname(rawOut).toLowerCase() !== '.pdf') return failArgs('output 必须以 .pdf 结尾')
   const dst = await resolveWritablePath(roots, rawOut)
-  const current = await readFile(dst).catch(() => null)
-  const existed = current !== null
-  ctx.port(FileCheckpointPort)?.capture(dst, current && new Uint8Array(current))
+  const target = await targetBytes(ctx, dst)
+  if ('failure' in target) return target.failure
+  const existed = target.bytes !== null
+  ctx.port(FileCheckpointPort)?.capture(dst, target.bytes)
   const run = await runWorker(
     ctx,
     port,

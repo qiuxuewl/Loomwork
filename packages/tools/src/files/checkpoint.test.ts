@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { existsSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -199,5 +199,57 @@ describe('Office 工具：声明的输出与导出目标', () => {
     expect(captured).toEqual([
       { path: join(root, 'deck.pdf'), before: '旧的导出', onDisk: '旧的导出' },
     ])
+  })
+})
+
+/** 使文件存在而当前用户无法读取：Windows 上拒绝读取权限，其他平台去掉全部权限位。返回恢复函数。 */
+function denyRead(path: string): () => void {
+  if (process.platform === 'win32') {
+    const user = process.env.USERNAME ?? ''
+    const denied = Bun.spawnSync(['icacls', path, '/deny', `${user}:(R)`])
+    if (denied.exitCode !== 0) throw new Error(`icacls 执行失败：${denied.stderr.toString()}`)
+    return () => void Bun.spawnSync(['icacls', path, '/remove:d', user])
+  }
+  chmodSync(path, 0o000)
+  return () => chmodSync(path, 0o644)
+}
+
+/**
+ * 原始失败形状：目标文件存在但无法读取时按「不存在」记录检查点，撤回并还原时该文件被删除，即使模型从未改动它；
+ * `write_office` 还按新建处理，跳过「已存在但尚未读取」的校验。
+ */
+describe('Office 工具：目标存在但无法读取', () => {
+  test('export_office_pdf：本次调用失败，不记录、不写入', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'deck.pptx'), 'v1')
+    const pdf = join(root, 'deck.pdf')
+    await writeFile(pdf, '用户批注过的导出')
+    const { captured, ctx } = setup(root)
+    const restore = denyRead(pdf)
+    try {
+      const res = await exportOfficePdfTool.fn({ path: 'deck.pptx' }, ctx)
+      expect(res.status).toBe('failure')
+    } finally {
+      restore()
+    }
+    expect(captured).toEqual([])
+    expect(await readFile(pdf, 'utf8')).toBe('用户批注过的导出')
+  })
+
+  test('write_office：本次调用失败，不记录、不写入', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'make.py'), 'print(1)\n')
+    const doc = join(root, 'report.docx')
+    await writeFile(doc, '用户的文档')
+    const { captured, ctx } = setup(root)
+    const restore = denyRead(doc)
+    try {
+      const res = await writeOfficeTool.fn({ script: 'make.py', outputs: ['report.docx'] }, ctx)
+      expect(res.status).toBe('failure')
+    } finally {
+      restore()
+    }
+    expect(captured).toEqual([])
+    expect(await readFile(doc, 'utf8')).toBe('用户的文档')
   })
 })
