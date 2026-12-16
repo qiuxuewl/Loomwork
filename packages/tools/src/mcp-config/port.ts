@@ -1,4 +1,4 @@
-import { definePort } from '@qywork/agent'
+import { type CommandLine, definePort } from '@qywork/agent'
 
 export interface McpActivation {
   connected: boolean
@@ -41,9 +41,10 @@ export interface McpConfigPort {
    */
   layerFile(scope: 'project' | 'global'): string
   /**
-   * 某一层中该服务将启动的命令行，供工具声明 `commandLine`。服务不存在或是 HTTP 服务时为 null。
+   * 某一层中该服务将启动的命令行与工作目录（配置中的 `cwd`，缺省为工作区根），供工具声明 `commandLine`。
+   * 服务不存在或是 HTTP 服务时为 null。
    */
-  commandLineOf(input: { name: string; scope: 'project' | 'global' }): Promise<string | null>
+  commandLineOf(input: { name: string; scope: 'project' | 'global' }): Promise<CommandLine | null>
   /** 确认项目层中该服务的当前内容并启动它。确认记录保存在用户一侧，不写入项目文件。 */
   enableServer(input: { name: string }): Promise<{
     ok: boolean

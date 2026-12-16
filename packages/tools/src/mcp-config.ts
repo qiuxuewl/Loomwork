@@ -5,7 +5,8 @@
  * 同层包，不能在此处复制规则或新增横向依赖。
  */
 
-import type { ToolContext, ToolSpec } from '@qywork/agent'
+import type { CommandLine, ToolContext, ToolSpec } from '@qywork/agent'
+import { isHttpSpec, parseMcpConfig } from '@qywork/core'
 import { jsonArg } from './args.ts'
 import { type McpActivation, McpConfigPort } from './mcp-config/port.ts'
 import { resolveWritablePath, rootsOf } from './paths.ts'
@@ -207,15 +208,16 @@ export function formatCommandLine(command: string, args: readonly string[]): str
 }
 
 /**
- * stdio 服务配置将启动的命令行。不是 stdio 配置（HTTP 服务或无法解析）时返回 null；
+ * stdio 服务配置将启动的命令行与工作目录，经写入与启动所用的同一个解析（`parseMcpConfig`）取得：
+ * 工作目录为配置中的 `cwd`（相对工作区根），缺省为工作区根。不是 stdio 配置（HTTP 服务或无法解析）时返回 null；
  * 无法解析的配置由工具本身报告。
  */
-export function stdioCommandLine(raw: unknown): string | null {
+export function stdioCommandLine(raw: unknown): CommandLine | null {
   const parsed = jsonArg(raw, 'object', 'config_json')
   if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') return null
-  const { command, args } = parsed.value as { command?: unknown; args?: unknown }
-  if (typeof command !== 'string' || !command.trim()) return null
-  return formatCommandLine(command, Array.isArray(args) ? args.map(String) : [])
+  const spec = parseMcpConfig(JSON.stringify({ servers: { server: parsed.value } })).servers.server
+  if (!spec || isHttpSpec(spec)) return null
+  return { line: formatCommandLine(spec.command, spec.args ?? []), cwd: spec.cwd ?? '.' }
 }
 
 function activationMessage(activation: McpActivation | undefined): string {

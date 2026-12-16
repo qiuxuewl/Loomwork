@@ -322,7 +322,8 @@ export function makeMcpConfigPort(workspaceRoot: string): McpConfigPort {
       const checked = validateServer(input.name, layer.doc.servers[input.name])
       if (!checked.ok) return null
       const spec = checked.value as ApprovedSpec
-      return 'url' in spec ? null : formatCommandLine(spec.command, spec.args ?? [])
+      if ('url' in spec) return null
+      return { line: formatCommandLine(spec.command, spec.args ?? []), cwd: spec.cwd ?? '.' }
     },
 
     async enableServer(input) {

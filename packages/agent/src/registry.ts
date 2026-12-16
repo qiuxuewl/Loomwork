@@ -164,8 +164,8 @@ export interface ToolContext {
   requestPermission(call: {
     toolName: string
     args: Record<string, unknown>
-    /** 本次调用将执行的命令行（`ToolSpec.commandLine`）。不执行命令的调用没有该字段。 */
-    command?: string
+    /** 本次调用将执行的命令（`ToolSpec.commandLine`）。不执行命令的调用没有该字段。 */
+    command?: CommandLine
   }): Promise<PermissionVerdict>
   /**
    * 已知凭证：传给子进程之前须剥离的值。
@@ -252,6 +252,17 @@ export type ToolContextBase = Omit<ToolContext, 'emit' | 'stepId' | 'unrestricte
 export type PermissionVerdict =
   | { allowed: true; unrestrictedPaths?: true }
   | { allowed: false; reason: string }
+
+/**
+ * 一次调用将执行的命令：命令行与启动时的工作目录。工作目录的相对路径以工作区根为基准，与 `run_command` 的 `cwd` 参数相同。
+ *
+ * 工作目录必须是进程实际启动的目录：命令中的相对路径与 `cd` 以它为基准判定。由裁决方另行推断时（读取某个参数名），
+ * 工作目录写在其他位置的工具（MCP 服务配置中的 `cwd`）按工作区根判定，`..` 指向的位置随之判定错误。
+ */
+export interface CommandLine {
+  line: string
+  cwd: string
+}
 
 export type ToolFn = (args: Record<string, unknown>, ctx: ToolContext) => Promise<ToolOutcome>
 
@@ -340,7 +351,7 @@ export interface ToolSpec {
   requireOneOf?: readonly (readonly string[])[]
   permissionEffect: PermissionEffect | ((args: Record<string, unknown>) => PermissionEffect)
   /**
-   * 本次调用将执行的命令行。会启动进程的工具声明它，权限裁决对它运行与 `run_command` 相同的命令判定；
+   * 本次调用将执行的命令行与工作目录。会启动进程的工具声明它，权限裁决对它运行与 `run_command` 相同的命令判定；
    * 本次调用不执行命令时返回 null。
    *
    * 由工具声明，不由裁决方按工具名判断：按名称判断时，新增一个会启动进程的工具，就多出一条
@@ -349,7 +360,7 @@ export interface ToolSpec {
   commandLine?: (
     args: Record<string, unknown>,
     ctx: ToolContext,
-  ) => string | null | Promise<string | null>
+  ) => CommandLine | null | Promise<CommandLine | null>
   /**
    * 并行默认关闭。只有工具显式 opt-in **且**本次具体参数通过 parallelSafe，
    * 才可能与同批次的其他调用放入同一执行波次。

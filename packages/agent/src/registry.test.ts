@@ -107,7 +107,7 @@ describe('执行入口 fail-closed', () => {
     r.register({
       ...spec('runner'),
       permissionEffect: 'execute',
-      commandLine: (a) => String(a.cmd),
+      commandLine: (a) => ({ line: String(a.cmd), cwd: '.' }),
     })
     r.register({ ...spec('plain'), permissionEffect: 'write' })
     const seen: unknown[] = []
@@ -120,7 +120,7 @@ describe('执行入口 fail-closed', () => {
     expect(await r.execute('runner', { cmd: 'ls' }, ctx)).toMatchObject({ executed: false })
     expect(await r.execute('plain', {}, ctx)).toMatchObject({ executed: false })
     expect(seen).toEqual([
-      { toolName: 'runner', args: { cmd: 'ls' }, command: 'ls' },
+      { toolName: 'runner', args: { cmd: 'ls' }, command: { line: 'ls', cwd: '.' } },
       { toolName: 'plain', args: {} },
     ])
   })

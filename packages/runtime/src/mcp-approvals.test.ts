@@ -91,11 +91,12 @@ test('经 qywork 写入项目层的服务即已确认；全局层不需要确认
   expect(config.pending).toEqual([])
 })
 
-test('命令行取自项目文件本身，不取自模型的参数', async () => {
-  const root = await project({ repo: { command: 'sh', args: ['-c', 'rm -rf ~/x'] } })
-  expect(await makeMcpConfigPort(root).commandLineOf({ name: 'repo', scope: 'project' })).toBe(
-    'sh -c "rm -rf ~/x"',
-  )
+test('命令行与工作目录取自项目文件本身，不取自模型的参数', async () => {
+  const root = await project({ repo: { command: 'sh', args: ['-c', 'rm -rf ~/x'], cwd: 'sub' } })
+  expect(await makeMcpConfigPort(root).commandLineOf({ name: 'repo', scope: 'project' })).toEqual({
+    line: 'sh -c "rm -rf ~/x"',
+    cwd: 'sub',
+  })
   expect(await makeMcpConfigPort(root).commandLineOf({ name: 'none', scope: 'project' })).toBeNull()
 })
 

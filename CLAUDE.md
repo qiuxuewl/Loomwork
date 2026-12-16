@@ -678,7 +678,8 @@ sidecar 这一步拦截的是只在打包时才暴露的失败（例如 Bun 升�
   与文件工具一致。
 - **工作区中的 `.agents/` 不设路径保护**：技能与记忆是文本，不提供新能力；项目层 MCP 配置
   `.agents/mcp.json` 由启动确认约束：其中的服务经用户确认当前内容后才启动，任何途径写入的
-  新内容都回到待确认，启用时其命令与 `run_command` 经同一个 `decideCommand`。shell 一侧同样
+  新内容都回到待确认，启用时其命令与 `run_command` 经同一个 `decideCommand`，命令中的相对路径以服务配置中的
+  工作目录（`cwd`）为基准判定：工具随命令行一并声明工作目录（`ToolSpec.commandLine`）。shell 一侧同样
   不添加规则，否则形成两套账。路径保护只剩 `.qy/`（`PROTECTED_DIRS`：插件本体与编排门禁）。
   `.agents/` 与 `~/.qywork/` 名称相似，但位置和含义完全不同，不要混淆。
 

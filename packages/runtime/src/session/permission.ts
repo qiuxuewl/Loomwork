@@ -1,6 +1,6 @@
 /** 权限裁决：本会话工具调用的 `requestPermission`。 */
 
-import { decideCommand, type PermissionVerdict } from '@qywork/agent'
+import { type CommandLine, decideCommand, type PermissionVerdict } from '@qywork/agent'
 import type { ConversationId } from '@qywork/core'
 import { permissionModeOf } from '@qywork/store'
 import { workspacePythonReady } from '../environment.ts'
@@ -37,9 +37,10 @@ import type { SessionState } from './types.ts'
  *   归属由宿主在窗口清单中给出，协调器在派发前拒绝作用于这些窗口的动作；`full` 放行时带上的
  *   `unrestrictedPaths` 由桌面工具转为 `allowSelfWindow`，一并解除该边界。权限模式开关就在这些窗口上，
  *   该边界不在时，模型可以经电脑控制把会话切换为 `full`。
- * - 声明了命令行的调用（`ToolSpec.commandLine`：`run_command`，以及写入 stdio MCP 服务的
- *   `write_mcp_server`）：命令字符串中的路径不经过参数解析，能同时绕过路径约束与 SSRF 防护，
- *   由 `decideCommand` 裁决。是否裁决取决于调用是否声明了命令行，不按工具名判断。
+ * - 声明了命令行的调用（`ToolSpec.commandLine`：`run_command`，以及启动 stdio MCP 服务的
+ *   `write_mcp_server`、`move_mcp_server`、`enable_mcp_server`）：命令字符串中的路径不经过参数解析，
+ *   能同时绕过路径约束与 SSRF 防护，由 `decideCommand` 以工具声明的工作目录裁决。
+ *   是否裁决取决于调用是否声明了命令行，不按工具名判断。
  */
 export async function decide(
   session: Pick<SessionState, 'opts' | 'extraDirs'>,
@@ -47,7 +48,7 @@ export async function decide(
   call: {
     toolName: string
     args: Record<string, unknown>
-    command?: string
+    command?: CommandLine
   },
 ): Promise<PermissionVerdict> {
   // 每次裁决从账本读取：运行中切换模式后，下一次调用即按新模式裁决，路径范围随裁决一并给出。
@@ -57,14 +58,14 @@ export async function decide(
 
   if (call.command === undefined) return { allowed: true }
 
-  const command = call.command
+  const { line, cwd } = call.command
   // 根目录清单必须与路径层、沙箱层使用同一份。三处分别计算时，
   // 配置只在其中一层生效，且三层的报错互不相关。
-  const d = decideCommand(command, {
+  const d = decideCommand(line, {
     workspaceRoot: session.opts.workspaceRoot,
     ...(session.extraDirs.length ? { additionalDirectories: session.extraDirs } : {}),
-    // 命令中的相对路径以命令的工作目录为基准；取值与 `run_command` 解析 `cwd` 参数的方式相同。
-    cwd: String(call.args.cwd ?? '.'),
+    // 命令中的相对路径以命令实际启动的工作目录为基准，由工具随命令行一并声明（`ToolSpec.commandLine`）。
+    cwd,
     workspacePython: workspacePythonReady(session.opts.workspaceRoot),
   })
   if (d.kind === 'allow') return { allowed: true }

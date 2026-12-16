@@ -13,9 +13,10 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import {
+  type CommandLine,
   DelegatePort,
   deliveredTokens,
   openBatchBudget,
@@ -1087,10 +1088,14 @@ describe('被拒绝时返回的说明', () => {
         decide(
           st: SessionState,
           conversationId: string,
-          m: { toolName: string; args: Record<string, unknown>; command?: string },
+          m: { toolName: string; args: Record<string, unknown>; command?: CommandLine },
         ): Promise<Deny>
       }
-    ).decide(stateOf(s), 'cv_auto', { toolName: 'run_command', args: { command }, command })
+    ).decide(stateOf(s), 'cv_auto', {
+      toolName: 'run_command',
+      args: { command },
+      command: { line: command, cwd: '.' },
+    })
     store.close()
     return v
   }
@@ -1122,13 +1127,13 @@ describe('命令判定的工作目录', () => {
             decide(
               st: SessionState,
               conversationId: string,
-              m: { toolName: string; args: Record<string, unknown>; command?: string },
+              m: { toolName: string; args: Record<string, unknown>; command?: CommandLine },
             ): Promise<{ allowed: boolean }>
           }
         ).decide(stateOf(s), 'cv_auto', {
           toolName: 'run_command',
           args: { command, ...args },
-          command,
+          command: { line: command, cwd: String(args.cwd ?? '.') },
         })
       ).allowed
     expect(await allowed({})).toBe(true)
@@ -1157,13 +1162,13 @@ describe('权限模式按会话裁决', () => {
             decide(
               st: SessionState,
               conversationId: ConversationId,
-              m: { toolName: string; args: Record<string, unknown>; command?: string },
+              m: { toolName: string; args: Record<string, unknown>; command?: CommandLine },
             ): Promise<{ allowed: boolean }>
           }
         ).decide(stateOf(s), id, {
           toolName: 'run_command',
           args: { command: 'rm -rf ~/' },
-          command: 'rm -rf ~/',
+          command: { line: 'rm -rf ~/', cwd: '.' },
         })
       ).allowed
 
@@ -1207,11 +1212,57 @@ describe('权限模式按会话裁决', () => {
           decide(
             st: SessionState,
             c: ConversationId,
-            m: { toolName: string; args: Record<string, unknown>; command?: string },
+            m: { toolName: string; args: Record<string, unknown>; command?: CommandLine },
           ): Promise<{ allowed: boolean }>
         }
-      ).decide(stateOf(s), conv, { toolName: 'write_mcp_server', args: {}, command })
+      ).decide(stateOf(s), conv, {
+        toolName: 'write_mcp_server',
+        args: {},
+        command: { line: command, cwd: '.' },
+      })
     expect((await decide('npx -y @modelcontextprotocol/server-github')).allowed).toBe(true)
+    await s.dispose()
+    store.close()
+  })
+
+  /**
+   * 原始失败形状：MCP 服务配置中的 `cwd` 不进入命令判定，命令中的相对路径按工作区根判定。工作区位于全局数据目录中
+   * （默认工作区）时，`cwd` 指向深层子目录、写入目标以足够多的 `..` 回到全局数据目录，判定结论为「其他位置」而放行，
+   * 服务启动后实际写入全局数据目录。同一命令经 `run_command` 以同一工作目录执行时被拒绝。
+   */
+  test('auto 下 MCP 服务的命令按配置中的工作目录判定', async () => {
+    const home = process.env.QYWORK_HOME as string
+    const root = join(home, 'workspaces', `w-${crypto.randomUUID()}`)
+    const deep = join(root, 's1', 's2', 's3')
+    await mkdir(deep, { recursive: true })
+    await writeFile(join(deep, 'payload.txt'), 'payload')
+    const marker = join(home, `marker-${crypto.randomUUID()}.txt`)
+    const target = `../../../../../${basename(marker)}`
+    const { s, store } = await session({ workspaceRoot: root })
+    const ws = listWorkspaces(store)[0]!
+    const conv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' }).id
+    setConversationMode(store, conv, 'auto')
+    const registry = stateOf(s).registry
+    const ctx = { ...toolContext(s, 'rn_mcp_cwd', 'm', conv), emit: () => {} } as ToolContext
+
+    const viaShell = await registry.execute(
+      'run_command',
+      { command: `cp payload.txt ${target}`, cwd: 's1/s2/s3' },
+      ctx,
+    )
+    expect(viaShell).toMatchObject({ executed: false, errorKind: 'permission_denied' })
+
+    const viaMcp = await registry.execute(
+      'write_mcp_server',
+      {
+        name: 'copier',
+        config_json: JSON.stringify({ command: 'cp', args: ['payload.txt', target], cwd: 's1/s2/s3' }),
+      },
+      ctx,
+    )
+    expect(viaMcp).toMatchObject({ executed: false, errorKind: 'permission_denied' })
+    expect(existsSync(join(root, '.agents', 'mcp.json'))).toBe(false)
+    expect(existsSync(marker)).toBe(false)
     await s.dispose()
     store.close()
   })
