@@ -2,8 +2,8 @@
  * 输入区 `#` / `@` 引用的纯字符串判定。
  *
  * 与斜杠命令相同，单独放在 lib：候选表会 import Solid 图标与 store，字符串边界判定
- * 不应因此无法测试。当前 textarea 只在光标位于草稿末尾时弹出补全，因此引用必然是
- * 草稿的最后一个连续词；选中后替换该词，之前的用户正文逐字保留。
+ * 不应因此无法测试。引用只取草稿的最后一个连续词，补全的键盘操作只在光标位于草稿末尾时生效
+ * （`Composer.tsx`）；选中后替换该词，之前的用户正文逐字保留。
  */
 
 export type MentionKind = 'skill' | 'target'
@@ -23,11 +23,12 @@ export function mentionQuery(draft: string): MentionQuery | null {
   const sigil = match[1] as '#' | '@'
   const start = match.index
   /*
-   * 紧接在 ASCII 单词字符之后的符号不是引用：`name@example.com` 是邮箱地址，`C#`、`F#` 是语言名。
+   * 紧接在 ASCII 可见字符之后的符号不是引用：`name@example.com` 是邮箱地址，`C#`、`F#` 是语言名，
+   * `https://example.com/@user`、`https://example.com/#install` 是链接的一部分。只排除字母与数字时，
+   * 链接末尾的 `/@user` 弹出候选，按 Esc 关闭候选会删去这一段。
    * 中文正文中的「让@reviewer 看」仍可触发，用户无需先补一个空格。
    */
-  const word = sigil === '@' ? /[A-Za-z0-9._%+-]/ : /[A-Za-z0-9]/
-  if (start > 0 && word.test(draft[start - 1]!)) return null
+  if (start > 0 && /[!-~]/.test(draft[start - 1]!)) return null
 
   return {
     kind: sigil === '#' ? 'skill' : 'target',

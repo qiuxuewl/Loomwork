@@ -26,6 +26,17 @@ describe('输入区引用', () => {
     expect(mentionQuery('普通正文')).toBeNull()
   })
 
+  /** 原始失败形状：链接末尾的 `/@user`、`/#install` 弹出候选，按 Esc 关闭候选时这一段被删去。 */
+  test('链接中的 @ 与 # 不弹出面板；空白与中文之后仍可触发', () => {
+    expect(mentionQuery('看 https://www.youtube.com/@channel')).toBeNull()
+    expect(mentionQuery('https://example.com/docs/#install')).toBeNull()
+    expect(mentionQuery('https://example.com/?q=#x')).toBeNull()
+    expect(mentionQuery('https://example.com/a?b=1&c=@d')).toBeNull()
+    expect(mentionQuery('链接后 @rev')).toMatchObject({ kind: 'target', query: 'rev', start: 4 })
+    expect(mentionQuery('第一行\n#rel')).toMatchObject({ kind: 'skill', query: 'rel', start: 4 })
+    expect(mentionQuery('请，@rev')).toMatchObject({ kind: 'target', query: 'rev', start: 2 })
+  })
+
   test('选中只替换末尾引用，保留前文', () => {
     const query = mentionQuery('请用 #rel')!
     expect(replaceMention('请用 #rel', query, 'release')).toBe('请用 #release ')

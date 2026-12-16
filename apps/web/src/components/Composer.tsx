@@ -704,7 +704,10 @@ export function Composer(props: { empty: boolean }) {
             }}
             onKeyDown={(e) => {
               const hits = pickerOptions()
-              const open = pickerOpen()
+              // 候选只对应草稿末尾的词：光标不在末尾时方向键移动光标，Esc 与回车不改动末尾的词。
+              const atEnd =
+                ta.selectionStart === ta.value.length && ta.selectionEnd === ta.value.length
+              const open = pickerOpen() && atEnd
               if (open && !composing(e)) {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault()

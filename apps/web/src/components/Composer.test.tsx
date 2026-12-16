@@ -9,7 +9,7 @@
  * 补全菜单以输入框定位，运行位置行的显隐不改变定位基准，选择候选不提交表单。
  * 草稿、待发送附件与异步上传按会话隔离，切回与刷新后均恢复所属会话的内容。
  * 视频附件只在模型既不接受视频也不接受图片时拦截。
- * 补全面板没有可选的候选时回车按正文发送；附件上传完成前不发送；斜杠命令未执行时草稿保留；
+ * 补全面板没有可选的候选时回车按正文发送，光标不在末尾时方向键与 Esc 按正文处理；附件上传完成前不发送；斜杠命令未执行时草稿保留；
  * 队列卡片的正文显示，且只列出用户本人的消息（`FollowUpCards.tsx`）；分支菜单的尺寸不随列表返回而变化（`BranchPicker.tsx`）。
  */
 import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from 'bun:test'
@@ -1092,6 +1092,24 @@ describe('正文末尾的 # 与 @', () => {
       pressEnter(textarea)
       expect(textarea.value).toBe('请按 #release ')
       expect(sent).toHaveLength(3)
+
+      /*
+       * 原始失败形状：末尾有未完成的引用时，光标移到前一行后方向键仍移动候选游标、不移动光标，
+       * Esc 删去末尾的引用。光标不在末尾时这些按键按正文处理。
+       */
+      input(textarea, '第一行\n请按 #rel')
+      await settle()
+      textarea.setSelectionRange(1, 1)
+      const key = (k: string) => {
+        const event = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })
+        textarea.dispatchEvent(event)
+        return event
+      }
+      expect(key('ArrowDown').defaultPrevented).toBe(false)
+      expect(key('Escape').defaultPrevented).toBe(false)
+      expect(textarea.value).toBe('第一行\n请按 #rel')
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+      expect(key('ArrowDown').defaultPrevented).toBe(true)
     } finally {
       store.client.send = beforeSend
       store.client.api = mountedApi
