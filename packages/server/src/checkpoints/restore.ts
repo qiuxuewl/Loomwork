@@ -10,7 +10,8 @@
  * 当前不存在的文件按原内容重建，已是原内容的文件不改动：两者都不会丢失任何内容。
  * 记录之后路径被换成链接（目录联接、符号链接）时拒绝该路径：此时写入或删除的是链接指向的其他位置。
  *
- * 先检查全部路径再写入：有路径当前无法写入（被占用、只读）时一个文件都不改动，返回这些路径，由调用方放弃本次撤回。
+ * 先检查全部路径再写入：有路径当前无法写入（被占用、只读，或需要重建而上级路径不是目录）时一个文件都不改动，返回这些路径，
+ * 由调用方放弃本次撤回。
  * 照常撤回时检查点随轮次删除、原内容随之回收，这些文件再也无法还原。
  *
  * 全部为同步文件操作。调用方在同一个同步段中检查会话是否忙碌、还原文件、删除记录：其间有 await 时，
@@ -52,6 +53,9 @@ export type RestoreOutcome =
 /** 不还原该路径的原因：路径的状态决定，等待或重试不会改变。 */
 class RestoreSkip extends Error {}
 
+/** 该路径当前无法写入：整次还原不执行，用户处理之后可以重试。 */
+class RestoreBlocked extends Error {}
+
 /** 对一个路径要执行的写入；null 表示已是原状态。 */
 type Action = { write: Uint8Array } | { unlink: true } | null
 
@@ -92,7 +96,7 @@ export function restoreFiles(
 }
 
 /**
- * 求出一个路径要执行的写入，不改动文件。不还原时抛出 `RestoreSkip`；读取或写入检查失败时抛出原始错误（无法写入）。
+ * 求出一个路径要执行的写入，不改动文件。不还原时抛出 `RestoreSkip`；无法写入时抛出 `RestoreBlocked` 或读取、写入检查的原始错误。
  * 写入检查以读写方式打开该文件：被其他程序独占或只读时在此失败，而不是在部分文件已写回之后失败。
  */
 function plan(entry: FileCheckpoint, read: (contentHash: string) => Uint8Array | null): Action {
@@ -103,7 +107,11 @@ function plan(entry: FileCheckpoint, read: (contentHash: string) => Uint8Array |
   if (current?.isDirectory()) throw new RestoreSkip('该路径现在是目录')
   const original = contentHash === null ? null : read(contentHash)
   if (contentHash !== null && !original) throw new RestoreSkip('原内容已缺失')
-  if (!current) return original ? { write: original } : null
+  if (!current) {
+    if (!original) return null
+    assertCreatable(path)
+    return { write: original }
+  }
   const now = contentHashOf(readFileSync(path))
   if (now === contentHash) return null
   if (afterHash === null || outsideWrites === 'unknown') {
@@ -131,9 +139,27 @@ function assertSameLocation(path: string): void {
   if (!same) throw new RestoreSkip('路径已指向其他位置')
 }
 
+/**
+ * 重建当前不存在的文件之前，确认各级上级目录可以建立：最近一级已存在的上级必须是目录。
+ * 不要省去：上级路径被换成同名文件时 mkdir 以 EEXIST 失败，而此时撤回已经执行，检查点随之删除、原内容随之回收。
+ * Windows 上上级是文件时对其下路径的 lstat 报告 ENOENT，与不存在无法区分，因此逐级向上检查。
+ */
+function assertCreatable(path: string): void {
+  for (let dir = dirname(path); ; dir = dirname(dir)) {
+    const stat = lstatSync(dir, { throwIfNoEntry: false })
+    if (stat) {
+      if (!stat.isDirectory()) throw new RestoreBlocked('上级路径不是目录')
+      return
+    }
+    if (dirname(dir) === dir) return
+  }
+}
+
 function reasonOf(err: unknown): string {
-  if (err instanceof RestoreSkip) return err.message
+  if (err instanceof RestoreSkip || err instanceof RestoreBlocked) return err.message
   const code = (err as NodeJS.ErrnoException | null)?.code
+  // POSIX 上上级是文件时 lstat 以 ENOTDIR 抛出，与 `assertCreatable` 是同一种情形。
+  if (code === 'ENOTDIR') return '上级路径不是目录'
   if (code === 'EBUSY') return '文件被占用'
   if (code === 'EPERM' || code === 'EACCES') return '没有写入权限'
   return err instanceof Error ? err.message : String(err)

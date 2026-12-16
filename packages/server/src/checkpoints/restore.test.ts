@@ -1,7 +1,7 @@
 /**
  * 覆盖 `checkpoints/restore.ts`：按检查点写回原内容、删除原本不存在的文件；只覆盖或删除仍是模型最后写入内容的文件，
- * 之后被修改（含撤回范围内两段之间的外部修改）或没有写入后记录的文件跳过并逐个报告；有目标无法写入时不改动任何文件；
- * 路径在记录之后被换成链接时拒绝。
+ * 之后被修改（含撤回范围内两段之间的外部修改）或没有写入后记录的文件跳过并逐个报告；有目标无法写入（含需要重建而上级路径不是目录）时
+ * 不改动任何文件；路径在记录之后被换成链接时拒绝。
  */
 
 import { afterEach, expect, test } from 'bun:test'
@@ -311,4 +311,38 @@ test('撤回范围内两段之间有外部修改或无法判定：当前内容�
   })
   expect(readFileSync(join(ws, 'between.md'), 'utf8')).toBe('模型第二轮写入')
   expect(readFileSync(join(ws, 'created.md'), 'utf8')).toBe('模型第二轮写入')
+})
+
+/**
+ * 原始失败形状：需要重建的文件所在的目录被换成同名文件，写回在 mkdir 时失败（EEXIST）；预检没有发现，撤回照常执行，
+ * 检查点随轮次删除、原内容随之回收。
+ */
+test('需要重建的文件的上级路径现在是文件：不改动任何文件，返回无法写入的路径', async () => {
+  const ws = await root()
+  writeFileSync(join(ws, 'sub'), '同名文件')
+  writeFileSync(join(ws, 'ok.txt'), '模型改过')
+  const outcome = restoreFiles(
+    [
+      {
+        path: join(ws, 'ok.txt'),
+        contentHash: put('原文'),
+        afterHash: wrote('模型改过'),
+        outsideWrites: 'none',
+      },
+      {
+        path: join(ws, 'sub', 'deep', 'a.md'),
+        contentHash: put('子目录中的原文'),
+        afterHash: wrote('改后'),
+        outsideWrites: 'none',
+      },
+    ],
+    read,
+    ws,
+  )
+  expect(outcome).toEqual({
+    ok: false,
+    blocked: [{ path: 'sub/deep/a.md', reason: '上级路径不是目录' }],
+  })
+  expect(readFileSync(join(ws, 'ok.txt'), 'utf8')).toBe('模型改过')
+  expect(readFileSync(join(ws, 'sub'), 'utf8')).toBe('同名文件')
 })

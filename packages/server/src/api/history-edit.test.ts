@@ -686,6 +686,48 @@ test('撤回并还原：用户在两轮模型写入之间修改过的文件不�
   }
 })
 
+/**
+ * 原始失败形状：模型改过 sub/a.md，之后 sub 被删除并换成同名文件；写回在 mkdir 时失败（EEXIST），撤回照常执行，
+ * 检查点随轮次删除、原内容随之回收。
+ */
+test('撤回并还原：需要重建的文件的上级路径现在是文件时返回 409，记录、检查点与原内容都保留', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'qywork-rewind-parent-file-')))
+  dirs.push(root)
+  const { store, content, ws, cv, post, close, collected } = await setup(root)
+  const registry = new ToolRegistry()
+  registerBuiltinTools(registry)
+  try {
+    await mkdir(join(root, 'sub'))
+    await writeFile(join(root, 'sub', 'a.md'), '原文')
+    const first = await turn(store, cv.id, ws.id, '改 sub/a.md')
+    const ctx = toolContext(store, content, root, listRuns(store, cv.id).at(-1)!.id)
+    await registry.execute('read_file', { path: 'sub/a.md' }, ctx)
+    const edits = [{ old_string: '原文', new_string: '改后' }]
+    expect((await registry.execute('edit_file', { path: 'sub/a.md', edits }, ctx)).status).toBe(
+      'success',
+    )
+    await rm(join(root, 'sub'), { recursive: true })
+    await writeFile(join(root, 'sub'), '同名文件')
+
+    const res = await post(`/api/conversations/${cv.id}/rewind`, {
+      messageId: first,
+      restoreFiles: true,
+    })
+    expect(res?.status).toBe(409)
+    expect(((await res?.json()) as { blocked: unknown }).blocked).toEqual([
+      { path: 'sub/a.md', reason: '上级路径不是目录' },
+    ])
+    expect(listMessages(store, cv.id).map((m) => m.content)).toEqual(['改 sub/a.md'])
+    const kept = store.db
+      .query<{ h: string }, []>('SELECT content_hash AS h FROM file_checkpoints')
+      .get()
+    expect(kept && new TextDecoder().decode(content.readAll(kept.h) ?? undefined)).toBe('原文')
+    expect(collected()).toBe(0)
+  } finally {
+    close()
+  }
+})
+
 /** 一条转入后台的任务的替身：`stop` 之后 `settled` 以没有回执兑现，与真实命令被停止时相同。 */
 function backgroundTask(runId: string, stepId: string) {
   const end = Promise.withResolvers<{ receipt: string | null; fileChanges: [] }>()
