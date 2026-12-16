@@ -1,5 +1,6 @@
 import { createEffect, createSignal, onCleanup, Show } from 'solid-js'
 import { closeOnBack } from '../lib/back-stack.ts'
+import { composing } from '../lib/input/composing.ts'
 import { holdOverlay, pickWorkspace, type WorkspaceInput } from '../lib/store/index.ts'
 import { IconFolder, IconPlus } from './Icons.tsx'
 
@@ -53,7 +54,7 @@ export function NewProjectDialog(props: {
   createEffect(() => {
     if (!props.open) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !composing(e)) {
         e.preventDefault()
         props.onClose()
       }

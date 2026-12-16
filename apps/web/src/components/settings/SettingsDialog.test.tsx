@@ -1,5 +1,5 @@
 /**
- * 覆盖 `SettingsDialog.tsx` 的关闭流程：设置中的确认框按 Esc 只关闭确认框；
+ * 覆盖 `SettingsDialog.tsx` 的关闭流程：设置中的确认框按 Esc 只关闭确认框；输入法组字中的 Esc 不关闭设置；
  * 失焦保存的输入框中按 Esc 关闭设置时输入仍保存。
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test'
@@ -104,6 +104,25 @@ test('确认框打开时 Esc 只关闭确认框，设置保持打开', async () 
     expect(store.settingsPage()).toBe('models')
     expect(host.querySelector('.settings-dialog')).not.toBeNull()
 
+    press('Escape')
+    expect(store.settingsPage()).toBeNull()
+  })
+})
+
+/**
+ * 原始失败形状：在设置的输入框中用输入法组字时按 Esc 取消候选（macOS 的 WebKit 上 `keyCode` 为 229），
+ * 整个设置随之关闭。
+ */
+test('输入法组字中的 Esc 不关闭设置', async () => {
+  const store = await import('../../lib/store/index.ts')
+  await openModels(async ({ host }) => {
+    const url = [...host.querySelectorAll<HTMLElement>('.setting-row')]
+      .find((row) => row.querySelector('.setting-row-label')?.textContent === 'Base URL')!
+      .querySelector('input')!
+    url.focus()
+    press('Escape', { keyCode: 229 } as KeyboardEventInit)
+    press('Escape', { isComposing: true })
+    expect(store.settingsPage()).toBe('models')
     press('Escape')
     expect(store.settingsPage()).toBeNull()
   })

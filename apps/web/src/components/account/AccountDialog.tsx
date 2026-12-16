@@ -9,6 +9,7 @@ import {
   type UnitPrice,
 } from '@qywork/core'
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js'
+import { composing } from '../../lib/input/composing.ts'
 import { compact } from '../../lib/step-view.ts'
 import {
   announcements,
@@ -81,7 +82,7 @@ export default function AccountDialog(props: { retryMs?: number }) {
     // 上层有打开的窗口（公告、联系客服、兑换码、充值，均为模态 `<dialog>`）时，Escape 由该窗口的 cancel 事件关闭，本窗口保留。
     // 不能依靠上层窗口在 keydown 中阻止冒泡：焦点所在的按钮被禁用后焦点落到 body，keydown 不经过上层窗口。
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
+      if (e.key === 'Escape' && !composing(e) && !document.querySelector('dialog[open]')) {
         e.preventDefault()
         close()
       }

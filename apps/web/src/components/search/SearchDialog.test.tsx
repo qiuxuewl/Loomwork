@@ -179,6 +179,48 @@ test('输入时防抖查询，单字不查询；结果显示标题、项目、�
   }
 })
 
+/**
+ * 原始失败形状：macOS 的 WebKit 先结束组字、再派发确认选词的回车（`isComposing` 为 false、`keyCode` 为 229），
+ * 搜索框只判断 `isComposing`，用输入法输入查询词时确认选词即打开了选中的结果；取消候选的 Esc 关闭了搜索框。
+ */
+test('输入法组字中的回车与 Esc 不打开结果、不关闭搜索框', async () => {
+  const store = await import('../../lib/store/index.ts')
+  const { render } = await import('solid-js/web')
+  const { SearchDialog } = await import('./SearchDialog.tsx')
+  const apiBefore = store.client.api
+  ;(store.client as unknown as { api: () => Promise<unknown> }).api = async () =>
+    response([hit('cv_a')])
+  const opened: string[] = []
+  store.setSearchOpen(true)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(
+    () => <SearchDialog onOpen={(h) => opened.push(h.conversationId)} />,
+    host as unknown as HTMLElement,
+  )
+  try {
+    const input = host.querySelector<HTMLInputElement>('input')!
+    type(input, '数据库')
+    await until(() => host.querySelectorAll('.search-hit').length === 1, '显示结果')
+    for (const init of [
+      { key: 'Enter', keyCode: 229 },
+      { key: 'Enter', isComposing: true },
+      { key: 'Escape', keyCode: 229 },
+    ]) {
+      expect(key(input, init as KeyboardEventInit).defaultPrevented).toBe(false)
+    }
+    expect(opened).toEqual([])
+    expect(store.searchOpen()).toBe(true)
+    key(input, { key: 'Enter' })
+    expect(opened).toEqual(['cv_a'])
+  } finally {
+    store.setSearchOpen(false)
+    dispose()
+    host.remove()
+    ;(store.client as unknown as { api: typeof apiBefore }).api = apiBefore
+  }
+})
+
 test('没有结果时显示「无结果」；请求失败时显示原因', async () => {
   const store = await import('../../lib/store/index.ts')
   const { render } = await import('solid-js/web')

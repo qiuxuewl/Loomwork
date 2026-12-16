@@ -1,4 +1,5 @@
 import { createSignal, Show } from 'solid-js'
+import { composing } from '../../lib/input/composing.ts'
 
 /** 用户名的长度上限，与云端相同；超出时云端拒绝写入。 */
 const NAME_MAX = 30
@@ -60,7 +61,7 @@ export function NameEdit(props: { name: string; onSave: (name: string) => void }
           onBlur={(e) => commit(e.currentTarget.value)}
           // 用原生监听并阻止冒泡：账号弹窗在 window 上监听 Escape 关闭自身，放弃编辑时弹窗须保留。
           on:keydown={(e) => {
-            if (e.isComposing) return
+            if (composing(e)) return
             if (e.key === 'Enter') commit(e.currentTarget.value)
             else if (e.key === 'Escape') {
               e.stopPropagation()

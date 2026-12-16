@@ -1,5 +1,6 @@
 import type { SupportAttachment, SupportMessage } from '@qywork/core'
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js'
+import { composing } from '../../lib/input/composing.ts'
 import { touchPrimary } from '../../lib/long-press.ts'
 import { explainApiError } from '../../lib/store/index.ts'
 import {
@@ -318,7 +319,7 @@ export default function SupportDialog(props: { self: SupportSelf }) {
             }}
             // 触屏上回车换行，经发送按钮发送：手机键盘没有 Shift，回车发送时无法输入换行。与会话输入框相同。
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touchPrimary()) {
+              if (e.key === 'Enter' && !e.shiftKey && !composing(e) && !touchPrimary()) {
                 e.preventDefault()
                 void submit()
               }

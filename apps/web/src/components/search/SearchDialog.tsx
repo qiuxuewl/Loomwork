@@ -15,6 +15,7 @@ import {
 } from '@qywork/core'
 import { createSignal, For, type JSX, onCleanup, onMount, Show } from 'solid-js'
 import { closeOnBack } from '../../lib/back-stack.ts'
+import { composing } from '../../lib/input/composing.ts'
 import {
   explainApiError,
   holdOverlay,
@@ -135,7 +136,7 @@ export function SearchDialog(props: { onOpen: (hit: ConversationSearchHit) => vo
               aria-activedescendant={hits().length ? `search-hit-${active()}` : undefined}
               onInput={(e) => onInput(e.currentTarget.value)}
               onKeyDown={(e) => {
-                if (e.isComposing) return
+                if (composing(e)) return
                 if (e.key === 'Escape') {
                   e.preventDefault()
                   close()

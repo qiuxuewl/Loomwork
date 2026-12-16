@@ -1,5 +1,6 @@
 import type { EffortLevel } from '@qywork/core'
 import { createSignal, For, onCleanup, onMount, Show } from 'solid-js'
+import { composing } from '../lib/input/composing.ts'
 import { cloudState } from '../lib/store/cloud.ts'
 import {
   activeModel,
@@ -261,7 +262,7 @@ export function ModelPicker() {
                   onInput={(e) => setQuery(e.currentTarget.value)}
                   onKeyDown={(e) => {
                     // 回车选用第一个匹配的型号。
-                    if (e.key !== 'Enter') return
+                    if (e.key !== 'Enter' || composing(e)) return
                     const first = shown()[0]
                     const model = first?.models[0]
                     if (first && model) pick(first.name, model.id)

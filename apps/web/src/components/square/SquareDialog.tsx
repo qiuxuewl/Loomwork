@@ -1,5 +1,6 @@
 import { SQUARE_KIND_LABEL, SQUARE_KINDS, type SquareKind } from '@qywork/core'
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
+import { composing } from '../../lib/input/composing.ts'
 import { holdOverlay } from '../../lib/store/index.ts'
 import {
   dismissSquarePublish,
@@ -102,7 +103,12 @@ export default function SquareDialog() {
   createEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // 发布窗口与确认框打开时由它们处理 Escape。
-      if (e.key !== 'Escape' || document.querySelector('dialog[open], [role="alertdialog"]')) return
+      if (
+        e.key !== 'Escape' ||
+        composing(e) ||
+        document.querySelector('dialog[open], [role="alertdialog"]')
+      )
+        return
       e.preventDefault()
       if (view().type === 'item') setView({ type: 'list' })
       else close()

@@ -14,6 +14,7 @@
 import type { ConversationBoardResponse } from '@qywork/core'
 import { createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
 import { closeOnBack } from '../../lib/back-stack.ts'
+import { composing } from '../../lib/input/composing.ts'
 import { loaded } from '../../lib/resource.ts'
 import {
   CANVAS_SUFFIX,
@@ -91,7 +92,7 @@ export function CanvasPicker(props: { onClose: () => void }) {
 
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || composing(e)) return
       e.preventDefault()
       props.onClose()
     }
@@ -148,7 +149,7 @@ export function CanvasPicker(props: { onClose: () => void }) {
               setCreateError(null)
             }}
             onKeyDown={(e) => {
-              if (e.key !== 'Enter' || e.isComposing) return
+              if (e.key !== 'Enter' || composing(e)) return
               e.preventDefault()
               submit()
             }}

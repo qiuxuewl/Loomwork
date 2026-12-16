@@ -1,4 +1,5 @@
 import { createEffect, lazy, Match, onCleanup, Switch } from 'solid-js'
+import { composing } from '../../lib/input/composing.ts'
 import { closeSettings, holdOverlay, settingsPage } from '../../lib/store/index.ts'
 import { HoldSwitch } from '../HoldSwitch.tsx'
 import { IconX } from '../Icons.tsx'
@@ -48,8 +49,9 @@ export function SettingsDialog() {
   holdOverlay(() => true)
 
   createEffect(() => {
+    // 输入法组字中的 Esc 用于取消候选，不关闭设置。
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !composing(e)) {
         e.preventDefault()
         closeSettings()
       }
