@@ -57,7 +57,10 @@ export function GoalStatusCard(props: { goal: Goal; anchor: HTMLElement; onClose
         <div class="goal-status-objective">{props.goal.objective}</div>
         <dl class="goal-status-rows">
           <dt>已运行</dt>
-          <dd>{since() === null ? '未运行' : elapsedText((now() - since()!) / 1000)}</dd>
+          {/* 开始时刻取服务端时钟，换算为本机时刻后才与本机时钟相减；筛选评估时比较的两个时刻都取服务端时钟，不换算。 */}
+          <dd>
+            {since() === null ? '未运行' : elapsedText((now() - client.localTime(since()!)) / 1000)}
+          </dd>
           <dt>评估</dt>
           <dd>{loaded(data) ? `${checks().length} 次` : NA}</dd>
           <dt>评估用量</dt>
