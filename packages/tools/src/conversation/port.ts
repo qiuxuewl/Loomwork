@@ -11,9 +11,14 @@ import { definePort } from '@qywork/agent'
 export interface ConversationPort {
   /**
    * 新建会话并发送 `message`，返回新会话的 id 与标题。新会话显示在会话列表中，与本会话没有父子关系，
-   * 接口、模型与权限模式取本会话的当前值。
+   * 接口、模型与权限模式取本会话的当前值。`title` 为空时标题取 `message` 的首行，返回的标题不为空。
+   * `handoff` 为真时第一条消息前附一行来源说明，写明本会话的标题。
    */
-  open(input: { title: string; message: string }): Promise<{ id: string; title: string }>
+  open(input: {
+    title: string
+    message: string
+    handoff: boolean
+  }): Promise<{ id: string; title: string }>
 }
 
 export const ConversationPort = definePort<ConversationPort>('conversations')

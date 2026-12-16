@@ -9,7 +9,7 @@
  * 不在此处导入 run-control，否则两个模块互相导入。
  */
 
-import { type ConversationId, conversationSummary } from '@qywork/core'
+import { type ConversationId, conversationSummary, deriveConversationTitle } from '@qywork/core'
 import { createConversation, getConversation, type Store } from '@qywork/store'
 import type { ConversationPort } from '@qywork/tools'
 import type { EventBus } from '../bus.ts'
@@ -20,21 +20,25 @@ export function conversationPortOf(
   send: (to: ConversationId, content: string) => Promise<void>,
 ): ConversationPort {
   return {
-    async open({ title, message }) {
+    async open({ title, message, handoff }) {
       const origin = getConversation(deps.store, from)
       if (!origin) throw new Error('本会话已不存在')
+      // 标题在建会话时写入，不要留空：留空时第一轮按第一条消息的首行派生标题，转交时该行是来源说明。
       const conversation = createConversation(deps.store, {
         workspaceId: origin.workspaceId,
         provider: origin.provider,
         model: origin.model,
-        ...(title ? { title } : {}),
+        title: title || deriveConversationTitle(message),
         mode: origin.mode,
       })
       deps.bus.publish({
         type: 'conversation.created',
         conversation: conversationSummary(conversation),
       })
-      await send(conversation.id, message)
+      await send(
+        conversation.id,
+        handoff ? `转交自会话「${origin.title || '新对话'}」\n\n${message}` : message,
+      )
       return { id: conversation.id, title: conversation.title }
     },
   }

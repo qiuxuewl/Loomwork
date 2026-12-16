@@ -692,6 +692,22 @@ describe('能力段', () => {
   })
 
   /**
+   * 原始失败形状：本会话执行任务期间用户发来另一件事，能力段只写了「用户要求另开会话」一种用法，
+   * 模型没有把进行中的任务转交到新会话的依据。
+   */
+  test('注册了 new_conversation 时写明转交的时机、message 须写明的内容与不转交的情形', () => {
+    const line = buildSystemPrompt(new Set(['new_conversation']))
+      .split('\n')
+      .find((l) => l.startsWith('- 新开会话：'))
+    expect(line).toContain('handoff=true')
+    expect(line).toContain('与之无关的新请求')
+    expect(line).toContain('剩余计划')
+    expect(line).toContain('验收标准')
+    expect(line).toContain('本会话随即停止该任务')
+    expect(line).toContain('补充与修正不转交')
+  })
+
+  /**
    * 原始失败形状（2026-11-25 真实模型对照）：要求「先完整读一遍附件，再梳理第 1–60 章」，模型把 2017 章的全书
    * 拆给 55 个子 agent，每个分到约 80 万 token、超出其上下文上限，又经 revise 反复补读；子 agent 的请求占全部花费的 94%。
    * 能力段只写了委派的用法与「不占用当前上下文」，没有写代价、适用范围与数量的依据。

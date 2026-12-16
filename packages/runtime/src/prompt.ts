@@ -232,7 +232,7 @@ const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
   },
   {
     tool: 'new_conversation',
-    line: '- 新开会话：用户要求新开、另开会话（新会话、新对话、分支会话）时，用 new_conversation 新建一条会话。它显示在左侧会话列表中，用户在其中直接对话，产出不送回本会话；它无法读取本会话，背景与要求写入 message。把任务交给子 agent 执行、并需要在本会话收到结果时，用 subagent。',
+    line: '- 新开会话：用户要求新开、另开会话（新会话、新对话、分支会话）时，用 new_conversation 新建一条会话。它显示在左侧会话列表中，用户在其中直接对话，产出不送回本会话；它无法读取本会话，背景与要求写入 message。本会话正在执行一项任务时，用户发来与之无关的新请求，或要求把该任务拆到新会话，用 new_conversation 的 handoff=true 把该任务转交到新会话，message 写明任务目标、已完成的部分、剩余计划、相关文件路径与验收标准；本会话随即停止该任务，继续处理其余内容。对当前任务的补充与修正不转交。把任务交给子 agent 执行、并需要在本会话收到结果时，用 subagent。',
   },
   {
     tool: 'subagent',

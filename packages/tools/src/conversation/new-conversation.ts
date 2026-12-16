@@ -1,8 +1,13 @@
 /**
- * 新开会话：用户要求另开一条会话时，新建一条显示在会话列表中的会话，并把交代的任务作为第一条消息发送。
+ * 新开会话：新建一条显示在会话列表中的会话，并把交代的任务作为第一条消息发送。用于用户要求另开会话，
+ * 以及把本会话正在执行的任务转交到新会话（`handoff`）。
  *
  * 与 `subagent` 的区别：子 agent 是本会话中的实体，不显示在会话列表中，产出作为回执送回本会话；
  * 新开的会话是一条独立的用户会话，用户在其中直接查看与继续，产出不送回本会话。
+ *
+ * 转交不复制本会话的历史：复制发生在本轮执行期间，副本中本轮记为已中断、正在执行的这次调用记为失败，
+ * 新会话的历史以一次失败的转交结束。
+ * 转交也不结束本轮：本轮可能还有其他待处理的内容（运行期间用户发来的新请求），由模型按工具结果继续处理。
  */
 
 import type { ToolSpec } from '@qywork/agent'
@@ -10,11 +15,18 @@ import { ConversationPort } from './port.ts'
 
 export const newConversationTool: ToolSpec = {
   name: 'new_conversation',
-  deferred: { brief: '仅在用户要求另开独立会话时使用；产出不送回本会话' },
+  deferred: {
+    brief:
+      '用户要求另开会话时使用；本会话执行任务期间用户发来无关的新请求时，用 handoff 把该任务转交到新会话',
+  },
   description:
     '新建一条会话，显示在左侧会话列表中，并把 message 作为第一条消息发送到新会话，新会话随即开始执行。' +
     '用户要求新开、另开会话（新会话、新对话、分支会话）时使用。' +
-    '新会话与本会话相互独立：它无法读取本会话的内容，背景与要求需写入 message；它的产出不送回本会话，由用户在新会话中查看与继续。' +
+    '本会话正在执行一项任务时，用户发来与之无关的新请求，或要求把该任务拆到新会话，传 handoff=true 把该任务转交到新会话：' +
+    '本会话随即停止该任务，继续处理其余内容。对当前任务的补充与修正不转交。' +
+    '新会话与本会话相互独立：它无法读取本会话的内容，背景与要求需写入 message；' +
+    '转交时 message 写明任务目标、已完成的部分、剩余计划、相关文件路径与验收标准。' +
+    '新会话的产出不送回本会话，由用户在新会话中查看与继续。' +
     '把任务交给他人执行、并需要在本会话收到结果时，使用 subagent。',
   parameters: {
     type: 'object',
@@ -24,6 +36,11 @@ export const newConversationTool: ToolSpec = {
         type: 'string',
         description:
           '新会话的第一条消息。新会话无法读取本会话，背景、要求与相关文件路径需在此写完整。',
+      },
+      handoff: {
+        type: 'boolean',
+        description:
+          '为 true 时把本会话正在执行的任务转交到新会话，本会话不再继续该任务；新会话的第一条消息前附本会话的标题',
       },
     },
     required: ['title', 'message'],
@@ -47,13 +64,17 @@ export const newConversationTool: ToolSpec = {
     }
     const title = typeof args.title === 'string' ? args.title.trim() : ''
     const message = typeof args.message === 'string' ? args.message.trim() : ''
+    const handoff = args.handoff === true
     if (!message) return { status: 'failure' as const, message: '需写明发送到新会话的第一条消息' }
     try {
-      const opened = await port.open({ title, message })
+      const opened = await port.open({ title, message, handoff })
       return {
         status: 'success' as const,
-        message: `已新开会话「${opened.title || '新对话'}」，第一条消息已发送，新会话开始执行`,
+        message: handoff
+          ? `该任务已转交到新会话「${opened.title}」，本会话不再继续该任务；继续处理其余待处理的内容，没有时向用户说明转交并结束本轮`
+          : `已新开会话「${opened.title}」，第一条消息已发送，新会话开始执行`,
         data: { conversationId: opened.id, title: opened.title },
+        subject: opened.title,
       }
     } catch (err) {
       return {
