@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 import solid from 'vite-plugin-solid'
+import { cspOf } from './csp.ts'
 
 /** sidecar 的端口。由 `scripts/dev.ts` 传入，单独运行 vite 时使用默认值。 */
 const AGENT_PORT = process.env.QYWORK_PORT ?? '7717'
@@ -70,13 +71,32 @@ function pdfjsData(): Plugin {
   }
 }
 
+/**
+ * 把桌面外壳的 CSP 写入构建产物的 `content-security-policy.txt`（`csp.ts`），sidecar 返回 HTML 时以它为响应头。
+ * 文件名与 `packages/server/src/http-util.ts` 的 `WEB_CSP_FILE` 一致。
+ */
+function contentSecurityPolicy(): Plugin {
+  return {
+    name: 'content-security-policy',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'content-security-policy.txt',
+        source: cspOf(
+          fileURLToPath(new URL('../desktop/src-tauri/tauri.conf.json', import.meta.url)),
+        ),
+      })
+    },
+  }
+}
+
 export default defineConfig(({ command }) => ({
   define: {
     __QYWORK_UPDATE_ENDPOINT__:
       command === 'serve' ? (process.env.QYWORK_UPDATE_ENDPOINT ?? 'null') : 'null',
     __PDFJS_DATA__: JSON.stringify(PDFJS_BASE),
   },
-  plugins: [solid(), pdfjsData()],
+  plugins: [solid(), pdfjsData(), contentSecurityPolicy()],
   server: {
     port: 5180,
     // 必须显式绑定 127.0.0.1：不设置 host 时 vite 只监听 `::1`，而 Tauri CLI 探测

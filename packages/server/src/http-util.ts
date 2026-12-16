@@ -136,12 +136,31 @@ export function fileSource(web: WebAssets): WebSource {
   return (url) => serveStatic(web, url.pathname)
 }
 
+/**
+ * 网页构建产物中的内容安全策略（CSP）文件，由 `apps/web/vite.config.ts` 按桌面外壳的 `tauri.conf.json` 写出。
+ * sidecar 返回的 HTML 都以它为响应头：经局域网或浏览器打开的界面与桌面外壳受到相同的限制（不执行内联脚本、不加载外部图片），
+ * 界面保存的设备令牌不因一处净化遗漏而被读取。不要在此另写一份策略：两份分别修改后不一致。
+ */
+export const WEB_CSP_FILE = 'content-security-policy.txt'
+
+/** HTML 响应带 `WEB_CSP_FILE` 中的策略；产物中没有该文件时抛出，不在没有策略的情况下返回界面。 */
+async function htmlResponse(web: WebAssets, page: Blob): Promise<Response> {
+  const policy = await web(WEB_CSP_FILE)
+  if (!policy) throw new Error(`网页构建产物中没有 ${WEB_CSP_FILE}`)
+  return new Response(page, {
+    headers: {
+      'content-type': page.type,
+      'content-security-policy': (await policy.text()).trim(),
+    },
+  })
+}
+
 export async function serveStatic(web: WebAssets, pathname: string): Promise<Response | null> {
   const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\//, '')
   // 拦截路径穿越：`GET /../../etc/passwd` 不能生效。
   if (rel.includes('..')) return null
   const file = await web(rel)
-  if (file) return new Response(file)
+  if (file) return file.type.startsWith('text/html') ? htmlResponse(web, file) : new Response(file)
   /*
    * `assets/` 下是带内容哈希的构建产物，缺失时返回 404，不要回退到 index.html：
    * 云端界面缓存与浏览器按文件名长期缓存 200 响应，回退的 HTML 会以该文件名留存，
@@ -150,7 +169,7 @@ export async function serveStatic(web: WebAssets, pathname: string): Promise<Res
   if (rel.startsWith('assets/')) return new Response('文件不存在', { status: 404 })
   // SPA 回退：其余未知路径返回 index.html。
   const index = await web('index.html')
-  return index ? new Response(index) : null
+  return index ? htmlResponse(web, index) : null
 }
 
 /**

@@ -1,6 +1,7 @@
 /**
  * 覆盖范围：`http-util.ts` 的本机名称 `hostLabel`、网页构建产物来源（`directoryAssets`、
- * `embeddedAssets`）、`serveStatic`、网页来源 `fileSource`，以及 `server.ts` 经 `web` 选项提供页面的路径。
+ * `embeddedAssets`）、`serveStatic`（含 HTML 响应的 CSP，`WEB_CSP_FILE`）、网页来源 `fileSource`，
+ * 以及 `server.ts` 经 `web` 选项提供页面的路径。
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -8,11 +9,19 @@ import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { QyConfig } from '@qywork/runtime'
 import { Store } from '@qywork/store'
-import { directoryAssets, embeddedAssets, fileSource, hostLabel, serveStatic } from './http-util.ts'
+import {
+  directoryAssets,
+  embeddedAssets,
+  fileSource,
+  hostLabel,
+  serveStatic,
+  WEB_CSP_FILE,
+} from './http-util.ts'
 import { serve } from './server.ts'
 
 const INDEX = '<!doctype html><title>qywork</title>'
 const SCRIPT = 'console.log(1)'
+const CSP = "default-src 'self'; script-src 'self'"
 
 let dir = ''
 /** 模拟编译产物中的嵌入文件：路径不带原扩展名，`Bun.file` 无法据此推断类型。 */
@@ -23,9 +32,15 @@ beforeAll(async () => {
   await mkdir(join(dir, 'dist', 'assets'), { recursive: true })
   await writeFile(join(dir, 'dist', 'index.html'), INDEX)
   await writeFile(join(dir, 'dist', 'assets', 'app.js'), SCRIPT)
+  await writeFile(join(dir, 'dist', WEB_CSP_FILE), `${CSP}\n`)
   await writeFile(join(dir, 'index-blob'), INDEX)
   await writeFile(join(dir, 'app-blob'), SCRIPT)
-  embedded = { 'index.html': join(dir, 'index-blob'), 'assets/app.js': join(dir, 'app-blob') }
+  await writeFile(join(dir, 'csp-blob'), `${CSP}\n`)
+  embedded = {
+    'index.html': join(dir, 'index-blob'),
+    'assets/app.js': join(dir, 'app-blob'),
+    [WEB_CSP_FILE]: join(dir, 'csp-blob'),
+  }
 })
 
 afterAll(async () => {
@@ -71,6 +86,24 @@ test('assets/ 下不存在的文件返回 404，不回退到 index.html，没有
     expect(res?.status).toBe(404)
     expect(res?.headers.get('content-type')).not.toStartWith('text/html')
   }
+})
+
+/**
+ * 原始失败形状：经局域网或浏览器打开的界面没有 CSP，模型正文中的外部图片在渲染时即被请求；桌面外壳的 CSP 不允许。
+ */
+test('HTML 响应带构建产物中的 CSP，其他文件不带；产物中没有 CSP 文件时不返回 HTML', async () => {
+  for (const web of [embeddedAssets(embedded), directoryAssets(join(dir, 'dist'))]) {
+    for (const path of ['/', '/index.html', '/m']) {
+      const page = await serveStatic(web, path)
+      expect([path, page?.headers.get('content-security-policy')]).toEqual([path, CSP])
+      expect(page?.headers.get('content-type')).toStartWith('text/html')
+    }
+    const script = await serveStatic(web, '/assets/app.js')
+    expect(script?.headers.get('content-security-policy')).toBeNull()
+  }
+  const { [WEB_CSP_FILE]: _csp, ...withoutCsp } = embedded
+  await expect(serveStatic(embeddedAssets(withoutCsp), '/')).rejects.toThrow(WEB_CSP_FILE)
+  expect(await serveStatic(embeddedAssets(withoutCsp), '/assets/app.js')).not.toBeNull()
 })
 
 test('含 .. 的路径不读取任何文件', async () => {

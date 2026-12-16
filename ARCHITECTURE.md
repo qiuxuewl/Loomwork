@@ -335,6 +335,13 @@ chunk**，按需加载随之失效（实测 CodeMirror 语言包被合并为一�
   这类响应在所有监听器上都带 `Content-Security-Policy: sandbox` 与 `X-Content-Type-Options: nosniff`（`http-util.ts` 的
   `UNTRUSTED_FILE_HEADERS`）；不加 `allow-scripts`：不透明源中的脚本仍能从自身地址读取令牌。该头只作用于文档，
   界面以 `<img>`、`<video>`、`<audio>` 与 `fetch` 读取这些文件，显示不受影响；网页预览经内置浏览器以 file 地址打开，不经此接口。
+- **sidecar 返回的界面带与桌面外壳相同的 CSP。** 策略只写在 `tauri.conf.json`：构建网页时写入产物的
+  `content-security-policy.txt`（`apps/web/csp.ts`），sidecar 返回 HTML 时以它为响应头（`http-util.ts` 的 `WEB_CSP_FILE`）。
+  经局域网打开的界面原本没有 CSP：模型正文中的外部图片在渲染时即被请求（2026-12-16 实测 `renderMarkdown` 输出
+  `<img src="https://…">`），Markdown 净化遗漏一处即可读取 localStorage 中的设备令牌。网页入口因此不含内联脚本
+  （加载失败处理在 `apps/web/public/boot.js`）：桌面外壳在构建时为内联脚本补哈希，sidecar 不补。
+  Art 的引导页（`/art/host`）执行父窗口写入的任意 HTML，响应带 `Content-Security-Policy: sandbox allow-scripts`，
+  被其他页面以不带 sandbox 的框架嵌入时同样取得不透明源，写入的脚本不能访问界面的存储。
 - **限速。** 同一来源地址 60 秒内鉴权或配对失败 10 次后，到窗口结束前该地址的请求一律答复 429，不再校验：受限期间仍校验时，
   对方照常逐个尝试，只是答复不同。经反向代理到达的请求来源地址相同，一个地址受限时，代理之后的全部设备同时无法访问。
 - **监听全部 IPv4 接口，不只绑定选定的地址。** 选定的地址经 DHCP 改变后，只绑定它的监听随之失效。代价是 VPN 与虚拟网卡上同样可以连入，
@@ -350,7 +357,7 @@ chunk**，按需加载随之失效（实测 CodeMirror 语言包被合并为一�
 界面每次经隧道传输时的实测（2026-11-05，开发实例）：页面 115 个请求、3.6 MB，本机到云端约 40 KB/s，96 秒后才显示；
 `index.html` 只有空的 `#root`，入口模块须等全部依赖到达才执行，sidecar 重启使隧道断开时，传输中的模块请求失败，页面保持空白。
 - 不按版本号从发布附件提供界面：已安装的旧版本不上报版本，云端部署后会全部无法打开，而按设备缓存对任何版本都成立。
-- 入口模块或其依赖取得失败时，入口脚本元素触发 `error`，页面显示加载失败并重新加载（`apps/web/index.html`）。
+- 入口模块或其依赖取得失败时，入口脚本元素触发 `error`，页面显示加载失败并重新加载（`apps/web/public/boot.js`）。
 - 开发实例由 `scripts/dev.ts` 提供构建产物：Vite 开发服务器的模块不带哈希，无法缓存。
 
 ---
