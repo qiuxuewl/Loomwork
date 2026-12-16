@@ -59,6 +59,7 @@ import {
   CREDENTIAL_FILES,
   mentionsCredentialFile,
   reachesCredentialFile,
+  realPrefix,
 } from './paths/credentials.ts'
 import {
   driveForm,
@@ -373,13 +374,26 @@ function globalPythonInstall(command: string, ctx: PolicyContext): string | null
   return null
 }
 
+/**
+ * 根目录清单，每个根目录取写法本身与真实路径两种形式：路径词按真实路径判定（`placeAt`），工作区根经目录联接给出
+ * （真实位置在全局数据目录中的默认工作区即可如此）时，只按写法比较会把工作区内的写入判为工作区外。
+ */
 function rootList(ctx: PolicyContext): string[] {
-  return [ctx.workspaceRoot, ...(ctx.additionalDirectories ?? [])]
+  const roots = [ctx.workspaceRoot, ...(ctx.additionalDirectories ?? [])]
+  return [...new Set([...roots, ...roots.map(realPrefix)])]
+}
+
+/**
+ * `path` 以 `cwd` 为基准解析、已存在的前缀展开为真实路径（`realPrefix`）后的位置。文件工具按真实路径判定，
+ * 不展开时经工作区中的目录联接或符号链接写入全局数据目录的命令被判为工作区内而放行。
+ */
+function placeAt(cwd: string, path: string, ctx: PolicyContext): PlacedPath {
+  return placePath(cwd, realPrefix(resolvePath(cwd, path)), rootList(ctx))
 }
 
 /** 命令开始执行时的当前目录：工作目录参数按工作区根解析。 */
 function startDir(ctx: PolicyContext): PlacedPath {
-  return placePath(ctx.workspaceRoot, ctx.cwd ?? '.', rootList(ctx))
+  return placeAt(ctx.workspaceRoot, ctx.cwd ?? '.', ctx)
 }
 
 /** 路径词中的变量引用：bash 与 PowerShell 的 `$`，cmd 的 `%名称%`。 */
@@ -409,7 +423,7 @@ function placeWord(word: string, ctx: PolicyContext, cwd: string | null): Placed
     text = dirEnd < 0 ? '.' : text.slice(0, dirEnd + 1)
   }
   if (cwd === null && !isAbsolutePath(text)) return null
-  return placePath(cwd ?? ctx.workspaceRoot, text, rootList(ctx))
+  return placeAt(cwd ?? ctx.workspaceRoot, text, ctx)
 }
 
 /**
@@ -438,7 +452,12 @@ function credentialWord(
  * - `all`：全部非选项参数；
  * - `dest`：`-t` / `--target-directory` / `-Destination` 的值，否则为最后一个非选项参数。
  *   其余参数是读取来源：从工作区外复制到工作区内只读取工作区外的文件；
- * - `of`：`dd` 的 `of=` 值。
+ * - `of`：`dd` 的 `of=` 值；
+ * - `hardlink`：`fsutil hardlink create` 之后的参数。`fsutil` 的其他子命令不写入链接，不判定。
+ *
+ * 建立链接的命令（`ln`、`mklink`、`fsutil hardlink create`、`New-Item -ItemType SymbolicLink`）取 `all`：链接与它指向的
+ * 位置都按写入目标判定。经链接写入即写入它指向的位置，不要把 `ln` 改回 `dest`：建立链接的同一条命令中随后经它写入时，
+ * 链接尚不存在，真实路径展开（`placeAt`）无法识别。
  *
  * 读取类命令（`cat` / `type` / `Get-Content`）有意不列入：读取不改变任何状态，
  * 读取的实际风险（把凭证读入上下文）由凭证规则按文件本身判定。
@@ -448,7 +467,7 @@ function credentialWord(
  * PowerShell 的机器上就少一条规则，而模型在这类机器上只会使用 PowerShell 写法。
  * 别名不在本表中登记，经 `ALIASES` 换为表中的名称。
  */
-const WRITE_COMMANDS = new Map<string, 'all' | 'dest' | 'of'>([
+const WRITE_COMMANDS = new Map<string, 'all' | 'dest' | 'of' | 'hardlink'>([
   ['rm', 'all'],
   ['mv', 'all'],
   ['tee', 'all'],
@@ -467,10 +486,12 @@ const WRITE_COMMANDS = new Map<string, 'all' | 'dest' | 'of'>([
   ['move-item', 'all'],
   ['rename-item', 'all'],
   ['remove-item', 'all'],
+  ['ln', 'all'],
+  ['mklink', 'all'],
   ['cp', 'dest'],
-  ['ln', 'dest'],
   ['copy-item', 'dest'],
   ['dd', 'of'],
+  ['fsutil', 'hardlink'],
 ])
 
 /**
@@ -865,10 +886,18 @@ function changeDirTarget(args: readonly string[], cmd: boolean): string | undefi
 }
 
 /** 按 `WRITE_COMMANDS` 的取法从参数中取出写入目标。`cmd` 见 `positional`。 */
-function pick(mode: 'all' | 'dest' | 'of', args: readonly string[], cmd: boolean): string[] {
+function pick(
+  mode: 'all' | 'dest' | 'of' | 'hardlink',
+  args: readonly string[],
+  cmd: boolean,
+): string[] {
   if (mode === 'of') return args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3))
   const words = positional(args, cmd)
   if (mode === 'all') return words
+  if (mode === 'hardlink') {
+    const [sub, action] = words.map((w) => w.toLowerCase())
+    return sub === 'hardlink' && action === 'create' ? words.slice(2) : []
+  }
   for (const [j, a] of args.entries()) {
     if (a.startsWith('--target-directory=')) return [a.slice('--target-directory='.length)]
     const flag = a.toLowerCase()

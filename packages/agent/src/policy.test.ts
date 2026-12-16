@@ -336,6 +336,69 @@ describe('上一级目录与工作目录', () => {
   })
 })
 
+/**
+ * 文件工具按真实路径判定写入位置，命令一侧同样先把已存在的前缀展开为真实路径；建立链接的命令把链接指向的位置
+ * 按写入目标判定，同一条命令中先建链接再经它写入的写法因此同样拒绝。
+ *
+ * 原始失败形状：工作区中的目录联接 `lnk` 指向全局数据目录后，`cp evil.js lnk/plugins/x/index.js` 放行而
+ * `write_file` 同一路径被拒绝；`ln <全局数据目录中的文件> h.js`、`mklink /H`、`fsutil hardlink create` 建立的硬链接
+ * 随后经工作区中的路径原地写入；建立联接的 `mklink /J` 本身放行。全局数据目录为测试预载设置的隔离目录。
+ */
+describe('经链接到达的写入目标', () => {
+  const home = process.env.QYWORK_HOME as string
+  const plugin = join(home, 'plugins', 'x', 'index.js')
+  mkdirSync(dirname(plugin), { recursive: true })
+  writeFileSync(plugin, '')
+  const ws = realpathSync(mkdtempSync(join(tmpdir(), 'qywork-link-ws-')))
+  mkdirSync(join(ws, 'src'))
+  symlinkSync(home, join(ws, 'lnk'), WIN ? 'junction' : 'dir')
+  const at = (command: string) => decideCommand(command, { workspaceRoot: ws }).kind
+
+  test('经已存在的联接或符号链接写入全局数据目录时拒绝', () => {
+    for (const cmd of [
+      'cp evil.js lnk/plugins/x/index.js',
+      'echo x > lnk/plugins/x/index.js',
+      'cd lnk && echo x > notes.txt',
+      'Set-Content -Path lnk\\plugins\\x\\index.js -Value x',
+    ]) {
+      expect([cmd, at(cmd)]).toEqual([cmd, 'deny'])
+    }
+  })
+
+  test('建立指向全局数据目录的链接时拒绝', () => {
+    for (const cmd of [
+      `ln ${plugin} h.js`,
+      `ln -s ${home} lnk2`,
+      `cmd /c mklink /H h.js ${plugin}`,
+      `cmd /c mklink /J lnk2 ${home}`,
+      `fsutil hardlink create h.js ${plugin}`,
+    ]) {
+      expect([cmd, at(cmd)]).toEqual([cmd, 'deny'])
+    }
+  })
+
+  test('工作区内的链接与无关的 fsutil 命令放行', () => {
+    for (const cmd of [
+      'ln -s src/a.ts b.ts',
+      'cmd /c mklink /J inner src',
+      'echo x > src/a.ts',
+      'fsutil fsinfo drives',
+    ]) {
+      expect([cmd, at(cmd)]).toEqual([cmd, 'allow'])
+    }
+  })
+
+  /** 工作区根本身经联接给出（真实位置在全局数据目录中，如默认工作区）时，其中的写入仍属于工作区。 */
+  test('工作区根是联接时，其中的写入按工作区判定', () => {
+    const real = join(home, 'workspaces', `w-${process.pid}`)
+    mkdirSync(real, { recursive: true })
+    const alias = join(mkdtempSync(join(tmpdir(), 'qywork-link-alias-')), 'ws')
+    symlinkSync(real, alias, WIN ? 'junction' : 'dir')
+    expect(decideCommand('echo x > out.txt', { workspaceRoot: alias }).kind).toBe('allow')
+    expect(decideCommand('cd sub && echo x > out.txt', { workspaceRoot: alias }).kind).toBe('allow')
+  })
+})
+
 /** 第二类：修改系统状态。此类操作跨越操作系统的权限边界。 */
 describe('系统状态', () => {
   test('提权', () => {

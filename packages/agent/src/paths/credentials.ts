@@ -153,12 +153,13 @@ function globMatches(pattern: string, name: string): boolean {
 /**
  * 通配符之前已存在的部分展开为真实路径（`realpathSync.native`：8.3 短名、目录联接与符号链接），其后原样拼接。
  * 文件工具判定的是真实路径，不展开时 `~/QYWORK~1/config.json` 中没有 `.qywork` 这一名称。根目录本身不展开。
+ * 命令裁决的位置判定（`policy.ts` 的 `placeWord`）与凭证判定调用同一个展开。
  *
  * 从根目录向下逐级展开，第一个无法展开的一级即停止，调用次数是已存在的层数加一。不要改为从末级向上查找已存在的上级：
  * 命令中不是路径的参数（`python -c` 的代码）可含数千个 `/`，每一级调用一次时开销与长度的平方成正比，
  * 而裁决在事件循环中同步执行。
  */
-function realPrefix(path: string): string {
+export function realPrefix(path: string): string {
   const glob = path.search(GLOB)
   const dir =
     glob < 0
