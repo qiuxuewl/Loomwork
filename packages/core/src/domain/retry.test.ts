@@ -1,16 +1,15 @@
 /**
- * 暂时故障的重试间隔、重发的退避与 Retry-After、等待服务恢复的间隔、可取消的等待。覆盖 `domain/retry.ts`。
+ * 提示词中的重试间隔、重发的退避与 Retry-After、重试的显示文字、可取消的等待。覆盖 `domain/retry.ts`。
  *
  * 等待使用假计时器推进，不实际等待 30 秒以上。
  */
 
 import { afterEach, describe, expect, jest, spyOn, test } from 'bun:test'
 import {
-  recoveryWait,
   resendDelay,
+  retryAttemptText,
   retryScheduleText,
   TRANSIENT_RETRY_DELAYS_MS,
-  transientRetryDelay,
   waitOrAbort,
 } from './retry.ts'
 
@@ -18,35 +17,11 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
-describe('重试间隔', () => {
-  test('依次为 30 秒、2 分钟、5 分钟，共 3 次', () => {
+describe('提示词中的重试间隔', () => {
+  test('依次为 30 秒、2 分钟、5 分钟', () => {
     expect(TRANSIENT_RETRY_DELAYS_MS).toEqual([30_000, 120_000, 300_000])
     expect(retryScheduleText()).toBe('30 秒、2 分钟、5 分钟')
     expect(retryScheduleText(2)).toBe('30 秒、2 分钟')
-  })
-
-  /** 抖动只向后延：同一批同时被拒的请求错开数秒，不早于间隔表。 */
-  test('在间隔之上随机延后至多十分之一', () => {
-    const at = (retry: number, r: number) => {
-      const random = spyOn(Math, 'random').mockReturnValue(r)
-      const wait = transientRetryDelay(retry)
-      random.mockRestore()
-      return wait
-    }
-    expect([at(0, 0), at(0, 1)]).toEqual([30_000, 33_000])
-    expect([at(1, 0), at(2, 0)]).toEqual([120_000, 300_000])
-  })
-
-  test('Retry-After 更长时按其等待，不超过间隔表的最大值；更短时按间隔表', () => {
-    const at = (retry: number, retryAfterMs: number) => {
-      const random = spyOn(Math, 'random').mockReturnValue(0)
-      const wait = transientRetryDelay(retry, retryAfterMs)
-      random.mockRestore()
-      return wait
-    }
-    expect(at(0, 90_000)).toBe(90_000)
-    expect(at(0, 3_600_000)).toBe(300_000)
-    expect(at(1, 1_000)).toBe(120_000)
   })
 })
 
@@ -58,11 +33,16 @@ describe('重发的等待', () => {
     return wait
   }
 
-  test('没有 Retry-After 时 4 秒起每次加倍，不超过 60 秒，随机延后至多十分之一', () => {
-    expect([0, 1, 2, 3, 4, 5].map((n) => at(n, null))).toEqual([
-      4_000, 8_000, 16_000, 32_000, 60_000, 60_000,
+  /**
+   * 原始失败形状：快速重发的第 5 次等待 60 秒，之后等待服务恢复依次等待 2、4、8 分钟，对端短暂不可用时
+   * 界面显示数百秒的倒计时。
+   */
+  test('没有 Retry-After 时 4 秒起每次加倍，不超过 30 秒，随机延后至多十分之一', () => {
+    expect([0, 1, 2, 3, 4, 5, 50, 1_000].map((n) => at(n, null))).toEqual([
+      4_000, 8_000, 16_000, 30_000, 30_000, 30_000, 30_000, 30_000,
     ])
     expect(at(0, null, 1)).toBe(4_400)
+    expect(at(1_000, null, 1)).toBe(33_000)
   })
 
   /**
@@ -77,14 +57,10 @@ describe('重发的等待', () => {
   })
 })
 
-/**
- * 原始失败形状：等待服务恢复按 2、4、8、8、8 分钟共 5 次，第三方接口断续不可用的时段长于合计时长，本轮在对端恢复之前失败。
- */
-describe('等待服务恢复的间隔', () => {
-  test('依次为 2、4、8 分钟，之后一直为 8 分钟，不随次数结束', () => {
-    expect([0, 1, 2, 3, 4, 5, 50, 1_000].map(recoveryWait)).toEqual(
-      [2, 4, 8, 8, 8, 8, 8, 8].map((minutes) => minutes * 60_000),
-    )
+describe('重试的显示文字', () => {
+  test('有上限时显示「第 N/M 次重试」，没有上限时显示「第 N 次重试」', () => {
+    expect(retryAttemptText({ attempt: 2, max: 5 })).toBe('第 2/5 次重试')
+    expect(retryAttemptText({ attempt: 6 })).toBe('第 6 次重试')
   })
 })
 

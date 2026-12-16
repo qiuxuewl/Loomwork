@@ -1701,7 +1701,7 @@ export type ProviderRequestStatus = 'pending' | 'in_flight' | 'received' | 'unce
 
 export type ProviderRetryDecision =
   | 'resend'
-  /** 快速重发用尽而失败仍属于暂时故障：等待对端恢复后重发（`recoveryWait`），不设次数上限。 */
+  /** 快速重发用尽而失败仍属于暂时故障：按同一退避等待，同一端点与模型上其他请求成功时提前重发，不设次数上限。 */
   | 'recovery_wait'
   | 'interrupted'
   | 'not_retryable'
@@ -1834,6 +1834,7 @@ export interface ProviderRequestDiagnostic {
     decision: ProviderRetryDecision
     /** 即将进行第几次自动重发，从 1 起；不重发时为 null。 */
     attempt: number | null
+    /** 重发次数上限；0 表示不设上限（暂时故障的重发）。 */
     max: number
     backoffMs: number | null
     /**

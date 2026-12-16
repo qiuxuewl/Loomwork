@@ -181,7 +181,7 @@ describe('成功完成的通知', () => {
 
 /**
  * 经真实适配器与真实对话循环：同一端点与模型上同时发出多轮，端点只允许 `LIMIT` 个同时在途的请求，超出时以 429 拒绝。
- * 快速重发的等待立即结束；等待服务恢复的等待（2 分钟起）取 `RECOVERY_MS`，远长于全部轮次在正常情况下完成所需的时间，
+ * 快速重发的等待立即结束；之后等待服务恢复的各次等待取 `RECOVERY_MS`，远长于全部轮次在正常情况下完成所需的时间，
  * 期间只能由同一端点的成功完成提前唤醒。被唤醒的一轮重发失败时（机器负载高时回环连接偶发被拒），其余轮次由该等待结束。
  *
  * 原始失败形状：每次成功完成唤醒全部等待服务恢复的轮次，它们同时重发，只有一轮取得空出的名额，其余再次被拒；
@@ -223,21 +223,24 @@ describe('等待服务恢复的轮次被同一端点的成功完成唤醒', () =
     })
     const stop = new AbortController()
     const deadline = setTimeout(() => stop.abort(new Error('超时')), 50_000)
-    // 快速重发的退避不超过 66 秒；等待服务恢复的首次等待为 2 分钟。
-    const sleep = async (ms: number, s: AbortSignal) => {
-      s.throwIfAborted()
-      if (ms < 120_000) return
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, RECOVERY_MS)
-        s.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(timer)
-            reject(s.reason)
-          },
-          { once: true },
-        )
-      })
+    // 每一轮的前 `RESEND_LIMIT` 次等待是快速重发，之后的等待属于等待服务恢复；两者的时长相同，按次数区分。
+    const sleepOf = () => {
+      let waits = 0
+      return async (_ms: number, s: AbortSignal) => {
+        s.throwIfAborted()
+        if (++waits <= RESEND_LIMIT) return
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, RECOVERY_MS)
+          s.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer)
+              reject(s.reason)
+            },
+            { once: true },
+          )
+        })
+      }
     }
     try {
       const outcomes = await Promise.all(
@@ -253,7 +256,7 @@ describe('等待服务恢复的轮次被同一端点的成功完成唤醒', () =
             systemPrompt: 's',
             makeToolContext: baseCtx,
             persist: noopPersistence(),
-            sleep,
+            sleep: sleepOf(),
           })
           let stopReason = ''
           for await (const ev of loop.run({

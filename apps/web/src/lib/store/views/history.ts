@@ -82,8 +82,6 @@ function projectLive(live: ConversationLiveSnapshot): RequestProjection | null {
   return {
     requestId: r.requestId,
     attempt: r.attempt,
-    max: r.max,
-    recovering: r.recovering,
     retryReason: r.retryReason ?? null,
     phase,
     backoffUntil: r.backoffUntil,

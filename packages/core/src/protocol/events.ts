@@ -369,11 +369,8 @@ export interface RunRequestEvent {
   /** `provider_requests` 中对应行的 id；刷新快照与实时事件据此对应到同一次请求。 */
   requestId: string
   phase: 'sent' | 'headers'
+  /** 本轮的重发序号，首发为 0。暂时故障的重发不设次数上限，因此不随事件传递上限。 */
   attempt: number
-  /** 快速重发的次数。真源是 `RESEND_LIMIT`，界面不硬编码该值。`recovery` 时为 0，表示不设次数上限。 */
-  max: number
-  /** 本次请求是等待服务恢复期间的重发：`attempt` 为该阶段的序号，`max` 为 0。 */
-  recovery?: true
   /**
    * 该阶段的观察时刻。`headers` 取传输层记录的响应头到达时刻，不取事件产生时刻；
    * 两者之差即首包等待的毫秒数。
@@ -397,18 +394,11 @@ export interface RunRetryingEvent {
   runId: RunId
   /** 失败请求在 `provider_requests` 中的行 id。 */
   requestId: string
-  /** 重发序号，从 1 开始。 */
+  /** 本轮的重发序号，从 1 开始，持续递增：暂时故障的重发持续到请求成功或用户停止。 */
   attempt: number
-  /** 快速重发的次数。真源是 `RESEND_LIMIT`，界面不硬编码该值。`recovery` 时为 0，表示不设次数上限。 */
-  max: number
-  /**
-   * 快速重发已用尽，正在等待服务恢复：`attempt` 为该阶段的序号，`max` 为 0，`backoffMs` 是最长等待（`recoveryWait`），
-   * 同一端点与模型上其他请求成功时提前重发。该阶段持续到请求成功或用户停止。
-   */
-  recovery?: true
   /** 上次失败的分类说明，与请求诊断中的首个 cause 相同；旧服务端可省略。 */
   reason?: string
-  /** 本次等待时长。0 表示上游要求立即重发。 */
+  /** 本次等待时长；第 5 次之后的重发在同一端点与模型上其他请求成功时提前开始。 */
   backoffMs: number
   /** 等待开始的时刻。倒计时截止点为 `at + backoffMs`，客户端不使用本地当前时刻计算。 */
   at: number

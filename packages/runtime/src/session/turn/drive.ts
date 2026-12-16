@@ -136,7 +136,6 @@ export async function* driveLoop(
     cacheKey: conversationId,
     ...(userMessageId ? { userMessageId } : {}),
     signal: session.opts.signal,
-    ...(options?.transientResend ? { transientResend: true as const } : {}),
     // 传入上一轮的真值，使本轮开头使用同一计量基准。不传入时每个 run 的
     // 第一次请求只能报告估算值（系统性偏低），第二次起恢复为真值，
     // 读数在每轮开头出现一次下跌。

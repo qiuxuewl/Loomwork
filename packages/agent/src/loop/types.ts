@@ -80,7 +80,7 @@ export interface LoopDeps {
   compaction?: CompactionPort
   /**
    * 重发前的退避等待。未传入时按真实计时器等待，并随中止信号提前结束。
-   * 仅供重发回归测试断言退避毫秒数，而无需实际等待约两分钟。
+   * 仅供重发回归测试断言退避毫秒数，而无需实际等待。
    */
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>
 }
@@ -404,12 +404,6 @@ export interface RunInput {
   effort?: ChatRequest['effort']
   cacheKey?: string
   signal: AbortSignal
-  /**
-   * 为 true 时一次请求的快速重发按暂时故障的间隔表（`TRANSIENT_RETRY_DELAYS_MS`：30 秒、2 分钟、5 分钟）等待，
-   * 次数为表的长度；子 agent 的轮次传入。缺省按 `RESEND_LIMIT` 与 `resendDelay` 快速重发。
-   * 两者在快速重发之后同样等待服务恢复，暂时故障不使本轮失败。
-   */
-  transientResend?: true
   /**
    * 本轮的自动压缩比例：窗口所在档已解析的设置值（`core` 的 `compactPercentOf`），由调用方在轮次开始时
    * 解析一次。触发判定、投递额度、压缩端口、请求行的 `compactAt` 与上下文事件都取这一个值，一轮之内不变。

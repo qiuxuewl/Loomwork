@@ -171,7 +171,6 @@ test('实时重试原因与账本一样脱敏，不把配置密钥显示到等�
         runId: 'rn_retry' as never,
         requestId: 'pr_retry',
         attempt: 1,
-        max: 5,
         reason,
         backoffMs: 0,
         at: 1,

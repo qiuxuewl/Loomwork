@@ -355,7 +355,6 @@ export async function runBuiltinMember(
       for await (const ev of session.ask(message, conversationId, {
         ...(input.dispatch ? { dispatch: input.dispatch } : {}),
         ...(input.effort ? { effort: input.effort } : {}),
-        transientResend: true,
         ...origin,
       })) {
         if (ev.type === 'run.started') {

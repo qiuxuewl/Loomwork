@@ -195,15 +195,12 @@ export interface ChangesView {
  *
  * 四个阶段按实际到达的事件推进，只有 `run.request` / `run.retrying` / 内容事件与刷新快照能写入它。
  * `backoff` 与 `sent` 不属于同一次请求：退避结束后 `requestId` 更换为新的一行，
- * 次数保留，供「正在重连 N / M」显示。
+ * 次数保留，供「第 N 次重试」显示。
  */
 export interface RequestProjection {
   requestId: string
-  /** 本次故障链内的重发序号，首发 0。 */
+  /** 本次故障链内的重发序号，首发 0。暂时故障的重发不设次数上限，界面显示「第 N 次重试」。 */
   attempt: number
-  max: number
-  /** 处于等待服务恢复阶段：`attempt` 按恢复阶段计数，`max` 为 0（不设次数上限），界面显示「等待服务恢复」而不是第几次重试。 */
-  recovering: boolean
   /** 同一故障链上次失败的分类说明，响应恢复后不再显示。 */
   retryReason?: string | null
   phase: 'backoff' | 'sent' | 'headers' | 'content'
@@ -295,7 +292,7 @@ export interface ConversationView {
    * 该会话当前 provider 请求的进度。`null` 表示没有进行中的请求。
    *
    * 阶段、次数、等待截止点与最后内容时刻存放在同一个对象中。拆成并列字段时，
-   * 退避结束的事件只能清除其中一个，界面因此同时显示「正在重连 2 / 5」与新请求的
+   * 退避结束的事件只能清除其中一个，界面因此同时显示「第 2 次重试」与新请求的
    * 思考内容。实时事件与刷新快照按同一规则写入它，两条路径恢复出相同的状态。
    */
   request: RequestProjection | null

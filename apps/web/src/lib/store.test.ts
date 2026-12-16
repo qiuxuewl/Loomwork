@@ -1526,7 +1526,6 @@ describe('事件按会话归属过滤', () => {
         runId: 'run_1',
         requestId: 'pr_child',
         attempt: 2,
-        max: 5,
         backoffMs: 2000,
         at: 1000,
       },
@@ -1541,7 +1540,7 @@ describe('事件按会话归属过滤', () => {
     expect(transcript()).toHaveLength(0)
     expect(state.todos).toHaveLength(0)
     expect(viewOf('cv_child').usage?.inputTokens).toBe(12)
-    expect(viewOf('cv_child').request).toMatchObject({ attempt: 2, max: 5, phase: 'backoff' })
+    expect(viewOf('cv_child').request).toMatchObject({ attempt: 2, phase: 'backoff' })
     expect(view().usage).toBe(null)
     expect(view().request).toBe(null)
     closePanelTab('conversation-cv_child')
@@ -2230,7 +2229,7 @@ describe('事件按会话归属过滤', () => {
    *
    * 服务端不发送配对的「重发结束」事件（理由在 `RunRetryingEvent` 上），
    * 结束依据下一条 `run.request`。本组锁定阶段推进：不推进时，
-   * 整轮执行完毕后阶段字段仍停留在「正在重连 3 / 5」。
+   * 整轮执行完毕后阶段字段仍停留在「第 3 次重试」。
    */
   let projectionSeq = 0
   const retryFrame = (attempt: number, backoffMs = 60_000, at = 1_000) =>
@@ -2243,7 +2242,6 @@ describe('事件按会话归属过滤', () => {
         runId: 'run_1',
         requestId: 'pr_fail_' + attempt,
         attempt,
-        max: 5,
         reason: '连接被断开',
         backoffMs,
         at,
@@ -2261,7 +2259,6 @@ describe('事件按会话归属过滤', () => {
         requestId: 'pr_send_' + attempt,
         phase,
         attempt,
-        max: 5,
         at,
       },
     }) as never
@@ -2280,7 +2277,6 @@ describe('事件按会话归属过滤', () => {
     expect(viewOf('cv_now').request).toMatchObject({
       requestId: 'pr_fail_3',
       attempt: 3,
-      max: 5,
       phase: 'backoff',
       backoffUntil: 61_000,
       retryReason: '连接被断开',
@@ -2330,7 +2326,7 @@ describe('事件按会话归属过滤', () => {
     ])
   })
 
-  /** 请求发出只结束等待：清除截止点、保留次数，界面因此从「等待重试」变为「正在重连 N / M」。 */
+  /** 请求发出只结束等待：清除截止点、保留次数，界面因此从「等待重试」变为「第 N 次重试 · 等待响应」。 */
   test('下一次请求发出时结束退避，次数保留到该次请求', () => {
     reset('cv_now')
     applyEvent(retryFrame(2))
@@ -2338,7 +2334,6 @@ describe('事件按会话归属过滤', () => {
     expect(viewOf('cv_now').request).toMatchObject({
       phase: 'sent',
       attempt: 2,
-      max: 5,
       backoffUntil: null,
       sentAt: 2_000,
       retryReason: '连接被断开',
@@ -2688,7 +2683,6 @@ describe('账本修订号随落库更新', () => {
     setState('views', 'cv_1', 'request', {
       requestId: 'pr_rev',
       attempt: 0,
-      max: 5,
       phase: 'content',
       backoffUntil: null,
       sentAt: 1,
@@ -3640,7 +3634,6 @@ describe('内容时刻只由实际内容推进', () => {
         requestId: 'pr_silence',
         phase: 'sent',
         attempt: 0,
-        max: 5,
         at: 1_000,
       },
     } as never)
@@ -3754,7 +3747,6 @@ describe('刷新按同一份请求账恢复当前请求', () => {
   const baseRequest = {
     requestId: 'pr_live',
     attempt: 2,
-    max: 5,
     retryReason: '连接被断开',
     status: 'in_flight',
     sentAt: 1_000,
@@ -3780,7 +3772,6 @@ describe('刷新按同一份请求账恢复当前请求', () => {
     expect(viewOf('cv_live').request).toMatchObject({
       requestId: 'pr_live',
       attempt: 2,
-      max: 5,
       retryReason: '连接被断开',
       phase: 'backoff',
       backoffUntil: 61_000,
@@ -3845,7 +3836,6 @@ describe('刷新按同一份请求账恢复当前请求', () => {
         requestId: 'pr_live',
         phase: 'sent',
         attempt: 2,
-        max: 5,
         at: 1_000,
       },
     } as never)
@@ -3878,7 +3868,6 @@ describe('刷新按同一份请求账恢复当前请求', () => {
     expect(viewOf('cv_live').request).toMatchObject({
       phase: 'content',
       attempt: 2,
-      max: 5,
       lastContentAt: 61_500,
       lastVisibleAt: 61_500,
     })
@@ -3901,7 +3890,6 @@ describe('刷新按同一份请求账恢复当前请求', () => {
         requestId: 'pr_new',
         phase: 'headers',
         attempt: 3,
-        max: 5,
         at: 9_000,
       },
     } as never)
@@ -3945,7 +3933,7 @@ describe('刷新按同一份请求账恢复当前请求', () => {
       seq,
       at: 0,
       conversationId: 'cv_live',
-      event: { type: 'run.request', runId, requestId, phase: 'sent', attempt: 0, max: 5, at: 1 },
+      event: { type: 'run.request', runId, requestId, phase: 'sent', attempt: 0, at: 1 },
     } as never)
 
   const failed = (runId: string, message: string, seq: number) =>

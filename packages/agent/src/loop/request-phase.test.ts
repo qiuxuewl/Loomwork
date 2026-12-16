@@ -152,16 +152,16 @@ test('退避重发的阶段事件：退避 → 发出 → 响应头 → 内容�
       )
       .map((e) =>
         e.type === 'run.request'
-          ? `${e.phase}:${e.attempt}/${e.max}`
+          ? `${e.phase}:${e.attempt}`
           : e.type === 'run.retrying'
-            ? `backoff:${e.attempt}/${e.max}`
+            ? `backoff:${e.attempt}`
             : 'content',
       )
     /*
      * 被拒绝的请求没有 `headers` 阶段：非 2xx 响应由适配器直接抛错，不会产生
      * `response_started`。界面因此在退避之前停留在「正在请求…」。
      */
-    expect(phases).toEqual(['sent:0/5', 'backoff:1/5', 'sent:1/5', 'headers:1/5', 'content'])
+    expect(phases).toEqual(['sent:0', 'backoff:1', 'sent:1', 'headers:1', 'content'])
 
     const rows = led.rows()
     const sent = events.filter((e) => e.type === 'run.request' && e.phase === 'sent')

@@ -997,7 +997,6 @@ test('间隔按最后内容时刻计算，刷新前后取值相同', async () =>
         requestId: 'pr_silence',
         phase: 'sent',
         attempt: 0,
-        max: 5,
         at: t0,
       },
     } as never)
@@ -1041,7 +1040,6 @@ test('间隔按最后内容时刻计算，刷新前后取值相同', async () =>
     store.setState('views', id, 'request', {
       requestId: 'pr_silence',
       attempt: 0,
-      max: 5,
       phase: 'content' as const,
       backoffUntil: null,
       sentAt: t0,
@@ -1080,7 +1078,6 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
     store.setState('views', conversationId, 'request', {
       requestId: 'pr_progress',
       attempt: 0,
-      max: 5,
       phase: 'content' as const,
       backoffUntil: null,
       sentAt: null,
@@ -1141,13 +1138,12 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
         runId: 'rn_progress',
         requestId: 'pr_progress',
         attempt: 1,
-        max: 5,
         reason: '连接被断开',
-        backoffMs: 60_000,
+        backoffMs: 30_000,
         at: Date.now(),
       },
     } as never)
-    expect(notes()[0]).toMatch(/^第 1\/5 次重试 · 等待重试，(60|61) 秒后… · 上次失败：连接被断开$/)
+    expect(notes()[0]).toMatch(/^第 1 次重试 · 等待重试，(30|31) 秒后… · 上次失败：连接被断开$/)
     expect(host.querySelector('.run-live')?.getAttribute('data-tip')).toBe(notes()[0])
     store.applyEvent({
       at: Date.now(),
@@ -1158,13 +1154,12 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
         requestId: 'pr_retry',
         phase: 'sent',
         attempt: 1,
-        max: 5,
         at: Date.now(),
       },
     } as never)
-    expect(notes()[0]).toBe('第 1/5 次重试 · 等待响应… · 上次失败：连接被断开')
+    expect(notes()[0]).toBe('第 1 次重试 · 等待响应… · 上次失败：连接被断开')
     store.setState('views', ids[0]!, 'request', 'sentAt', Date.now() - 78_000)
-    expect(notes()[0]).toMatch(/^第 1\/5 次重试 · 已 7[78] 秒没有响应 · 上次失败：连接被断开$/)
+    expect(notes()[0]).toMatch(/^第 1 次重试 · 已 7[78] 秒没有响应 · 上次失败：连接被断开$/)
     store.applyEvent({
       at: Date.now(),
       conversationId: ids[0],
@@ -1174,18 +1169,17 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
         requestId: 'pr_retry',
         phase: 'headers',
         attempt: 1,
-        max: 5,
         at: Date.now(),
       },
     } as never)
-    expect(notes()[0]).toBe('第 1/5 次重试 · 等待响应… · 上次失败：连接被断开')
+    expect(notes()[0]).toBe('第 1 次重试 · 等待响应… · 上次失败：连接被断开')
     store.setState('views', ids[0]!, 'request', 'headersAt', Date.now() - 45_000)
-    expect(notes()[0]).toMatch(/^第 1\/5 次重试 · 已 4[45] 秒没有响应 · 上次失败：连接被断开$/)
+    expect(notes()[0]).toMatch(/^第 1 次重试 · 已 4[45] 秒没有响应 · 上次失败：连接被断开$/)
     store.setState('views', ids[0]!, 'request', 'headersAt', Date.now())
     progress(ids[0]!)
-    expect(notes()[0]).toBe('第 1/5 次重试 · 等待响应… · 上次失败：连接被断开')
+    expect(notes()[0]).toBe('第 1 次重试 · 等待响应… · 上次失败：连接被断开')
 
-    // 快速重发用尽之后等待服务恢复：不显示第几次重试，按恢复阶段的最长等待倒计时。
+    // 快速重发用尽之后序号接续，不显示上限：原始失败形状为「第 N/5 次重试」之后改为「等待服务恢复」与数百秒的倒计时。
     store.applyEvent({
       at: Date.now(),
       conversationId: ids[0],
@@ -1193,15 +1187,13 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
         type: 'run.retrying',
         runId: 'rn_progress',
         requestId: 'pr_retry',
-        attempt: 1,
-        max: 0,
-        recovery: true,
+        attempt: 6,
         reason: '连接被断开',
-        backoffMs: 120_000,
+        backoffMs: 30_000,
         at: Date.now(),
       },
     } as never)
-    expect(notes()[0]).toMatch(/^等待服务恢复 · 等待重试，(120|121) 秒后… · 上次失败：连接被断开$/)
+    expect(notes()[0]).toMatch(/^第 6 次重试 · 等待重试，(30|31) 秒后… · 上次失败：连接被断开$/)
     store.applyEvent({
       at: Date.now(),
       conversationId: ids[0],
@@ -1210,13 +1202,11 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
         runId: 'rn_progress',
         requestId: 'pr_recover',
         phase: 'sent',
-        attempt: 1,
-        max: 0,
-        recovery: true,
+        attempt: 6,
         at: Date.now(),
       },
     } as never)
-    expect(notes()[0]).toBe('等待服务恢复 · 等待响应… · 上次失败：连接被断开')
+    expect(notes()[0]).toBe('第 6 次重试 · 等待响应… · 上次失败：连接被断开')
     store.applyEvent({
       at: Date.now(),
       conversationId: ids[0],

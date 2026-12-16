@@ -1187,7 +1187,7 @@ describe('按用户的下一步动作分类', () => {
 
   /**
    * 原始失败形状：向不接受图片的模型发送图像块。该码**不在** `agent/loop/attempt.ts` 的重发表中，
-   * 因此界面不会显示「正在重连 N / M」。
+   * 因此界面不会显示「第 N 次重试」。
    */
   test('模型不接受图片的 400 归 invalid_request', () => {
     const unsupported = 'Invalid content type: image_url is not supported by this model'

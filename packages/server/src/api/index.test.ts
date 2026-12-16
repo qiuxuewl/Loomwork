@@ -1808,7 +1808,6 @@ describe('会话历史分页接口', () => {
       requestId: live.id,
       // 次数取自上一行的重发裁决，而非 `retry_index`：后者在每个 turn 中从 0 开始。
       attempt: 1,
-      max: 5,
       retryReason: 'HTTP 503 服务不可用：No available accounts',
       status: 'in_flight',
       headersAt: 1_700_000_061_000,
@@ -1871,15 +1870,13 @@ describe('会话历史分页接口', () => {
     expect(page.live?.request).toMatchObject({
       requestId: failed.id,
       attempt: 2,
-      max: 5,
-      recovering: false,
       retryReason: '连接被断开',
       status: 'rejected',
       lastContentAt: null,
       backoffUntil: 1_700_000_060_000,
     })
 
-    // 等待服务恢复写入同一份诊断：刷新后同样恢复倒计时，并标明处于恢复阶段。
+    // 等待服务恢复写入同一份诊断：刷新后同样恢复倒计时，序号接续快速重发。
     recordProviderRequestDiagnostic(d.store, failed.id, {
       causes: [{ name: 'ProviderError', code: 'network_error', message: '连接被断开' }],
       providerEvents: 0,
@@ -1889,9 +1886,9 @@ describe('会话历史分页接口', () => {
       toolCallCount: 0,
       retry: {
         decision: 'recovery_wait',
-        attempt: 1,
+        attempt: 6,
         max: 0,
-        backoffMs: 120_000,
+        backoffMs: 30_000,
         at: 1_700_000_000_000,
       },
     })
@@ -1899,11 +1896,10 @@ describe('会话历史分页接口', () => {
       await call(`/api/conversations/${conv.id}/history`, undefined, d)
     )?.json()) as ConversationHistoryPageResponse
     expect(recovering.live?.request).toMatchObject({
-      attempt: 1,
-      max: 0,
-      recovering: true,
-      backoffUntil: 1_700_000_120_000,
+      attempt: 6,
+      backoffUntil: 1_700_000_030_000,
     })
+    expect(recovering.live?.request).not.toHaveProperty('max')
   })
 
   /**

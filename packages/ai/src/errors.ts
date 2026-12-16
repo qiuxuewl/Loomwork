@@ -876,7 +876,7 @@ export function httpFailureCode(
        *
        * **默认归入不可重发的类别。** 4xx 表示该请求被拒绝，相同字节再发送
        * 一次仍会被同样拒绝：不接受图片的模型收到图像块、`max_tokens` 越界，
-       * 每次都会触发。归为可重发的码时界面显示「正在重连 N / M」，
+       * 每次都会触发。归为可重发的码时同一个拒绝被不设上限地重发，界面只显示「第 N 次重试」，
        * 该提示无法指出真正的原因。
        */
       if (quotaExhausted(message)) return 'insufficient_quota'

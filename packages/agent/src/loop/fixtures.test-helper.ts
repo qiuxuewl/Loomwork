@@ -9,15 +9,15 @@ import { DEFAULT_DENSITY, estimateRequestForSpec, lookupModel } from '@qywork/ai
 import type { LoopPersistence, ToolContextBase } from '../index.ts'
 
 /**
- * 第 n 次重发之前的退避基准（毫秒）与允许的抖动上界。
+ * 第 n 次重发之前的退避基准（毫秒）与允许的抖动上界；第 4 次起每次取最后一项。
  *
  * 数值在此处独立定义，不从 `attempt.ts` 导入：导入后的断言等于用实现校验实现本身。
  */
-export const BACKOFF_STEPS = [4_000, 8_000, 16_000, 32_000, 60_000] as const
+export const BACKOFF_STEPS = [4_000, 8_000, 16_000, 30_000] as const
 export const BACKOFF_JITTER_MAX = 1.1
 
 export function expectBackoff(actual: number | null | undefined, resends: number): void {
-  const step = BACKOFF_STEPS[resends]!
+  const step = BACKOFF_STEPS[Math.min(resends, BACKOFF_STEPS.length - 1)]!
   expect(actual).toBeGreaterThanOrEqual(step)
   expect(actual).toBeLessThanOrEqual(step * BACKOFF_JITTER_MAX)
 }

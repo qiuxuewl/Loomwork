@@ -1,43 +1,22 @@
 /**
- * 自动重试的间隔与等待，共三套：
- * - 暂时故障的间隔表（`TRANSIENT_RETRY_DELAYS_MS`、`transientRetryDelay`）：子 agent 一轮之内的快速重发
- *   （`agent/loop/attempt.ts`，`RunInput.transientResend`）按此等待，次数为表的长度；系统提示写给模型的重试间隔
- *   取自 `retryScheduleText`，两处使用同一份数值。
- * - 重发的退避（`RESEND_LIMIT`、`resendDelay`）：顶层会话一轮之内的快速重发，以及生成的提交与素材上传被限流、
- *   连接失败或上传得到暂时不可用答复后的重试。
- * - 等待服务恢复（`recoveryWait`）：对话请求（顶层会话与子 agent）的快速重发用尽之后，失败仍属于暂时故障时
- *   本轮持续等待对端恢复，不设次数上限。
+ * 自动重试的间隔与等待，共两套：
+ * - 暂时故障的间隔表（`TRANSIENT_RETRY_DELAYS_MS`）：系统提示写给模型的重试间隔取自 `retryScheduleText`，
+ *   模型据此重新运行回执报告暂时故障的工具调用。
+ * - 重发的退避（`RESEND_LIMIT`、`resendDelay`）：对话请求（顶层会话与子 agent）一轮之内的重发，以及生成的提交与
+ *   素材上传被限流、连接失败或上传得到暂时不可用答复后的重试。对话请求遇到暂时故障时按同一退避持续重发，
+ *   不设次数上限（`agent/loop/attempt.ts`）；其余调用方以 `RESEND_LIMIT` 为次数上限。
  *
  * 暂时故障指请求得到了表示暂时无法处理的应答（429 限流、5xx），或连接在请求发出之前失败。
  * 请求发出之后没有任何应答时远端可能已经受理并计费，不属于暂时故障，不得按本间隔重新提交。
  */
 
-/**
- * 第 1、2、3 次重试之前的等待：30 秒、2 分钟、5 分钟。
- *
- * 子 agent 按此快速重发 3 次，之后与顶层会话相同，进入等待服务恢复。2026-11-13 至 16 的账本中，
- * 失败后经重发恢复的 28 个请求轮次有 25 个在前 3 次重发之内恢复。
- */
+/** 模型自行重试暂时故障的工具调用之前的等待：30 秒、2 分钟、5 分钟。只用于提示词（`retryScheduleText`）。 */
 export const TRANSIENT_RETRY_DELAYS_MS: readonly number[] = [30_000, 120_000, 300_000]
 
 /**
  * 抖动比例，只向后延。不要去除：同一批同时被拒的请求按相同间隔等待，会在同一时刻再次超出限额。
  */
 const JITTER = 0.1
-
-/**
- * 第 `retry` 次重试（从 0 起）之前的等待毫秒数。接口给出更长的 Retry-After 时按其等待，
- * 但不超过间隔表的最大值：一次等待不因接口给出的时长而无限延长。
- */
-export function transientRetryDelay(retry: number, retryAfterMs: number | null = null): number {
-  const delays = TRANSIENT_RETRY_DELAYS_MS
-  const longest = delays[delays.length - 1]!
-  const base = Math.max(
-    delays[Math.min(retry, delays.length - 1)]!,
-    Math.min(retryAfterMs ?? 0, longest),
-  )
-  return Math.round(base * (1 + Math.random() * JITTER))
-}
 
 /** 间隔表前 `count` 项的中文写法（全部为「30 秒、2 分钟、5 分钟」），用于提示词。 */
 export function retryScheduleText(count = TRANSIENT_RETRY_DELAYS_MS.length): string {
@@ -55,10 +34,13 @@ export interface RetryWait {
 
 /**
  * 重试的显示文字，对话请求的重试提示、画布卡片的状态标签与悬停提示、生成工具的进度共用：
- * `retryAttemptText` 为「第 N/M 次重试」，`retryCauseText` 为「上次失败：原因」。
+ * `retryAttemptText` 有上限时为「第 N/M 次重试」，没有上限（对话请求）时为「第 N 次重试」；
+ * `retryCauseText` 为「上次失败：原因」。
  */
-export function retryAttemptText(retry: Pick<RetryWait, 'attempt' | 'max'>): string {
-  return `第 ${retry.attempt}/${retry.max} 次重试`
+export function retryAttemptText(retry: { attempt: number; max?: number }): string {
+  return retry.max === undefined
+    ? `第 ${retry.attempt} 次重试`
+    : `第 ${retry.attempt}/${retry.max} 次重试`
 }
 
 export function retryCauseText(reason: string): string {
@@ -66,49 +48,34 @@ export function retryCauseText(reason: string): string {
 }
 
 /**
- * 被限流或连接中断后按退避原样重发的次数。生成的提交与素材上传的重试（`ai/media/http.ts`）与 art 卡片请求的重试
- * （`runtime/art.ts`）以它为上限，生成一侧按失败的类别各自计数；顶层会话一轮之内的重发（`agent/loop/attempt.ts`）
- * 以它为快速重发的次数，之后暂时故障进入等待服务恢复（`recoveryWait`），模型拒绝以失败结束。几处共用该值与 `resendDelay`。
- *
- * **该数值只在此处定义**，界面上「正在重连 N / M」中的 M 由 `run.retrying` 事件传递，不得在前端重复定义。
+ * 被限流或连接中断后按退避原样重发的次数上限。生成的提交与素材上传的重试（`ai/media/http.ts`）、以对话接口生成的请求
+ * （`runtime/chat-generate/run.ts`）与摘要等独立请求（`runtime/plain-request.ts`）以它为上限，生成一侧按失败的类别各自计数。
+ * 对话请求（`agent/loop/attempt.ts`）遇到暂时故障时不受该上限约束，持续重发直到成功或用户停止；
+ * 模型拒绝在重发达到该次数后结束本轮。几处共用该值与 `resendDelay`。
  *
  * 取 5 的依据是 2026-08-22 的一次实测：长思考请求 11/11 在 `reasoning_content`
  * 输出中途以 EOF 结束（无 `finish_reason`、无 `[DONE]`、无网络错误），短请求正常结束。
- * 中断的是上游的某条线路而不是整条链路，重发一次不足以恢复；每次尝试本身耗时数十秒至
- * 两分钟，5 次不构成对上游的密集请求。
+ * 中断的是上游的某条线路而不是整条链路，重发一次不足以恢复。
  */
 export const RESEND_LIMIT = 5
-
-/**
- * 等待服务恢复的各次最长等待：2、4、8 分钟，之后每次 8 分钟（`recoveryWait`）。同一端点与模型上本进程的请求每成功一次，
- * 最早开始等待的一轮提前结束等待（`agent/send-limit.ts` 的 `nextCompletion`），随后重发真实请求。
- *
- * 首次取 2 分钟：账本中服务侧失败之后，同一型号与接口的下一次成功请求在 2 分钟内的占 23%。
- * 不设次数上限：第三方接口断续返回 502 的时段实测持续约 6 小时，任何固定的次数都可能在对端恢复之前用尽，
- * 本轮随之失败，用户只能手动重新发送。
- */
-const RECOVERY_WAITS_MS: readonly number[] = [120_000, 240_000, 480_000]
-
-/**
- * 快速重发用尽后第 `wait` 次等待服务恢复（从 0 起）的最长等待毫秒数：依次取 `RECOVERY_WAITS_MS`，之后一直取最后一项。
- * 等待由用户停止或请求成功结束，不由次数结束。
- */
-export function recoveryWait(wait: number): number {
-  return RECOVERY_WAITS_MS[Math.min(wait, RECOVERY_WAITS_MS.length - 1)]!
-}
 
 /** 重发退避的首个间隔。对端故障的恢复为秒级，更短的首个间隔等于不退避地反复请求对端。 */
 const RESEND_BACKOFF_BASE_MS = 4_000
 
-/** 单次退避上限。五次重发前依次等待约 4、8、16、32、60 秒，合计约两分钟。 */
-const RESEND_BACKOFF_MAX_MS = 60_000
+/**
+ * 单次退避上限。重发前依次等待约 4、8、16、30 秒，之后每次 30 秒。
+ *
+ * 不要调高：对话请求在对端恢复之前持续重发，单次等待越长，对端恢复与本轮重新发出请求之间的间隔越长。
+ * 被拒的请求没有受理，30 秒一次不构成密集请求；同时等待的多轮由 `agent/send-limit.ts` 在对端恢复后逐个放行。
+ */
+const RESEND_BACKOFF_MAX_MS = 30_000
 
 /** 按上游给出的 Retry-After 等待的上限。超过时等待该上限后重发，避免一次请求长时间处于等待状态。 */
 const RETRY_AFTER_MAX_MS = 60_000
 
 /**
  * 第 `resends` 次重发（从 0 起）之前的等待毫秒数。对话请求的重发与生成的重试只经本函数计算等待，两处不另行处理 Retry-After。
- * - 退避间隔：4 秒起每次加倍，不超过 60 秒，另加至多十分之一的随机延后，使同时被拒的多个请求错开重发时刻。
+ * - 退避间隔：4 秒起每次加倍，不超过 30 秒，另加至多十分之一的随机延后，使同时被拒的多个请求错开重发时刻。
  * - 上游给出等待时间（`retryAfterMs`）时按其等待，不短于退避间隔，不超过 60 秒。给出 0 时按退避间隔：
  *   立即重发会在数毫秒内用尽次数。
  */

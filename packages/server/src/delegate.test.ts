@@ -73,21 +73,14 @@ import { RunManager } from './runs.ts'
 import { SubagentRegistry } from './subagents.ts'
 
 /**
- * 子会话一轮之内重发前的等待与等待服务恢复的各次等待取 0。本文件验证派发与回执，不验证等待时长；子会话按 30 秒、
- * 2 分钟、5 分钟快速重发，之后按 2、4、8 分钟等待服务恢复。`transientWaits` 记录子会话每次快速重发对应的重试序号，
- * `recoveryWaits` 记录每次等待服务恢复的序号。
+ * 子会话一轮之内各次重发前的等待取 0。本文件验证派发与回执，不验证等待时长；子会话与顶层会话按同一退避重发
+ * （4 秒起加倍，之后每次 30 秒）。`resendWaits` 记录每次等待对应的重发序号。
  */
-const transientWaits: number[] = []
-const recoveryWaits: number[] = []
+const resendWaits: number[] = []
 mock.module('@qywork/core', () => ({
   ...core,
-  resendDelay: () => 0,
-  transientRetryDelay: (retry: number) => {
-    transientWaits.push(retry)
-    return 0
-  },
-  recoveryWait: (wait: number) => {
-    recoveryWaits.push(wait)
+  resendDelay: (resends: number) => {
+    resendWaits.push(resends)
     return 0
   },
 }))
@@ -1133,9 +1126,9 @@ describe('回执是一条消息', () => {
 /**
  * 原始失败形状：子 agent 的请求被第三方接口断续拒绝，轮内按 30 秒、2 分钟、5 分钟重发 3 次后该轮失败，父会话收到失败回执；
  * 对端不可用的时段长于这 3 次的等待，同一时段内重新派发同样失败。
- * 锁定的行为：子会话的请求快速重发 3 次之后持续等待服务恢复，恢复后照常完成并发送回执；停止时结束，不发送回执。
+ * 锁定的行为：子会话的请求按与顶层会话相同的退避持续重发，恢复后照常完成并发送回执；停止时结束，不发送回执。
  *
- * 子会话的重发与等待服务恢复不实际等待（见文件开头），各次等待的序号记录在 `transientWaits` 与 `recoveryWaits` 中。
+ * 子会话的重发不实际等待（见文件开头），各次等待的序号记录在 `resendWaits` 中。
  */
 describe('子 agent 的模型请求失败', () => {
   const failure = (status: number, message: string, type: string) => () =>
@@ -1146,10 +1139,9 @@ describe('子 agent 的模型请求失败', () => {
   const limited = failure(429, 'Rate limit reached', 'rate_limit_error')
   const badGateway = failure(502, 'Upstream HTTP/2 stream failed', 'upstream_error')
 
-  test('暂时故障持续超过 3 次快速重发：之后持续等待服务恢复，恢复后发送成功回执，不重新派发', async () => {
+  test('暂时故障持续超过快速重发的次数：之后持续等待服务恢复，恢复后发送成功回执，不重新派发', async () => {
     const cid = conversation()
-    transientWaits.length = 0
-    recoveryWaits.length = 0
+    resendWaits.length = 0
     const failures = 9
     let requests = 0
     router = () => {
@@ -1166,9 +1158,8 @@ describe('子 agent 的模型请求失败', () => {
     await until(() => receipts.length > 0, '回执', 10_000)
 
     expect(requests).toBe(failures + 1)
-    // 前三次等待依次取间隔表的第 1、2、3 项（30 秒、2 分钟、5 分钟），之后的等待依次为等待服务恢复的第 1、2…次。
-    expect(transientWaits.slice(0, 3)).toEqual([0, 1, 2])
-    expect(recoveryWaits).toEqual([...Array(failures - 3).keys()])
+    // 每次失败等待一次，序号持续递增，不因次数结束。
+    expect(resendWaits).toEqual([...Array(failures).keys()])
     expect(receipts).toHaveLength(1)
     const head = receipts[0]!.content.split('\n')[0]!
     expect(head).toContain('已返回')

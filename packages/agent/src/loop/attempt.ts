@@ -1,5 +1,5 @@
 /**
- * 一轮请求的发送、事件消费与自动重发。重发策略（可重发的码、快速重发的次数与退避、之后的等待服务恢复）同样定义在本文件。
+ * 一轮请求的发送、事件消费与自动重发。重发策略（可重发的码、重发的退避、快速重发之后的等待服务恢复）同样定义在本文件。
  */
 
 import type { ProviderEvent, WireMessage } from '@qywork/ai'
@@ -11,14 +11,7 @@ import {
   wirePrefixRouteKey,
 } from '@qywork/ai'
 import type { AgentEvent, ProviderRequestId, ProviderRetryDecision, StepId } from '@qywork/core'
-import {
-  log,
-  RESEND_LIMIT,
-  recoveryWait,
-  resendDelay,
-  TRANSIENT_RETRY_DELAYS_MS,
-  transientRetryDelay,
-} from '@qywork/core'
+import { log, RESEND_LIMIT, resendDelay } from '@qywork/core'
 import { concurrencyRejected, type SendOutcome, sendLane, sendLimiter } from '../send-limit.ts'
 import { videoMetaOf } from '../video-meta.ts'
 import { recoverFromOverflow } from './compact.ts'
@@ -41,8 +34,8 @@ import type { LoopHost, RunState, TurnState } from './run-state.ts'
 const NEWLINE = String.fromCharCode(10)
 
 /**
- * 会自动重发的失败码。**对集合中的每个码一视同仁**：先快速重发（次数见 `resendLimitOf`，等待见 `resendBackoffMs`），
- * 之后等待服务恢复，不设次数上限，直到请求成功或用户停止。
+ * 会自动重发的失败码。**对集合中的每个码一视同仁**：按 `resendDelay` 的退避重发，不设次数上限，直到请求成功或用户停止；
+ * 前 `RESEND_LIMIT` 次为快速重发，之后的等待可由同一端点与模型上其他请求的成功提前结束（等待服务恢复）。
  *
  * 重发形式由尝试循环按正文是否已显示决定：未显示时原样重发；已显示时把正文作为
  * 上一条消息推进 transcript，携带当前上下文继续发送。两种形式共用同一份计数，继续发送的下一轮
@@ -75,7 +68,7 @@ const RESENDABLE_CODES: ReadonlySet<string> = new Set([
  * 模型以拒绝终止本次响应时的失败码。适配器把它作为 `done` 事件的终止原因给出，不抛出错误；`sendTurn` 在响应
  * 接收完毕后把它转为该码的失败，经同一条重发路径处理：
  *
- * - 计数与其他可重发的失败共用，本轮的重发次数达到快速重发的次数（`resendLimitOf`）后以该码结束本轮，
+ * - 计数与其他可重发的失败共用，本轮的重发次数达到 `RESEND_LIMIT` 后以该码结束本轮，
  *   不进入等待服务恢复。
  * - 重发的是同一份请求，不改写任何内容。连续被拒说明拒绝与请求内容有关，重发不会改变结果。
  */
@@ -93,43 +86,16 @@ export function transientErrorCode(code: string): boolean {
 }
 
 /**
- * 重发前的等待时长。不可重发的失败返回 undefined。
- *
- * **可重发的失败一律先等待**。顶层会话的时长由 `resendDelay`（`core`）按指数退避与上游给出的 `Retry-After` 计算，
- * 与生成的重试相同；子 agent 的轮次（`transientResend`）按暂时故障的间隔表 `transientRetryDelay` 等待。
+ * 重发前的等待时长，由 `resendDelay`（`core`）按指数退避与上游给出的 `Retry-After` 计算；不可重发的失败返回 undefined。
+ * 顶层会话与子 agent 的轮次使用同一退避，与生成的重试相同。
  * 不要在此另行处理 `Retry-After`：连接层失败或上游给出 0 秒后立即原样重发不能加快恢复，
- * 只会在对端仍不可用时在数毫秒内用尽次数。
+ * 只会在对端仍不可用时在数毫秒内反复请求。
  */
-function resendBackoffMs(run: RunState, error: ProviderError, resends: number): number | undefined {
-  // 模型拒绝不属于暂时故障，不在 `RESENDABLE_CODES` 中（摘要与 art 请求不据此重试）；等待不改变结果，
-  // 子 agent 的轮次同样按重发退避，不按暂时故障的间隔表。
+function resendBackoffMs(error: ProviderError, resends: number): number | undefined {
+  // 模型拒绝不属于暂时故障，不在 `RESENDABLE_CODES` 中（摘要与 art 请求不据此重试）；等待不改变结果，不取 Retry-After。
   if (error.code === MODEL_REFUSAL) return resendDelay(resends, null)
   if (!RESENDABLE_CODES.has(error.code)) return undefined
-  return run.input.transientResend
-    ? transientRetryDelay(resends, error.retryAfterMs)
-    : resendDelay(resends, error.retryAfterMs)
-}
-
-/**
- * 快速重发的次数：子 agent 的轮次（`transientResend`）为间隔表的长度，其余为 `RESEND_LIMIT`。
- * 之后暂时故障进入等待服务恢复，模型拒绝以失败结束本轮。
- */
-function resendLimitOf(run: RunState): number {
-  return run.input.transientResend ? TRANSIENT_RETRY_DELAYS_MS.length : RESEND_LIMIT
-}
-
-/**
- * 第 `resends` 次发送（首发为 0）在界面事件中的序号与上限。超过快速重发次数的发送属于等待服务恢复阶段，
- * 序号另行计数，上限为 0（该阶段不设次数上限）；界面据 `recovery` 显示「等待服务恢复」而不是第几次重试。
- */
-function attemptOf(
-  run: RunState,
-  resends: number,
-): { attempt: number; max: number; recovery?: true } {
-  const limit = resendLimitOf(run)
-  return resends > limit
-    ? { attempt: resends - limit, max: 0, recovery: true }
-    : { attempt: resends, max: limit }
+  return resendDelay(resends, error.retryAfterMs)
 }
 
 /**
@@ -181,7 +147,7 @@ interface StreamProbe {
 }
 
 /**
- * ── 发送与消费：一次尝试，中断后携带当前上下文重新发送，重发次数见 `resendLimitOf` ──
+ * ── 发送与消费：一次尝试，中断后携带当前上下文重新发送 ──
  *
  * 断开时已收到的内容按两种情形处置，与 `runtime/transcript.ts` 的投影形式一致：
  *
@@ -207,14 +173,13 @@ export async function* sendTurn(
   /** 本轮已开的请求记录行数。`uq_provider_run_turn` 的第三列取该值。 */
   const ledger = { sendIndex: 0 }
   /**
-   * 本轮自动重发的次数。前 `limit` 次为快速重发；携带上下文继续发送的一轮沿用上一轮的计数。
+   * 本轮自动重发的次数。前 `RESEND_LIMIT` 次为快速重发；携带上下文继续发送的一轮沿用上一轮的计数。
    *
    * **不要用 `sendIndex` 代替它计数**：`sendIndex` 还会因压缩后重发而递增，共用同一计数
    * 会使每次压缩都计为一次重发，模型拒绝提前结束，界面上报告的次数也随之偏高。
    */
   let resends = run.carriedResends
   run.carriedResends = 0
-  const limit = resendLimitOf(run)
   /** 本轮各次可重发失败的分类短语，按发生顺序；携带上下文继续发送的一轮一并沿用。模型拒绝结束本轮时写入报错。 */
   const causes = run.carriedCauses
   run.carriedCauses = []
@@ -282,7 +247,7 @@ export async function* sendTurn(
         runId: input.runId,
         requestId: turn.requestId,
         phase: 'sent',
-        ...attemptOf(run, resends),
+        attempt: resends,
         at: Date.now(),
       }
       const refusal = yield* consumeStream(host, run, turn, stream, probe, resends)
@@ -319,7 +284,7 @@ export async function* sendTurn(
         attempt: number | null = null,
         backoffMs: number | null = null,
         at: number | null = null,
-        max: number = limit,
+        max: number = RESEND_LIMIT,
       ): void => {
         persist.recordRequestDiagnostic(requestId, {
           ...failureDiagnostics(err),
@@ -402,7 +367,7 @@ export async function* sendTurn(
         yield* abandonThinking(run, turn)
         throw err
       }
-      const backoffMs = resendBackoffMs(run, pe, resends)
+      const backoffMs = resendBackoffMs(pe, resends)
       if (backoffMs === undefined) {
         recordDecision('not_retryable')
         yield* abandonThinking(run, turn)
@@ -444,24 +409,24 @@ export async function* sendTurn(
        */
       causes.push(headlineOf(pe))
       /*
-       * 快速重发用尽之后，暂时故障进入等待服务恢复，不设次数上限：计数接续 `resends`，等待取 `recoveryWait`
-       * 并可被同一端点与模型上其他请求的成功提前结束（`waitForRecovery`），本轮直到请求成功或用户停止才结束，
-       * 停止时等待以中止原因拒绝。模型拒绝在快速重发用尽后结束本轮：对端可用且已完整应答，等待不改变结果。
+       * 暂时故障不设次数上限，计数持续递增，本轮直到请求成功或用户停止才结束，停止时等待以中止原因拒绝。
+       * 快速重发用尽之后进入等待服务恢复：等待时长不变，可被同一端点与模型上其他请求的成功提前结束
+       * （`waitForRecovery`）。模型拒绝在快速重发用尽后结束本轮：对端可用且已完整应答，等待不改变结果。
        * 不要在等待期间改发探测请求：对端可能接受小请求而仍拒绝真实请求，只有真实请求能确认本次能否成功。
        */
-      if (pe.code !== MODEL_REFUSAL || resends < limit) {
-        const recovering = resends >= limit
-        const waitMs = recovering ? recoveryWait(resends - limit) : backoffMs
-        const counted = attemptOf(run, resends + 1)
+      const refused = pe.code === MODEL_REFUSAL
+      if (!refused || resends < RESEND_LIMIT) {
+        const recovering = resends >= RESEND_LIMIT
         // 等待起点只取一次，诊断与事件使用同一个值：两处分别取值会使刷新后的
         // 倒计时与实时倒计时相差这两行之间的毫秒数。
         const waitingSince = Date.now()
+        // 诊断中的上限：模型拒绝为 `RESEND_LIMIT`，暂时故障为 0（不设上限）。
         recordDecision(
           recovering ? 'recovery_wait' : 'resend',
-          counted.attempt,
-          waitMs,
+          resends + 1,
+          backoffMs,
           waitingSince,
-          counted.max,
+          refused ? RESEND_LIMIT : 0,
         )
         resends++
         /*
@@ -477,13 +442,13 @@ export async function* sendTurn(
           type: 'run.retrying',
           runId: input.runId,
           requestId,
-          ...counted,
+          attempt: resends,
           reason: pe.message,
-          backoffMs: waitMs,
+          backoffMs,
           at: waitingSince,
         }
         const wait = () =>
-          recovering ? waitForRecovery(host, run, waitMs) : host.backoff(waitMs, input.signal)
+          recovering ? waitForRecovery(host, run, backoffMs) : host.backoff(backoffMs, input.signal)
         if (turn.assistantText === '') {
           /*
            * 正文尚未显示：原样重发，并一并处置本次尝试留下的状态。
@@ -814,7 +779,7 @@ async function* consumeStream(
           runId: input.runId,
           requestId: turn.requestId,
           phase: 'headers',
-          ...attemptOf(run, resends),
+          attempt: resends,
           at: ev.headersAt,
         }
         break
