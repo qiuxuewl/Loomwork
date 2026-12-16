@@ -549,6 +549,44 @@ async function capture(events: Record<string, unknown>[]): Promise<ProviderEvent
   return lastEvents
 }
 
+describe('工具调用参数', () => {
+  function toolTurn(input: Record<string, unknown>, deltas: string[]) {
+    return [
+      START,
+      {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'tool_use', id: 'toolu_1', name: 'read_file', input },
+      },
+      ...deltas.map((partial_json) => ({
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'input_json_delta', partial_json },
+      })),
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 5 } },
+      { type: 'message_stop' },
+    ]
+  }
+
+  const argsOf = (events: ProviderEvent[]) =>
+    (events.find((e) => e.type === 'tool_calls') as Extract<ProviderEvent, { type: 'tool_calls' }>)
+      .calls[0]
+
+  /** 原始失败形状：第三方接口在 content_block_start 中给出完整参数、不发送增量时，工具以 `{}` 执行。 */
+  test('content_block_start 已带完整参数、没有增量时以它为参数', async () => {
+    const call = argsOf(await capture(toolTurn({ path: 'a.txt' }, [])))
+    expect(call).toMatchObject({ name: 'read_file', arguments: { path: 'a.txt' } })
+    expect(call).not.toHaveProperty('argumentsError')
+  })
+
+  test('有增量时以增量为准，不与 content_block_start 中的参数拼接', async () => {
+    const call = argsOf(await capture(toolTurn({ path: 'a.txt' }, ['{"path":', '"b.txt"}'])))
+    expect(call).toMatchObject({ arguments: { path: 'b.txt' } })
+    expect(call).not.toHaveProperty('argumentsError')
+  })
+})
+
 describe('原生思考块', () => {
   test('Sonnet 5.5 的思考摘要可见，工具续接按原位置回传签名与密文', async () => {
     reply = sse([

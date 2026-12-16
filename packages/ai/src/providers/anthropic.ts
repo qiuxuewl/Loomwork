@@ -122,8 +122,8 @@ export class AnthropicAdapter implements LlmAdapter {
     let thinkingObserved = false
     let refusal: { category: string | null; explanation?: string } | undefined
 
-    // 累积工具调用：参数按 input_json_delta 分片到达，须自行拼接为 JSON。
-    const partial = new Map<number, { id: string; name: string; json: string }>()
+    // 累积工具调用：参数按 input_json_delta 分片到达，须自行拼接为 JSON。`streamed` 表示已收到增量。
+    const partial = new Map<number, { id: string; name: string; json: string; streamed: boolean }>()
     // 原生思考块（含签名）与全部块的先后顺序：回放要求原样、原位。
     const thinking = new Map<number, AnthropicBlock>()
     const order: { index: number; type: string; id?: string }[] = []
@@ -201,7 +201,19 @@ export class AnthropicAdapter implements LlmAdapter {
             if (block?.type === 'tool_use') {
               // 缺失时按空串处理：名字为空由 `collectToolCalls` 的 `!slot.name` 分支统一报错，
               // 该分支是「工具调用没有名字」的唯一判定点，此处不再重复判定。
-              partial.set(ev.index, { id: block.id ?? '', name: block.name ?? '', json: '' })
+              // 官方接口在此给出空对象、参数经增量到达；第三方接口可能在此给出完整参数且不发送增量，
+              // 不以它初始化时工具以 `{}` 执行。收到增量后以增量为准，不与此处的参数拼接。
+              const given = block.input
+              const json =
+                given && typeof given === 'object' && Object.keys(given).length > 0
+                  ? JSON.stringify(given)
+                  : ''
+              partial.set(ev.index, {
+                id: block.id ?? '',
+                name: block.name ?? '',
+                json,
+                streamed: false,
+              })
             }
             break
           }
@@ -225,7 +237,8 @@ export class AnthropicAdapter implements LlmAdapter {
               // 必须处理字段缺失：直接拼接会将字符串 `undefined` 写入 JSON，
               // 随后 `JSON.parse` 抛错，整次工具调用的参数将丢失。
               if (slot && d.partial_json) {
-                slot.json += d.partial_json
+                slot.json = slot.streamed ? slot.json + d.partial_json : d.partial_json
+                slot.streamed = true
                 yield { type: 'tool_call_progress', at }
               }
             }
@@ -519,6 +532,7 @@ interface AnthropicStreamEvent {
     thinking?: string
     signature?: string
     data?: string
+    input?: unknown
   }
   delta?: {
     type?: string
