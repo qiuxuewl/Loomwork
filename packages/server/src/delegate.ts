@@ -56,6 +56,7 @@ import {
   latestSubagentPhases,
   listChildConversations,
   listWorkflowRecords,
+  permissionModeOf,
   setConversationExternalSession,
   setConversationTitle,
   setStepNodeState,
@@ -87,6 +88,12 @@ import {
 
 /** 任务派发只使用装配的三项基础依赖（账本、正文库、配置）与两张服务级表，不涉及 WebSocket。 */
 type DelegateDeps = Omit<CommandDeps, 'ws'>
+
+/** 自动审批下派发外部 CLI 的拒绝理由，引导方式与命令被拒绝时相同（`runtime` 的 `decide`）。 */
+const CLI_DENIED =
+  '当前权限模式为「自动审批」，外部 CLI 以其自身的权限执行，其命令不经本应用的命令判定，不能派发。' +
+  '如任务需要外部 CLI，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +
+  'need 填写「将权限模式更改为完全访问」，由用户完成更改。'
 
 /** 临时子 agent 的运行约束：无系统提示词、不限制工具。名称取自派发参数。 */
 const tempRole = (name: string): Role => ({ id: 'temp', name, description: '', systemPrompt: '' })
@@ -236,6 +243,12 @@ export function makeDelegate(ctx: {
   const children = () => listChildConversations(deps.store, conversationId)
 
   /**
+   * 外部 CLI 以其自身的权限执行，其命令不经本应用的命令判定，因此只在完全访问下可派发。
+   * 模式按会话实时读取，与工具调用的裁决（`runtime` 的 `decide`）同一来源。
+   */
+  const cliDispatchable = () => permissionModeOf(deps.store, conversationId) === 'full'
+
+  /**
    * 续接时给出了新名称：写入子会话标题并广播。回执、图节点与运行上下文中的子 agent 清单都取该标题，
    * 子 agent 转而承担另一项任务后，三处一并显示新名称。
    */
@@ -336,6 +349,7 @@ export function makeDelegate(ctx: {
         return { error: `本会话中没有子 agent ${target.subagent}` }
       }
       if (child.source === 'cli') {
+        if (!cliDispatchable()) return { error: CLI_DENIED }
         const cli = child.sourceRef ? findDetected(child.sourceRef) : null
         if (!cli) return { error: `本机未识别到 ${child.sourceRef}` }
         const effort = cliEffortOf(cli)
@@ -409,6 +423,7 @@ export function makeDelegate(ctx: {
     }
 
     if (target.kind === 'cli') {
+      if (!cliDispatchable()) return { error: CLI_DENIED }
       // 外部 CLI 使用自身的模型。此处直接返回错误，不要忽略模型参数照常执行：忽略时界面显示的模型与实际使用的模型不一致。
       if (model || provider) {
         return {

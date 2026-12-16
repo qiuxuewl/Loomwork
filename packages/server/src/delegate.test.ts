@@ -4,7 +4,7 @@
  * 覆盖范围：`delegate.ts` 的 `makeDelegate()`：派发后立即返回、完成回调写入节点状态与回执、
  * 回执正文的形状、按会话停止、图的推进（首次派发 → 一个节点执行完毕后派发下游 → 一个节点失败时先发送失败回执 →
  * 上游全部完成后发送检查点回执 → approve / revise）、子 agent 的思考强度（`team-run.ts` 的 `memberEffort`）、
- * 角色清单中按派发规则求得的接口与模型（`targets`），
+ * 角色清单中按派发规则求得的接口与模型（`targets`），自动审批下拒绝派发外部 CLI，
  * 子 agent 的模型请求遇到暂时故障时一轮内持续重发直到恢复或停止、其余失败立即发送失败回执、`subagents.ts` 的运行表，
  * 以及 `delegate-handoff.ts` 的同模型有意接续交接与版本/权限/工作区/评审/模型隔离边界。
  *
@@ -244,7 +244,8 @@ afterAll(async () => {
 })
 
 /** 每个用例使用新的会话与新的脚本。 */
-function conversation(): ConversationId {
+/** 外部 CLI 只在完全访问下可派发，本文件的会话默认为完全访问；自动审批下的拒绝单独测试（「自动审批下的外部 CLI」）。 */
+function conversation(mode: 'auto' | 'full' = 'full'): ConversationId {
   script = []
   router = null
   events = []
@@ -254,6 +255,7 @@ function conversation(): ConversationId {
     provider: 'fake',
     model: 'deepseek-v4-flash',
     title: '派活',
+    mode,
   }).id
 }
 
@@ -673,6 +675,50 @@ describe('外部 CLI 失败回执', () => {
         expect(JSON.stringify(listSteps(store, runId))).toContain('上游拒绝该模型')
       },
     )
+  })
+})
+
+/**
+ * 外部 CLI 以其自身的权限执行，其命令不经本应用的命令判定。原始失败形状：自动审批会话中的模型派发外部 CLI，
+ * 该 CLI 以自身的自动批准参数执行任意命令，自动审批的边界随之失效。
+ */
+describe('自动审批下的外部 CLI', () => {
+  test('新建派发被拒绝，不创建子会话，CLI 不执行', async () => {
+    await withCliOutput('codex', 'unexpected', 0, async () => {
+      const cid = conversation('auto')
+      const res = await delegate(cid).dispatch({
+        target: { kind: 'cli', cli: 'codex' },
+        task: '执行任务',
+        ...spot(cid),
+      })
+      expect(res.ok).toBe(false)
+      expect(res.error).toContain('自动审批')
+      expect(listChildConversations(store, cid)).toEqual([])
+      expect(receipts).toHaveLength(0)
+    })
+  })
+
+  test('续接已有的外部 CLI 子 agent 同样被拒绝', async () => {
+    const parent = conversation('auto')
+    const child = createConversation(store, {
+      workspaceId: workspaceId as never,
+      provider: 'cli',
+      model: 'codex',
+      source: 'cli',
+      sourceRef: 'codex',
+      title: '已有 CLI',
+      parentConversationId: parent,
+      externalSession: 'session-1',
+    })
+    await withCliOutput('codex', 'unexpected', 0, async () => {
+      const res = await delegate(parent).dispatch({
+        target: { subagent: child.id },
+        task: '继续',
+        ...spot(parent),
+      })
+      expect(res.ok).toBe(false)
+      expect(res.error).toContain('自动审批')
+    })
   })
 })
 

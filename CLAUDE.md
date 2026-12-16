@@ -603,8 +603,6 @@ sidecar 这一步拦截的是只在打包时才暴露的失败（例如 Bun 升�
   这种安装等同于从网络获取一段代码、下次加载时即执行它。沙箱限制的是插件能访问什么，不判断它是否为用户所需的内容。
   创作广场的每个版本经云端审核后才可读取，电脑端下载后逐个文件核对哈希，再交给与本机路径相同的安装入口
   （`packages/server/src/square/install.ts`）。
-  `auto` 下模型经 `install_plugin` 安装的插件不能声明 `process:exec`（`packages/server/src/plugin-port.ts`）：
-  该权限使插件启动的子进程不经命令判定，模型自行安装即自行解除 `auto` 的边界；`full` 与用户在设置页的安装不受此限。
 - **路径参数拒绝含 `..` / `/` / `\` 的 id**，重名返回 409，**不静默覆盖**。
 - **「完全访问」即全部权限，路径边界也由它决定。** `full` 的定义是「不裁决」，
   因此路径层也一并不设（`resolveInWorkspace` 的 `unrestricted`）。
@@ -654,6 +652,9 @@ sidecar 这一步拦截的是只在打包时才暴露的失败（例如 Bun 升�
   `unrestrictedPaths` 由桌面工具转为 `allowSelfWindow`，一并解除该边界。键盘输入只投递到目标窗口
   （worker 在注入前核对前台窗口即目标窗口），因此按目标窗口判定即覆盖键盘动作。
   本应用终端中运行的程序不属于本应用。
+- **模型能触发、而执行不经命令判定的入口，在 `auto` 下不可用或受同一判定约束。** 只在 `full` 下可用的有：
+  派发外部 CLI（它以自身的权限执行，`packages/server/src/delegate.ts`）；安装声明 `process:exec` 的插件
+  （插件启动的子进程不经命令判定，`packages/server/src/plugin-port.ts`；用户在设置页的安装不受此限）。
 - **凭证剥离与模式无关。** `scrubEnv` 在两种模式下行为相同：它不是裁决，
   而是「明文 key 不进子进程」这一事实。执行模型可写内容的子进程使用同一份剥离后的环境
   （`scrubbedEnv`）：`run_command`、Office worker，以及服务端启动的 git（钩子与 `core.fsmonitor`

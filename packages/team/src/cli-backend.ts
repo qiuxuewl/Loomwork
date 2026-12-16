@@ -12,8 +12,8 @@
  * 用户在 `~/.qywork/config.json` 中配置的 DeepSeek key 没有理由出现在
  * codex 的进程中。剥离的是多余的凭证，不影响后端正常工作。
  *
- * 此外，可被调用的只有厂商表中列出、且用户在设置页允许的 CLI，属于知情同意，
- * 与 MCP server 同一级别。因此此处不做权限裁决，只限制凭证范围。
+ * 可被调用的是厂商表中列出且本机已安装的 CLI。它以自身的权限执行，其命令不经本应用的命令判定，
+ * 因此派发只在完全访问下允许（`server` 的 `delegate.ts`）；此处不做权限裁决，只限制凭证范围。
  */
 
 import { readFile, stat } from 'node:fs/promises'
