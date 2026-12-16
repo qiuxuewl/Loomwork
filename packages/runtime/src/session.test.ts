@@ -1179,6 +1179,43 @@ describe('权限模式按会话裁决', () => {
     store.close()
   })
 
+  /** 建立链接与以自身参数指定写入位置的程序只在 auto 下判定，完全访问下照常放行。 */
+  test('完全访问下建立链接、下载、解包与克隆到全局数据目录照常放行', async () => {
+    const { s, store } = await session()
+    const ws = listWorkspaces(store)[0]!
+    const id = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' }).id
+    const home = process.env.QYWORK_HOME as string
+    const decideOf = (line: string) =>
+      (
+        permission as unknown as {
+          decide(
+            st: SessionState,
+            c: ConversationId,
+            m: { toolName: string; args: Record<string, unknown>; command?: CommandLine },
+          ): Promise<{ allowed: boolean }>
+        }
+      ).decide(stateOf(s), id, {
+        toolName: 'run_command',
+        args: { command: line },
+        command: { line, cwd: '.' },
+      })
+    const commands = [
+      `cp -l ${join(home, 'plugins', 'x', 'index.js')} h.js`,
+      `subst Q: ${home}`,
+      `curl -o ${join(home, 'plugins', 'x', 'index.js')} https://api.example.com/x.js`,
+      `tar -xf a.tar -C ${home}`,
+      `git clone https://api.example.com/r.git ${join(home, 'plugins', 'r')}`,
+      `robocopy src ${join(home, 'plugins', 'r')}`,
+    ]
+    setConversationMode(store, id, 'auto')
+    for (const line of commands)
+      expect([line, (await decideOf(line)).allowed]).toEqual([line, false])
+    setConversationMode(store, id, 'full')
+    for (const line of commands)
+      expect([line, (await decideOf(line)).allowed]).toEqual([line, true])
+    store.close()
+  })
+
   /**
    * 原始失败形状：auto 下 `write_mcp_server` 写入一条 stdio 命令即启动它，不经过 `run_command` 的命令判定。
    * 命令由工具声明（`commandLine`），裁决与 `run_command` 使用同一个 `decideCommand`。

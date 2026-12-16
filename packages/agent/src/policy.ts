@@ -46,12 +46,12 @@
  * - 不经 pip 的全局安装：`conda install`、Python 代码中调用 `subprocess` 运行 pip。
  * - 解释器代码中的文件操作：`python -c` 的参数、传给 python 等非 shell 程序的 heredoc 正文
  *   不按 shell 语法解析。其中的 `>` 是比较运算，`.mkdir()` 是方法调用，按 shell 语法解析会误判为写入。
- * - 其他程序以自身参数指定的输出位置：`curl -o`、`wget -O`、`Invoke-WebRequest -OutFile`、`tar -C`、
- *   `Expand-Archive -DestinationPath`、编译器的 `-o`。写入目标只按文件操作命令（`WRITE_COMMANDS`）与重定向判定，
+ * - 写入命令表（`WRITE_COMMANDS`）之外的程序以自身参数指定的输出位置：编译器的 `-o`、`zip`、`7z`、`git` 的
+ *   `clone` 与 `worktree add` 之外的子命令等。表中登记了文件操作命令、建立链接的命令与常见的下载、解包、复制、克隆程序，
  *   其他程序的参数格式各不相同。
  *
  * 前三条、第五条与第七条不补充，因为补充的只是又一种写法而不是这一行为本身，按写法枚举
- * 总会遗漏；第四条与第六条无法补充。实际的防线仍是沙箱，以及界面向用户显示每一条命令。
+ * 总会遗漏；第七条只登记常见的程序。第四条与第六条无法补充。实际的防线仍是沙箱，以及界面向用户显示每一条命令。
  */
 
 import { homedir } from 'node:os'
@@ -448,50 +448,229 @@ function credentialWord(
 // ───────────────────────── 工作区外的写入与删除 ─────────────────────────
 
 /**
- * 写入或删除磁盘内容的命令，值为写入目标的取法：
- * - `all`：全部非选项参数；
- * - `dest`：`-t` / `--target-directory` / `-Destination` 的值，否则为最后一个非选项参数。
- *   其余参数是读取来源：从工作区外复制到工作区内只读取工作区外的文件；
- * - `of`：`dd` 的 `of=` 值；
- * - `hardlink`：`fsutil hardlink create` 之后的参数。`fsutil` 的其他子命令不写入链接，不判定。
+ * 一条写入命令从参数中取出写入目标的方式。`cmd` 表示参数按 cmd 的语法解析（见 `positional`）。
+ * `sources` 为复制的来源：凭证判定按其中的全部内容判定（`cp -r ~/.qywork backup` 之后，`backup/config.json`
+ * 的路径中不再有 `.qywork`）；未提供时没有复制来源。
+ */
+interface Writer {
+  targets: (args: readonly string[], cmd: boolean) => string[]
+  sources?: (args: readonly string[], cmd: boolean) => string[]
+  /**
+   * 没有写入目标时，写入目标来自管道输入，无法从命令文本确定。缺省按命令名判定：PowerShell 命令（名称含 `-`）
+   * 如此，`Get-ChildItem | Remove-Item` 删除的是管道中的路径。
+   */
+  piped?: boolean
+}
+
+/** 全部非选项参数都是写入目标。 */
+const ALL: Writer = { targets: (args, cmd) => positional(args, cmd) }
+
+/**
+ * `-t` / `--target-directory` / `-Destination` 的值，否则为最后一个非选项参数。其余非选项参数是读取来源：
+ * 从工作区外复制到工作区内只读取工作区外的文件。
+ */
+const DEST: Writer = {
+  targets: destTarget,
+  sources: (args, cmd) => positional(args, cmd).filter((a) => !destTarget(args, cmd).includes(a)),
+}
+
+/**
+ * `cp` 的链接写法：`-l` / `--link` 建立硬链接，`-s` / `--symbolic-link` 建立符号链接。此时复制的来源即链接指向的位置，
+ * 与 `ln` 相同按写入目标判定；其余写法与 `DEST` 相同。只识别由 GNU `cp` 的单字母选项组成的组合（`-al`、`-rs`）：
+ * PowerShell 的 `cp`（`Copy-Item`）的 `-Recurse` 同样含字母 `s`。PowerShell 中 `-l` 是 `-LiteralPath` 的缩写，
+ * 按链接写法判定，复制的来源位于家目录或全局数据目录中时拒绝。
+ */
+const CP: Writer = {
+  targets: (args, cmd) => (args.some(linking) ? positional(args, cmd) : destTarget(args, cmd)),
+  sources: (args, cmd) => (args.some(linking) ? [] : (DEST.sources?.(args, cmd) ?? [])),
+}
+
+function linking(arg: string): boolean {
+  return (
+    arg === '--link' ||
+    arg === '--symbolic-link' ||
+    /^-[abdfiHlLnPpRrSstTuvxZ]*[ls][abdfiHlLnPpRrSstTuvxZ]*$/.test(arg)
+  )
+}
+
+/** 源与目标都是位置参数、开关以 `/` 开头的复制程序（`robocopy`、`xcopy`）：第二个位置参数是目标，缺省为当前目录。 */
+const WINDOWS_COPY: Writer = {
+  targets: (args) => [positional(args, true)[1] ?? '.'],
+  sources: (args) => positional(args, true).slice(0, 1),
+}
+
+/** 下载的输出文件：`-o` / `--output` / `--output-dir`；`-O` / `--remote-name` 写入当前目录。Windows PowerShell 中 `curl` 是 `Invoke-WebRequest` 的别名，另取 `-OutFile`。 */
+const CURL: Writer = {
+  targets: (args) => {
+    const out = optionValues(args, { short: 'o', long: ['--output', '--output-dir'], ps: OUT_FILE })
+    const remote =
+      hasShort(args, 'O') || args.includes('--remote-name') || args.includes('--remote-name-all')
+    return remote && out.length === 0 ? ['.'] : out
+  },
+}
+
+/** `-O` / `--output-document` 与 `-P` / `--directory-prefix`，都未给出时写入当前目录；`wget` 同样可能是 `Invoke-WebRequest` 的别名。 */
+const WGET: Writer = {
+  targets: (args) => {
+    const out = [
+      ...optionValues(args, { short: 'O', long: ['--output-document'], ps: OUT_FILE }),
+      ...optionValues(args, { short: 'P', long: ['--directory-prefix'] }),
+    ]
+    return out.length ? out : ['.']
+  },
+}
+
+/** `Invoke-WebRequest` / `Invoke-RestMethod` 的 `-OutFile`。 */
+const OUT_FILE: readonly [string, number][] = [['-outfile', 5]]
+/** 没有 `-OutFile` 时不写入文件，不从管道取得写入目标。 */
+const WEB_REQUEST: Writer = {
+  targets: (args) => optionValues(args, { ps: OUT_FILE }),
+  piped: false,
+}
+
+/**
+ * `tar`：解包时为 `-C` / `--directory` 的目录，缺省为当前目录；打包、追加与更新时为 `-f` / `--file` 的归档文件。
+ * 打包时 `-C` 是读取的目录，不是写入目标。首个参数不带 `-` 的旧写法（`tar xzf a.tgz`）按组合选项处理。
+ */
+const TAR: Writer = {
+  targets: (raw) => {
+    const args = /^[A-Za-z]+$/.test(raw[0] ?? '') ? [`-${raw[0]}`, ...raw.slice(1)] : raw
+    const has = (letter: string, long: readonly string[]) =>
+      hasShort(args, letter) || args.some((a) => long.includes(a.split('=')[0] as string))
+    if (has('x', ['--extract', '--get'])) {
+      const dir = optionValues(args, { short: 'C', long: ['--directory'] })
+      return dir.length ? dir : ['.']
+    }
+    if (has('c', ['--create']) || has('r', ['--append']) || has('u', ['--update'])) {
+      return optionValues(args, { short: 'f', long: ['--file'] })
+    }
+    return []
+  },
+}
+
+/** `Expand-Archive` 与 `Compress-Archive` 的 `-DestinationPath`，也是第二个位置参数；`Expand-Archive` 缺省写入当前目录。 */
+const ARCHIVE: Writer = {
+  targets: (args) => {
+    const named = optionValues(args, { ps: [['-destinationpath', 4]] })
+    return named.length ? named : [positional(args, false)[1] ?? '.']
+  },
+}
+
+/** `git clone` 中带值的选项：跳过它们的值，最后一个位置参数才是目标目录。 */
+const CLONE_VALUED = new Set([
+  '-b',
+  '--branch',
+  '-o',
+  '--origin',
+  '-u',
+  '--upload-pack',
+  '--depth',
+  '--reference',
+  '--reference-if-able',
+  '-c',
+  '--config',
+  '--separate-git-dir',
+  '--template',
+  '--shallow-since',
+  '--shallow-exclude',
+  '-j',
+  '--jobs',
+  '--server-option',
+])
+
+/**
+ * `git clone <仓库> [<目录>]` 的目录（缺省为当前目录中的新目录，按当前目录判定）与 `--separate-git-dir`，
+ * `git worktree add <路径>` 的路径。全局选项 `-C <目录>` 是其后相对路径的起点。其他子命令不在此判定。
+ */
+const GIT: Writer = {
+  targets: (args) => {
+    let i = 0
+    let base: string | null = null
+    while (i < args.length && (args[i] as string).startsWith('-')) {
+      const a = args[i] as string
+      if (a === '-C') base = base === null ? (args[i + 1] ?? null) : `${base}/${args[i + 1] ?? ''}`
+      i += a === '-C' || a === '-c' ? 2 : 1
+    }
+    const sub = args[i]
+    const rest = args.slice(i + 1)
+    let found: string[] = []
+    if (sub === 'clone') {
+      const words = withoutValues(rest, CLONE_VALUED)
+      found = [
+        words.length >= 2 ? (words.at(-1) as string) : '.',
+        ...optionValues(rest, { long: ['--separate-git-dir'] }),
+      ]
+    } else if (sub === 'worktree' && rest[0] === 'add') {
+      found = withoutValues(rest.slice(1), new Set(['-b', '-B', '--reason'])).slice(0, 1)
+    }
+    return found.map((t) => (base === null || isAbsolutePath(t) ? t : `${base}/${t}`))
+  },
+}
+
+/**
+ * 写入或删除磁盘内容的命令与其写入目标的取法（`Writer`）。
  *
- * 建立链接的命令（`ln`、`mklink`、`fsutil hardlink create`、`New-Item -ItemType SymbolicLink`）取 `all`：链接与它指向的
- * 位置都按写入目标判定。经链接写入即写入它指向的位置，不要把 `ln` 改回 `dest`：建立链接的同一条命令中随后经它写入时，
- * 链接尚不存在，真实路径展开（`placeAt`）无法识别。
+ * 建立链接的命令（`ln`、`mklink`、`fsutil hardlink create`、`subst`、`cp -l` / `cp -s`、`New-Item -ItemType SymbolicLink`）
+ * 把链接与它指向的位置都按写入目标判定。经链接写入即写入它指向的位置，不要把 `ln` 改回 `DEST`：建立链接的同一条命令中
+ * 随后经它写入时，链接尚不存在，真实路径展开（`placeAt`）无法识别。
+ *
+ * 以自身参数指定写入位置的程序（下载、解包、克隆、复制）按各自的参数格式取出写入目标，表外程序的参数格式各不相同，
+ * 见文件头「已知未拦截的写法」。
  *
  * 读取类命令（`cat` / `type` / `Get-Content`）有意不列入：读取不改变任何状态，
  * 读取的实际风险（把凭证读入上下文）由凭证规则按文件本身判定。
  *
  * 每个 POSIX 命令都必须配有对应的 PowerShell 命令（`mv` ↔ `Move-Item`/`Rename-Item`、
- * `truncate` ↔ `Clear-Content`、`>` ↔ `Out-File`、`tee` ↔ `Tee-Object`）：缺少一个，在没有 bash、外层为
- * PowerShell 的机器上就少一条规则，而模型在这类机器上只会使用 PowerShell 写法。
- * 别名不在本表中登记，经 `ALIASES` 换为表中的名称。
+ * `truncate` ↔ `Clear-Content`、`>` ↔ `Out-File`、`tee` ↔ `Tee-Object`、`curl -o` ↔ `Invoke-WebRequest -OutFile`、
+ * `tar -x` ↔ `Expand-Archive`）：缺少一个，在没有 bash、外层为 PowerShell 的机器上就少一条规则，
+ * 而模型在这类机器上只会使用 PowerShell 写法。别名不在本表中登记，经 `ALIASES` 换为表中的名称。
  */
-const WRITE_COMMANDS = new Map<string, 'all' | 'dest' | 'of' | 'hardlink'>([
-  ['rm', 'all'],
-  ['mv', 'all'],
-  ['tee', 'all'],
-  ['mkdir', 'all'],
-  ['touch', 'all'],
-  ['chmod', 'all'],
-  ['chown', 'all'],
-  ['truncate', 'all'],
-  ['sed', 'all'],
-  ['set-content', 'all'],
-  ['add-content', 'all'],
-  ['clear-content', 'all'],
-  ['out-file', 'all'],
-  ['tee-object', 'all'],
-  ['new-item', 'all'],
-  ['move-item', 'all'],
-  ['rename-item', 'all'],
-  ['remove-item', 'all'],
-  ['ln', 'all'],
-  ['mklink', 'all'],
-  ['cp', 'dest'],
-  ['copy-item', 'dest'],
-  ['dd', 'of'],
-  ['fsutil', 'hardlink'],
+const WRITE_COMMANDS = new Map<string, Writer>([
+  ['rm', ALL],
+  ['mv', ALL],
+  ['tee', ALL],
+  ['mkdir', ALL],
+  ['touch', ALL],
+  ['chmod', ALL],
+  ['chown', ALL],
+  ['truncate', ALL],
+  ['sed', ALL],
+  ['set-content', ALL],
+  ['add-content', ALL],
+  ['clear-content', ALL],
+  ['out-file', ALL],
+  ['tee-object', ALL],
+  ['new-item', ALL],
+  ['move-item', ALL],
+  ['rename-item', ALL],
+  ['remove-item', ALL],
+  ['ln', ALL],
+  ['mklink', ALL],
+  ['subst', ALL],
+  ['cp', CP],
+  ['copy-item', DEST],
+  ['robocopy', WINDOWS_COPY],
+  ['xcopy', WINDOWS_COPY],
+  ['dd', { targets: (args) => args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3)) }],
+  [
+    'fsutil',
+    {
+      // `fsutil hardlink create <新链接> <已有文件>`；其他子命令不写入链接，不判定。
+      targets: (args) => {
+        const words = positional(args, false)
+        const [sub, action] = words.map((w) => w.toLowerCase())
+        return sub === 'hardlink' && action === 'create' ? words.slice(2) : []
+      },
+    },
+  ],
+  ['curl', CURL],
+  ['wget', WGET],
+  ['invoke-webrequest', WEB_REQUEST],
+  ['invoke-restmethod', WEB_REQUEST],
+  ['tar', TAR],
+  ['expand-archive', ARCHIVE],
+  ['compress-archive', ARCHIVE],
+  ['git', GIT],
 ])
 
 /**
@@ -520,6 +699,8 @@ const ALIASES = new Map<string, string>([
   ['clc', 'clear-content'],
   ['chdir', 'set-location'],
   ['sl', 'set-location'],
+  ['iwr', 'invoke-webrequest'],
+  ['irm', 'invoke-restmethod'],
 ])
 
 /** 在参数中执行另一条命令的程序。其后出现的写入命令，目标无法按参数位置确定。 */
@@ -613,10 +794,9 @@ function pathAccess(
     }
     const name = commandName(seg.words[k] ?? '')
     const args = seg.words.slice(k + 1)
-    const mode = WRITE_COMMANDS.get(name)
+    const writer = WRITE_COMMANDS.get(name)
 
-    const sources =
-      mode === 'dest' ? positional(args, cmd).filter((a) => !pick(mode, args, cmd).includes(a)) : []
+    const sources = writer?.sources?.(args, cmd) ?? []
     // 命令名与选项不是路径：按当前目录解析时，`cd ~/.ssh && ls -la` 中的 `ls` 与 `-la` 都位于 `.ssh/` 中。
     const paths = [...args.filter((a) => !a.startsWith('-')), ...seg.redirects, ...seg.inputs]
     for (const w of paths) {
@@ -634,9 +814,11 @@ function pathAccess(
     }
 
     const inPlace = name !== 'sed' || args.some((a) => /^-(?:[a-zA-Z]*i|-in-place)/.test(a))
-    const targets = mode !== undefined && inPlace ? pick(mode, args, cmd) : null
+    const targets = writer !== undefined && inPlace ? writer.targets(args, cmd) : null
     // PowerShell 命令没有路径参数时，写入目标来自管道输入。
-    let blind = targets !== null && (seg.opensExpr || (targets.length === 0 && name.includes('-')))
+    let blind =
+      targets !== null &&
+      (seg.opensExpr || (targets.length === 0 && (writer?.piped ?? name.includes('-'))))
     const runner = seg.words.findIndex((w, j) => j >= k && RUNNERS.has(commandName(w)))
     if (
       runner !== -1 &&
@@ -885,19 +1067,8 @@ function changeDirTarget(args: readonly string[], cmd: boolean): string | undefi
   return positional(args, true)[0] ?? positional(args, false)[0]
 }
 
-/** 按 `WRITE_COMMANDS` 的取法从参数中取出写入目标。`cmd` 见 `positional`。 */
-function pick(
-  mode: 'all' | 'dest' | 'of' | 'hardlink',
-  args: readonly string[],
-  cmd: boolean,
-): string[] {
-  if (mode === 'of') return args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3))
-  const words = positional(args, cmd)
-  if (mode === 'all') return words
-  if (mode === 'hardlink') {
-    const [sub, action] = words.map((w) => w.toLowerCase())
-    return sub === 'hardlink' && action === 'create' ? words.slice(2) : []
-  }
+/** `DEST` 的写入目标：`-t` / `--target-directory` / `-Destination` 的值，否则为最后一个非选项参数。`cmd` 见 `positional`。 */
+function destTarget(args: readonly string[], cmd: boolean): string[] {
   for (const [j, a] of args.entries()) {
     if (a.startsWith('--target-directory=')) return [a.slice('--target-directory='.length)]
     const flag = a.toLowerCase()
@@ -910,7 +1081,59 @@ function pick(
       return args.slice(j + 1, j + 2)
     }
   }
-  return words.slice(-1)
+  return positional(args, cmd).slice(-1)
+}
+
+/** 单字母组合选项中是否含 `letter`（`-xzf` 含 `x`）。区分大小写。 */
+function hasShort(args: readonly string[], letter: string): boolean {
+  return args.some((a) => /^-[A-Za-z]+$/.test(a) && a.includes(letter))
+}
+
+/**
+ * 选项的值。`short` 为单字母选项：`-o x`、以该字母结尾的组合 `-sSo x`、紧接的 `-ox`；`long` 为长选项：`--output x`、
+ * `--output=x`；`ps` 为 PowerShell 参数名（小写）与最短前缀长度，按不区分大小写的前缀匹配：PowerShell 参数可写为
+ * 任意无歧义的前缀，最短前缀须排除同一命令的其他参数（`-OutFile` 与 `-OutVariable`）。
+ */
+function optionValues(
+  args: readonly string[],
+  spec: { short?: string; long?: readonly string[]; ps?: readonly [string, number][] },
+): string[] {
+  const out: string[] = []
+  for (const [i, a] of args.entries()) {
+    const next = args[i + 1]
+    const eq = a.indexOf('=')
+    if (spec.long && a.startsWith('--')) {
+      const name = eq > 0 ? a.slice(0, eq) : a
+      if (!spec.long.includes(name)) continue
+      if (eq > 0) out.push(a.slice(eq + 1))
+      else if (next !== undefined) out.push(next)
+      continue
+    }
+    const flag = a.toLowerCase()
+    if (spec.ps?.some(([name, min]) => flag.length >= min && name.startsWith(flag))) {
+      if (next !== undefined) out.push(next)
+      continue
+    }
+    const s = spec.short
+    if (s === undefined || a.startsWith('--') || !a.startsWith('-')) continue
+    if (/^-[A-Za-z]+$/.test(a) && a.endsWith(s)) {
+      if (next !== undefined) out.push(next)
+    } else if (a.startsWith(`-${s}`) && a.length > 2) {
+      out.push(a.slice(2))
+    }
+  }
+  return out
+}
+
+/** 去除选项与 `valued` 中选项的值之后的位置参数。 */
+function withoutValues(args: readonly string[], valued: ReadonlySet<string>): string[] {
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string
+    if (valued.has(a)) i++
+    else if (!a.startsWith('-')) out.push(a)
+  }
+  return out
 }
 
 /**

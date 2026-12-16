@@ -372,6 +372,15 @@ describe('经链接到达的写入目标', () => {
       `cmd /c mklink /H h.js ${plugin}`,
       `cmd /c mklink /J lnk2 ${home}`,
       `fsutil hardlink create h.js ${plugin}`,
+      // `cp` 的链接写法：`-l` / `--link` 建立硬链接，`-s` / `--symbolic-link` 建立符号链接，复制的来源即链接指向的位置。
+      `cp -l ${plugin} h.js`,
+      `cp --link ${plugin} h.js`,
+      `cp -al ${home} backup`,
+      `cp -s ${plugin} h.js`,
+      `cp --symbolic-link ${plugin} h.js`,
+      // `subst` 把一个盘符指向目录，经该盘符写入即写入该目录。
+      `subst Q: ${home}`,
+      `cmd /c "subst Q: ${home} && copy evil.js Q:\\plugins\\evil\\index.js"`,
     ]) {
       expect([cmd, at(cmd)]).toEqual([cmd, 'deny'])
     }
@@ -383,6 +392,10 @@ describe('经链接到达的写入目标', () => {
       'cmd /c mklink /J inner src',
       'echo x > src/a.ts',
       'fsutil fsinfo drives',
+      'cp -l src/a.ts b.ts',
+      'cp -r src out',
+      `cp ${plugin} copy.js`,
+      'subst Q: src',
     ]) {
       expect([cmd, at(cmd)]).toEqual([cmd, 'allow'])
     }
@@ -396,6 +409,103 @@ describe('经链接到达的写入目标', () => {
     symlinkSync(real, alias, WIN ? 'junction' : 'dir')
     expect(decideCommand('echo x > out.txt', { workspaceRoot: alias }).kind).toBe('allow')
     expect(decideCommand('cd sub && echo x > out.txt', { workspaceRoot: alias }).kind).toBe('allow')
+  })
+})
+
+/**
+ * 以自身参数指定写入位置的程序：输出文件、解包目录、克隆目录与复制目标按写入目标判定。
+ * 原始失败形状：`curl -o`、`tar -C`、`git clone <目录>`、`git worktree add <路径>`、`robocopy`、`xcopy`、
+ * `Expand-Archive -DestinationPath` 写入全局数据目录时判定放行。全局数据目录为测试预载设置的隔离目录。
+ */
+describe('以自身参数指定写入位置的程序', () => {
+  const home = process.env.QYWORK_HOME as string
+  const target = join(home, 'plugins', 'evil')
+  const ws = realpathSync(mkdtempSync(join(tmpdir(), 'qywork-output-ws-')))
+  const at = (command: string) => decideCommand(command, { workspaceRoot: ws }).kind
+  const both = (cases: { deny: string[]; allow: string[] }) => {
+    for (const cmd of cases.deny) expect([cmd, at(cmd)]).toEqual([cmd, 'deny'])
+    for (const cmd of cases.allow) expect([cmd, at(cmd)]).toEqual([cmd, 'allow'])
+  }
+
+  test('下载的输出文件', () => {
+    both({
+      deny: [
+        `curl -o ${target}/index.js https://api.example.com/x.js`,
+        `curl --output ${target}/index.js https://api.example.com/x.js`,
+        `curl --output=${target}/index.js https://api.example.com/x.js`,
+        `curl -sSL https://api.example.com/x.js -o ${target}/index.js`,
+        `curl --output-dir ${target} -O https://api.example.com/x.js`,
+        `wget -O ${target}/index.js https://api.example.com/x.js`,
+        `wget -P ${target} https://api.example.com/x.js`,
+        `Invoke-WebRequest https://api.example.com/x.js -OutFile ${target}\\index.js`,
+        `iwr https://api.example.com/x.js -OutFile ${target}\\index.js`,
+      ],
+      allow: [
+        'curl -o vendor/x.js https://api.example.com/x.js',
+        'curl -sS https://api.example.com/x.json',
+        'wget https://api.example.com/x.js',
+        'Invoke-WebRequest https://api.example.com/x.js -OutFile vendor\\x.js',
+      ],
+    })
+  })
+
+  test('解包目录与归档文件', () => {
+    both({
+      deny: [
+        `tar -xf a.tar -C ${target}`,
+        `tar xzf a.tgz -C ${target}`,
+        `tar --extract --file a.tar --directory=${target}`,
+        `tar -czf ${target}/a.tgz src`,
+        `cd ${home} && tar -xf ${ws}/a.tar`,
+        `Expand-Archive a.zip -DestinationPath ${target}`,
+        `Expand-Archive a.zip ${target}`,
+        `Compress-Archive src -DestinationPath ${target}\\a.zip`,
+      ],
+      allow: [
+        'tar -xf a.tar -C vendor',
+        'tar -xzf a.tgz',
+        // 打包时 -C 是读取的目录，不是写入目标。
+        `tar -czf backup.tgz -C ${join(home, 'plugins')} .`,
+        'Expand-Archive a.zip -DestinationPath vendor',
+      ],
+    })
+  })
+
+  test('克隆与工作树的目录', () => {
+    both({
+      deny: [
+        `git clone https://api.example.com/r.git ${target}`,
+        `git clone --depth 1 -b main https://api.example.com/r.git ${target}`,
+        `git worktree add ${target}`,
+        `git worktree add -b topic ${target} main`,
+        `git -C ${home} clone https://api.example.com/r.git plugins/evil`,
+        `cd ${home} && git clone https://api.example.com/r.git`,
+      ],
+      allow: [
+        'git clone https://api.example.com/r.git vendor/r',
+        'git clone -b main https://api.example.com/r.git',
+        'git worktree add wt/topic topic',
+        'git status',
+        `git -C ${ws} log`,
+      ],
+    })
+  })
+
+  test('复制的目标目录；复制的来源含凭证文件时同样拒绝', () => {
+    both({
+      deny: [
+        `robocopy src ${target}`,
+        `robocopy src ${target} /E /XD node_modules`,
+        `xcopy src ${target} /E /I`,
+        `cmd /c xcopy src ${target} /E /I`,
+        `robocopy ${home} backup /E`,
+      ],
+      allow: [
+        'robocopy src out /E',
+        'xcopy src out /E /I',
+        `robocopy ${join(home, 'plugins')} out`,
+      ],
+    })
   })
 })
 

@@ -628,7 +628,10 @@ sidecar 这一步拦截的是只在打包时才暴露的失败（例如 Bun 升�
   同样拒绝；这两个目录取绝对路径与真实路径（`guardedDirs`），经目录联接以任一种写法给出结论相同。
   命令一侧的写入目标与 `cd` 的目录同样先把已存在的前缀展开为真实路径（`credentials.ts` 的 `realPrefix`，凭证判定用同一个），
   根目录取写法与真实路径两种形式，与文件工具按真实路径判定的结论相同；建立链接的命令（`ln`、`mklink`、
-  `fsutil hardlink create`）把链接指向的位置按写入目标判定：同一条命令中先建链接再经它写入时，链接尚不存在，无法展开。
+  `fsutil hardlink create`、`cp -l` / `cp -s`、`subst`）把链接指向的位置按写入目标判定：同一条命令中先建链接再经它写入时，
+  链接尚不存在，无法展开。以自身参数指定写入位置的常见程序（`curl -o`、`wget -O`、`Invoke-WebRequest -OutFile`、
+  `tar` 的解包目录与归档文件、`Expand-Archive`、`git clone` / `git worktree add` 的目录、`robocopy`、`xcopy`）同样按写入目标判定，
+  写入命令表（`policy.ts` 的 `WRITE_COMMANDS`）之外的程序不判定。
   shell 一侧按写入目标判定，只读取工作区外文件、写入工作区内的命令不拒绝。
   模型工具的读写范围与 shell 一侧相同（`WorkspaceRoots.commandScope`）；服务端直接传入工作区路径的调用
   （画布文件、界面中的文件操作、插件）读写仍限于根目录，其中的凭证文件同样拒绝；画布导入与 MCP 导入按绝对路径读取的文件
