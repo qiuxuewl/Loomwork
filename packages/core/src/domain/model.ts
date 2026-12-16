@@ -924,8 +924,8 @@ export type GoalWriteResult =
   | { ok: false; code: string; message: string }
 
 /**
- * 一次评估的结论。前三种来自评估模型；`failed` 表示评估请求本身失败（鉴权失败、连接失败等），
- * 没有结论，原因字段写失败原因。
+ * 一次评估的结论。前三种来自评估模型；`failed` 表示没有得到结论（请求失败、评估模型拒绝作答、输出达到上限、
+ * 输出无法解析），原因字段写失败原因。
  */
 export type GoalVerdict = 'not_met' | 'met' | 'impossible' | 'failed'
 

@@ -352,22 +352,67 @@ describe('完成由独立的评估判定', () => {
     expect(listRuns(store, cv)).toHaveLength(1)
   }, 20_000)
 
-  /** 无法解析的输出按未满足处理并记录原文，循环继续；下一次评估照常生效。 */
-  test('评估结果无法解析时按未满足处理并记录', async () => {
+  /**
+   * 评估没有给出结论时按评估失败停止。原始失败形状：无法解析、被拒绝或被截断的评估记为未满足，
+   * 执行的一轮调用过工具时连续无工具调用的计数每轮归零，目标没有终态，评估与执行持续计费。
+   */
+  test('评估结果无法解析时目标转为 blocked 并记录原文', async () => {
     const cv = conversation()
     script = [...workRound('第一轮。'), ...workRound('第二轮。')]
     verdicts = [ok(textTurn('我觉得还差一点')), verdict('met', '完成')]
 
     startLoop(cv)
-    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
     await idle(cv)
+    await settle()
 
     const [first] = checksOf(cv)
-    expect(first?.verdict).toBe('not_met')
+    expect(first?.verdict).toBe('failed')
     expect(first?.reason).toContain('评估结果无法解析')
     expect(first?.reason).toContain('我觉得还差一点')
-    expect(listRuns(store, cv)).toHaveLength(2)
+    expect(currentGoal(store, cv)?.blockedCode).toBe('goal_check_failed')
+    expect(listRuns(store, cv)).toHaveLength(1)
   }, 20_000)
+
+  /** 评估模型拒绝作答或输出达到上限时没有结论：与无法解析相同，目标转为 blocked，不自动继续。 */
+  test.each([
+    ['拒绝作答', 'content_filter', ''],
+    ['输出达到上限', 'max_output_tokens', '<think>先逐条核对对话中的证据'],
+  ])(
+    '评估模型%s时目标转为 blocked',
+    async (_, reason, partial) => {
+      const cv = conversation()
+      script = [...workRound('第一轮。'), ...workRound('第二轮。')]
+      verdicts = [
+        ok(
+          sse([
+            { type: 'response.created', response: { id: 'resp_eval' } },
+            ...(partial ? [{ type: 'response.output_text.delta', delta: partial }] : []),
+            {
+              type: 'response.incomplete',
+              response: {
+                id: 'resp_eval',
+                status: 'incomplete',
+                incomplete_details: { reason },
+                usage: EVAL_USAGE,
+              },
+            },
+          ]),
+        ),
+        verdict('met', '完成'),
+      ]
+
+      startLoop(cv)
+      await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
+      await idle(cv)
+      await settle()
+
+      expect(checksOf(cv).map((c) => c.verdict)).toEqual(['failed'])
+      expect(currentGoal(store, cv)?.blockedCode).toBe('goal_check_failed')
+      expect(listRuns(store, cv)).toHaveLength(1)
+    },
+    20_000,
+  )
 
   /** 评估的用量单独记账：不计入被评估轮次的 usage，账本中是一行 `goal_check`。 */
   test('评估的花费与轮次分开记录', async () => {

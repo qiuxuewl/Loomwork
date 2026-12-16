@@ -38,7 +38,7 @@ import {
 } from '@qywork/store'
 import { redactSecrets } from '@qywork/tools'
 import { collectSecrets, type ModelRef, profileOf, type QyConfig } from '../config.ts'
-import { sendPlainRequest } from '../plain-request.ts'
+import { type DoneEvent, sendPlainRequest } from '../plain-request.ts'
 import { requestPersistence } from '../request-persistence.ts'
 import { stepsToWireMessages } from '../transcript.ts'
 
@@ -83,8 +83,9 @@ export interface GoalCheckInput {
 /**
  * 发送一次评估，记录评估（`goal_checks`）与评估的花费（账本 `kind='goal_check'`），返回该条评估。
  *
- * 请求失败（含配置错误）记为 `failed`，原因为失败说明，不抛出。被中止时不记录评估、返回 null，
- * 已产生的花费照常记账：中止不撤销已经计费的请求。
+ * 没有得到结论时记为 `failed`，原因为失败说明，不抛出：请求失败（含配置错误）、评估模型拒绝作答、输出达到上限、
+ * 输出无法解析。不要把没有结论记为未满足：执行的一轮调用过工具时连续无工具调用的计数每轮归零（`goal/rules.ts`），
+ * 评估模型持续拒绝或截断时目标没有终态。被中止时不记录评估、返回 null，已产生的花费照常记账：中止不撤销已经计费的请求。
  */
 export async function evaluateGoal(input: GoalCheckInput): Promise<GoalCheck | null> {
   const { store, goal } = input
@@ -127,7 +128,7 @@ export async function evaluateGoal(input: GoalCheckInput): Promise<GoalCheck | n
       ref.provider,
       'goal_check',
     )
-    const { text } = await sendPlainRequest({
+    const { text, done } = await sendPlainRequest({
       adapter,
       req,
       trace,
@@ -136,9 +137,12 @@ export async function evaluateGoal(input: GoalCheckInput): Promise<GoalCheck | n
       log: { scope: 'goal', preparation: '目标评估请求准备计时' },
       preparationStartedAt,
     })
+    const unfinished = unfinishedReason(done)
+    if (unfinished) throw new Error(unfinished)
     const parsed = parseGoalVerdict(text)
-    verdict = parsed?.verdict ?? 'not_met'
-    reason = parsed?.reason ?? `评估结果无法解析：${excerpt(text.trim(), 200) || '（空）'}`
+    if (!parsed) throw new Error(`评估结果无法解析：${excerpt(text.trim(), 200) || '（空）'}`)
+    verdict = parsed.verdict
+    reason = parsed.reason
   } catch (err) {
     verdict = 'failed'
     reason = redactSecrets(
@@ -179,9 +183,21 @@ export async function evaluateGoal(input: GoalCheckInput): Promise<GoalCheck | n
   })
 }
 
+/** 评估的响应没有正常结束时的说明；正常结束时为 null。 */
+function unfinishedReason(done: DoneEvent | undefined): string | null {
+  if (!done) return '评估的响应在给出终态之前结束'
+  if (done.stopReason === 'end_turn' || done.stopReason === 'stop_sequence') return null
+  if (done.stopReason === 'refusal') {
+    const explanation = done.refusal?.explanation
+    return explanation ? `评估模型拒绝作答：${explanation}` : '评估模型拒绝作答'
+  }
+  if (done.stopReason === 'max_tokens') return '评估输出达到上限，没有给出结论'
+  return `评估未正常结束：${done.rawStopReason || done.stopReason}`
+}
+
 /**
  * 解析评估模型的输出：取第一个 `{` 到最后一个 `}` 之间的 JSON。结论不是三种之一、或原因为空时返回 null，
- * 由调用方按未满足处理并记录原文摘录。
+ * 由调用方记为评估失败并记录原文摘录。
  */
 export function parseGoalVerdict(
   text: string,
