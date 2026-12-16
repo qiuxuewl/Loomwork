@@ -57,10 +57,11 @@ export const writeTodosTool: ToolSpec = {
               enum: [...TODO_STATUSES],
               description: '当前状态',
             },
+            // 类别字段不带 enum：接口按严格模式校验时要求填写全部参数，带 enum 的字段只能任取一个取值，
+            // 其余状态的条目随之带上类别而被拒绝。取值由 `parseTodos` 按闭集校验，空串按未填写处理。
             blocker: {
               type: 'string',
-              enum: [...TODO_BLOCKERS],
-              description: '受阻类别，仅 status 为 blocked 时填写',
+              description: `受阻类别，仅 status 为 blocked 时填写，取值为 ${TODO_BLOCKERS.join('、')} 之一`,
             },
             need: {
               type: 'string',
@@ -68,8 +69,7 @@ export const writeTodosTool: ToolSpec = {
             },
             failure: {
               type: 'string',
-              enum: [...TODO_FAILURES],
-              description: '失败类别，仅 status 为 failed 时填写',
+              description: `失败类别，仅 status 为 failed 时填写，取值为 ${TODO_FAILURES.join('、')} 之一`,
             },
             cause: {
               type: 'string',

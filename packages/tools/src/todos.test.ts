@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test'
 import { AgentLoop, Ports, provide, TodoPort, type ToolContext, ToolRegistry } from '@qywork/agent'
 import { baseCtx, call, fakeAdapter, noopPersistence } from '@qywork/agent/fixtures.test-helper'
 import { DEFAULT_DENSITY } from '@qywork/ai'
-import type { AgentEvent, TodoItem } from '@qywork/core'
+import { type AgentEvent, TODO_BLOCKERS, TODO_FAILURES, type TodoItem } from '@qywork/core'
 import { TodoBroadcast } from './todos/port.ts'
 import { writeTodosTool } from './todos.ts'
 
@@ -237,6 +237,35 @@ describe('受阻：停止并等待用户的唯一方式', () => {
     expect(c.emitted[0]).toEqual([
       { id: 'todo_1', content: '甲', status: 'in_progress' },
       { id: 'todo_2', content: '乙', status: 'pending' },
+    ])
+  })
+
+  /**
+   * 原始失败形状：接口按严格模式校验时要求填写全部参数，类别字段带 enum 时只能任取一个取值，
+   * 非受阻、非失败的条目因此带上类别而被拒绝。类别字段不带 enum，取值写在说明中，未填写时可写为空串。
+   */
+  test('blocker 与 failure 不限定 enum，取值写在说明中；全部键都出现且为空串时按未填写处理', async () => {
+    const items = (
+      writeTodosTool.parameters as {
+        properties: {
+          todos: { items: { properties: Record<string, { enum?: unknown; description: string }> } }
+        }
+      }
+    ).properties.todos.items.properties
+    expect(items.blocker!.enum).toBeUndefined()
+    expect(items.failure!.enum).toBeUndefined()
+    for (const value of TODO_BLOCKERS) expect(items.blocker!.description).toContain(value)
+    for (const value of TODO_FAILURES) expect(items.failure!.description).toContain(value)
+
+    const blank = { blocker: '', need: '', failure: '', cause: '', attempts: '' }
+    const { r, c } = await run([
+      { content: '甲', status: 'completed', ...blank },
+      { content: '乙', status: 'in_progress', ...blank },
+    ])
+    expect(r.status).toBe('success')
+    expect(c.emitted[0]).toEqual([
+      { id: 'todo_1', content: '甲', status: 'completed' },
+      { id: 'todo_2', content: '乙', status: 'in_progress' },
     ])
   })
 
