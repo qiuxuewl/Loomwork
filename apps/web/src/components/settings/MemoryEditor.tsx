@@ -35,7 +35,7 @@ export function MemoryEditor(props: {
   onClose: (saved: boolean) => void
 }) {
   // 新建时来源为 null，不发起读取。
-  const [stored, { refetch }] = createResource(
+  const [stored, { mutate, refetch }] = createResource(
     () => props.entry,
     (key) => loadMemoryEntry(key, props.scope).then((r) => r.content),
   )
@@ -49,9 +49,11 @@ export function MemoryEditor(props: {
   const draft = (): MemoryDraft => drafts()[slot()] ?? { name: '', text: null }
   const edit = (change: Partial<MemoryDraft>) =>
     setDrafts((all) => ({ ...all, [slot()]: { ...draft(), ...change } }))
+  /** 本次打开编辑区后已保存过：之后取消时列表同样需要重新读取。 */
+  let savedOnce = false
   const close = (saved: boolean) => {
     setDrafts(({ [slot()]: _closed, ...rest }) => rest)
-    props.onClose(saved)
+    props.onClose(saved || savedOnce)
   }
 
   const original = () => (props.entry === null ? '' : (loaded(stored) ?? ''))
@@ -63,11 +65,18 @@ export function MemoryEditor(props: {
     if (stored.error instanceof ApiError && stored.error.status === 404) close(true)
   })
 
+  /**
+   * 保存请求期间继续输入时不关闭编辑区：关闭会删除草稿，这段输入随之丢失。此时已保存的正文作为比较的基准，
+   * 继续输入的部分保留为草稿。
+   */
   const save = async () => {
+    const submitted = text()
     setBusy(true)
     try {
-      await saveMemoryEntry(key(), props.scope, text())
-      close(true)
+      await saveMemoryEntry(key(), props.scope, submitted)
+      savedOnce = true
+      if (text() === submitted) close(true)
+      else if (props.entry !== null) mutate(submitted)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {

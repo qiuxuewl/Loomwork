@@ -1,7 +1,7 @@
 /**
  * 覆盖 `MemorySettings.tsx` 与 `MemoryEditor.tsx`：点击条目打开编辑区并读取该层的正文，保存后回到列表并重新读取；
  * 「新增」打开空白的编辑区，名称与正文都填写后才能保存；「取消」不写入。
- * 编辑区与未保存的草稿在设置关闭后重新打开时恢复，保存或取消后清除。
+ * 编辑区与未保存的草稿在设置关闭后重新打开时恢复，保存或取消后清除；保存请求期间继续输入时编辑区与这段输入保留。
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
@@ -205,6 +205,66 @@ test('关闭设置后重新打开，编辑区与未保存的名称和正文恢�
     fire(page.named('取消')!, 'click')
     await tick()
     expect(puts).toEqual([])
+  } finally {
+    page.close()
+  }
+})
+
+/**
+ * 原始失败形状：点击保存之后、保存返回之前继续输入的正文，在保存返回后随编辑区一同关闭而丢弃。
+ * 保存返回后编辑区保留，已保存的正文作为比较的基准，继续输入的部分可以再次保存；之后取消时列表重新读取。
+ */
+test('保存请求期间继续输入的正文在保存返回后保留', async () => {
+  const bodies = new Map([['style', '统一写法']])
+  let release: () => void = () => {}
+  const puts: string[] = []
+  let lists = 0
+  store.client.api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
+    if (path === '/api/memory') {
+      lists++
+      return {
+        dirs: [{ scope: 'project', dir: 'D:\\ws\\.agents\\memory' }],
+        maxChars: 4000,
+        entries: [...bodies].map(([key, body]) => ({
+          key,
+          preview: body,
+          scope: 'project',
+          shadowedBy: null,
+        })),
+      } as T
+    }
+    const match = /^\/api\/memory\/([^?]+)\?scope=project$/.exec(path)
+    if (!match) throw new Error(`unexpected ${path}`)
+    const key = decodeURIComponent(match[1]!)
+    if (init?.method === 'PUT') {
+      const content = JSON.parse(String(init.body)).content as string
+      puts.push(content)
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      bodies.set(key, content)
+      return { ok: true, key } as T
+    }
+    return { content: bodies.get(key) ?? '' } as T
+  }
+  const page = await memoryPage()
+  try {
+    fire(page.host.querySelector<HTMLButtonElement>('button.entry-main')!, 'click')
+    await tick()
+    type(page.area()!, '统一写法，补充一句')
+    fire(page.named('保存')!, 'click')
+    await tick()
+    expect(puts).toEqual(['统一写法，补充一句'])
+    type(page.area()!, '统一写法，补充一句，再补充一句')
+    release()
+    await tick()
+    expect(page.area()!.value).toBe('统一写法，补充一句，再补充一句')
+    expect(page.named('保存')!.disabled).toBe(false)
+    const before = lists
+    fire(page.named('取消')!, 'click')
+    await tick()
+    expect(page.area()).toBeNull()
+    expect(lists).toBe(before + 1)
   } finally {
     page.close()
   }

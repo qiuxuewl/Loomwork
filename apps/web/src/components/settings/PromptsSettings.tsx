@@ -56,7 +56,12 @@ export default function PromptsSettings() {
             files: prev.files.map((f) => (f.name === file.name ? { ...f, content: next } : f)),
           },
       )
-      setDrafts(({ [file.name]: _saved, ...rest }) => rest)
+      // 只删除与提交的正文相同的草稿：保存请求期间继续输入的正文仍是未保存的草稿。
+      setDrafts((all) => {
+        if (all[file.name] !== next) return all
+        const { [file.name]: _saved, ...rest } = all
+        return rest
+      })
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))

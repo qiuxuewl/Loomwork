@@ -1,6 +1,6 @@
 /**
  * 覆盖 `PromptsSettings.tsx` 与 `DocEditor.tsx`：文件按服务端的顺序列出，修改后保存当前文件，
- * 切换文件时草稿保留，超过字符上限时不能保存，保存失败时显示原因并保留草稿。
+ * 切换文件时草稿保留，超过字符上限时不能保存，保存失败时显示原因并保留草稿；保存请求期间继续输入的正文保留为草稿。
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
@@ -123,6 +123,51 @@ test('修改后保存当前文件；切换文件时草稿保留；超过上限�
     type(area(), '123456')
     expect(host.querySelector('.doc-count')?.textContent).toBe('6 / 5')
     expect(save().disabled).toBe(true)
+  } finally {
+    dispose()
+    host.remove()
+  }
+})
+
+/** 原始失败形状：点击保存之后、保存返回之前继续输入的正文，在保存返回后被丢弃，输入框回到提交时的正文。 */
+test('保存请求期间继续输入的正文在保存返回后保留为草稿', async () => {
+  let release: () => void = () => {}
+  const puts: string[] = []
+  store.client.api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
+    if (path === '/api/instructions') {
+      return {
+        dir: 'C:\\Users\\u\\.qywork',
+        files: [{ name: 'SOUL.md', content: '', placement: 'system', maxChars: 100 }],
+      } as T
+    }
+    if (init?.method === 'PUT') {
+      puts.push(JSON.parse(String(init.body)).content)
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return { ok: true } as T
+    }
+    throw new Error(`unexpected ${path}`)
+  }
+  const { render } = await import('solid-js/web')
+  const { default: PromptsSettings } = await import('./PromptsSettings.tsx')
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <PromptsSettings />, host)
+  try {
+    await tick()
+    const area = () => host.querySelector<HTMLTextAreaElement>('textarea.doc-area')!
+    const save = () =>
+      Array.from(host.querySelectorAll('button')).find((b) => b.textContent === '保存')!
+    type(area(), '第一段')
+    fire(save(), 'click')
+    await tick()
+    expect(puts).toEqual(['第一段'])
+    type(area(), '第一段，第二段')
+    release()
+    await tick()
+    expect(area().value).toBe('第一段，第二段')
+    expect(save().disabled).toBe(false)
   } finally {
     dispose()
     host.remove()
