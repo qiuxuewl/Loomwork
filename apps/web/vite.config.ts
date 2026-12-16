@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 import solid from 'vite-plugin-solid'
-import { cspOf } from './csp.ts'
+import { cspOf } from '../../scripts/web-csp.ts'
 
 /** sidecar 的端口。由 `scripts/dev.ts` 传入，单独运行 vite 时使用默认值。 */
 const AGENT_PORT = process.env.QYWORK_PORT ?? '7717'
@@ -72,7 +72,7 @@ function pdfjsData(): Plugin {
 }
 
 /**
- * 把桌面外壳的 CSP 写入构建产物的 `content-security-policy.txt`（`csp.ts`），sidecar 返回 HTML 时以它为响应头。
+ * 把桌面外壳的 CSP 写入构建产物的 `content-security-policy.txt`（`scripts/web-csp.ts`），sidecar 返回 HTML 时以它为响应头。
  * 文件名与 `packages/server/src/http-util.ts` 的 `WEB_CSP_FILE` 一致。
  */
 function contentSecurityPolicy(): Plugin {

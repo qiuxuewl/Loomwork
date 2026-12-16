@@ -336,7 +336,7 @@ chunk**，按需加载随之失效（实测 CodeMirror 语言包被合并为一�
   `UNTRUSTED_FILE_HEADERS`）；不加 `allow-scripts`：不透明源中的脚本仍能从自身地址读取令牌。该头只作用于文档，
   界面以 `<img>`、`<video>`、`<audio>` 与 `fetch` 读取这些文件，显示不受影响；网页预览经内置浏览器以 file 地址打开，不经此接口。
 - **sidecar 返回的界面带与桌面外壳相同的 CSP。** 策略只写在 `tauri.conf.json`：构建网页时写入产物的
-  `content-security-policy.txt`（`apps/web/csp.ts`），sidecar 返回 HTML 时以它为响应头（`http-util.ts` 的 `WEB_CSP_FILE`）。
+  `content-security-policy.txt`（`scripts/web-csp.ts`），sidecar 返回 HTML 时以它为响应头（`http-util.ts` 的 `WEB_CSP_FILE`）。
   经局域网打开的界面原本没有 CSP：模型正文中的外部图片在渲染时即被请求（2026-12-16 实测 `renderMarkdown` 输出
   `<img src="https://…">`），Markdown 净化遗漏一处即可读取 localStorage 中的设备令牌。网页入口因此不含内联脚本
   （加载失败处理在 `apps/web/public/boot.js`）：桌面外壳在构建时为内联脚本补哈希，sidecar 不补。

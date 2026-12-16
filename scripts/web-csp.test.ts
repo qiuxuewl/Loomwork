@@ -2,13 +2,13 @@
  * 覆盖范围：网页入口与内容安全策略（CSP）的约定。
  * - `apps/web` 的 HTML 入口没有内联脚本：sidecar 返回 HTML 时带桌面外壳的 CSP（`script-src` 不含 `'unsafe-inline'`），
  *   桌面外壳在构建时为内联脚本补哈希，sidecar 不补，内联脚本只在经局域网或浏览器打开的界面中被拒绝执行。
- * - 构建产物中的 CSP 文件（`apps/web/vite.config.ts` 的 `contentSecurityPolicy`）与 `tauri.conf.json` 的策略逐条一致。
+ * - 构建产物中的 CSP 文件（`web-csp.ts`，由 `apps/web/vite.config.ts` 的 `contentSecurityPolicy` 写出）与 `tauri.conf.json` 的策略逐条一致。
  */
 
 import { expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { cspOf } from '../apps/web/csp.ts'
+import { cspOf } from './web-csp.ts'
 
 const WEB = join(import.meta.dir, '..', 'apps', 'web')
 const TAURI_CONF = join(import.meta.dir, '..', 'apps', 'desktop', 'src-tauri', 'tauri.conf.json')
