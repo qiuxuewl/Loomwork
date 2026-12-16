@@ -5,6 +5,8 @@
  * 第三方接口按客户端标识（`user-agent`）白名单放行时，这里就是填写该标识的入口。
  */
 
+import { headerProblem } from '@qywork/core'
+
 /** 把已保存的请求头写成多行文本。名称保持原样，值中的冒号不需要转义（只按第一个冒号分隔）。 */
 export function formatHeaders(headers: Record<string, string> | undefined): string {
   return Object.entries(headers ?? {})
@@ -17,6 +19,7 @@ export function formatHeaders(headers: Record<string, string> | undefined): stri
  *
  * 解析失败时返回错误，不按推测补全：写错一行而静默丢弃时，请求照常发出，
  * 端点按放行名单拒绝，错误信息只有端点的 403，无法追溯到这里的输入。
+ * 名称与值按配置校验的同一个 `headerProblem` 判定：fetch 无法构造的请求头在此报错，不落盘。
  */
 export function parseHeaders(
   text: string,
@@ -32,6 +35,8 @@ export function parseHeaders(
     const value = line.slice(colon + 1).trim()
     if (!name) return { error: `第 ${i + 1} 行的名称为空` }
     if (!value) return { error: `第 ${i + 1} 行「${name}」的值为空` }
+    const problem = headerProblem(name, value)
+    if (problem) return { error: `第 ${i + 1} 行：${problem}` }
     // 请求头名称不区分大小写：重复的写法合并为一条，否则发送时其中一条会被静默覆盖。
     const existing = Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase())
     if (existing !== undefined) delete headers[existing]

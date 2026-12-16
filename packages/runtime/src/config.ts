@@ -39,6 +39,7 @@ import {
   type EffortLevel,
   type GenerateOutput,
   type HookEntry,
+  headerProblem,
   hookProblems,
   idleCompactionMinTokensOf,
   idleCompactionMinTokensProblems,
@@ -1204,18 +1205,23 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
       continue
     }
     /*
-     * 请求头直接进入 `fetch` 的 headers，非字符串值或空名称会在每次请求时抛错，
-     * 而错误信息只有运行时原文，与设置页的编辑操作联系不起来。
+     * 请求头直接进入 `fetch` 的 headers，非字符串值、不合规的名称或值会在每次请求时抛错，
+     * 而错误信息只有运行时原文，与设置页的编辑操作联系不起来。名称与值的规则与设置页同一个 `headerProblem`。
      */
     if (p.headers !== undefined) {
       const h: unknown = p.headers
-      const valid =
-        typeof h === 'object' &&
-        h !== null &&
-        !Array.isArray(h) &&
-        Object.entries(h).every(([k, v]) => k.trim() !== '' && typeof v === 'string')
-      if (!valid) {
-        problems.push(`接口 ${name} 的 headers 必须是「名称 → 字符串」的对象，名称不能为空`)
+      if (
+        typeof h !== 'object' ||
+        h === null ||
+        Array.isArray(h) ||
+        !Object.values(h).every((v) => typeof v === 'string')
+      ) {
+        problems.push(`接口 ${name} 的 headers 必须是「名称 → 字符串」的对象`)
+      } else {
+        for (const [key, value] of Object.entries(h as Record<string, string>)) {
+          const problem = headerProblem(key, value)
+          if (problem) problems.push(`接口 ${name} 的${problem}`)
+        }
       }
     }
     for (const problem of turnCompactionEveryProblems(p.turnCompactionEvery)) {

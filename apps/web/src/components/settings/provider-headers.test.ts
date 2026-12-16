@@ -35,6 +35,19 @@ describe('接口请求头的文本表示', () => {
     expect(parseHeaders('user-agent:')).toEqual({ error: '第 1 行「user-agent」的值为空' })
   })
 
+  /**
+   * 原始失败形状：名称带空格（`User Agent`）或值含中文时解析通过并保存，此后该接口的每次请求在构造请求头时抛出。
+   */
+  test('名称含空格或不允许的字符、值含中文时报错，并指明行号', () => {
+    expect(parseHeaders('User Agent: codex_cli_rs/0.20.0')).toEqual({
+      error: '第 1 行：请求头名称「User Agent」含有空格或不允许的字符',
+    })
+    expect(parseHeaders('x-trace: a\nuser-agent: 我的客户端')).toEqual({
+      error: '第 2 行：请求头「user-agent」的值含有换行、中文等不允许的字符',
+    })
+    expect(parseHeaders('x-trace: café')).toEqual({ headers: { 'x-trace': 'café' } })
+  })
+
   test('同名请求头不区分大小写，后写的覆盖先写的', () => {
     expect(parseHeaders('User-Agent: a\nuser-agent: b')).toEqual({ headers: { 'user-agent': 'b' } })
   })

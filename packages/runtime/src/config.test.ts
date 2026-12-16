@@ -476,16 +476,27 @@ describe('配置诊断', () => {
     )
   })
 
-  /** 请求头直接进入 fetch，非字符串值或空名称会在每次请求时抛错，而错误信息只有运行时原文。 */
-  test('接口的请求头只接受「名称 → 字符串」的对象', () => {
+  /** 请求头直接进入 fetch，非字符串值、不合规的名称或值会在每次请求时抛错，而错误信息只有运行时原文。 */
+  test('接口的请求头只接受「名称 → 字符串」的对象，名称与值须能构造为请求头', () => {
     const ds = cfg().providers.ds!
     const withHeaders = (headers: unknown) =>
       diagnoseConfig(cfg({ providers: { ds: { ...ds, headers: headers as never } } }))
     expect(withHeaders({ 'user-agent': 'codex_cli_rs/0.20.0' })).toEqual([])
     expect(withHeaders(undefined)).toEqual([])
     expect(withHeaders({ 'user-agent': 1 })[0]).toContain('接口 ds 的 headers')
-    expect(withHeaders({ '  ': 'x' })[0]).toContain('接口 ds 的 headers')
     expect(withHeaders(['user-agent'])[0]).toContain('接口 ds 的 headers')
+    // 名称与值按 fetch 构造请求头的规则判定：名称含空格、值含中文或换行时 fetch 抛出。
+    expect(withHeaders({ '  ': 'x' })).toEqual(['接口 ds 的请求头名称「  」含有空格或不允许的字符'])
+    expect(withHeaders({ 'User Agent': 'codex_cli_rs/0.20.0' })).toEqual([
+      '接口 ds 的请求头名称「User Agent」含有空格或不允许的字符',
+    ])
+    expect(withHeaders({ 'user-agent': '我的客户端' })).toEqual([
+      '接口 ds 的请求头「user-agent」的值含有换行、中文等不允许的字符',
+    ])
+    expect(withHeaders({ 'x-trace': 'a\nb' })).toEqual([
+      '接口 ds 的请求头「x-trace」的值含有换行、中文等不允许的字符',
+    ])
+    expect(withHeaders({ 'x-trace': 'café' })).toEqual([])
   })
 
   /** 非布尔值落盘后按真值判定，关闭状态会被读取为开启。 */
