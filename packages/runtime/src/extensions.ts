@@ -581,7 +581,7 @@ export async function loadTeamConfig(workspaceRoot: string): Promise<WorkspaceTe
   // 的结果落库。保留手写的 `plan` 字段会使同一个执行器有两个来源。
   const dropped = ((obj.roles as unknown[]) ?? []).length - roles.length
 
-  // rules 只识别 `shared`：并发上限由每次 workflow 调用给出，无法在此文件中配置。
+  // rules 只识别 `shared`：节点的依赖与派发由每次 workflow 调用给出，此文件中没有调度参数。
   const shared = (obj.rules as TeamRules | undefined)?.shared
   const problems = [
     ...(dropped > 0 ? [`${dropped} 个角色缺少 id，已忽略`] : []),
