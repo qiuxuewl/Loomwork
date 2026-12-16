@@ -81,15 +81,25 @@ export const PLUGIN_UI_SANDBOX =
  * 它必须随首屏一并返回：最新一次 `write_todos` 可能早于当前页，前端不能为查找它
  * 而加载全部历史。
  */
-/** 一条用户输入在会话索引中的条目。 */
-export interface ConversationTurnRef {
-  /** 发起轮次的输入为消息 id，运行中途追加的输入为 step id；与界面会话流中该条目的 id 相同。 */
-  id: string
-  /** 正文的开头；正文为空时为附件名。 */
-  text: string
-  /** 该输入之后、下一条用户输入之前第一段回复正文的开头；没有回复时为空串。 */
-  reply: string
-}
+/** 会话索引中的一个条目：一条用户输入，或模型标记的一个章节（`mark_chapter` 的 step）。 */
+export type ConversationTurnRef =
+  | {
+      kind: 'user'
+      /** 发起轮次的输入为消息 id，运行中途追加的输入为 step id；与界面会话流中该条目的 id 相同。 */
+      id: string
+      /** 正文的开头；正文为空时为附件名。 */
+      text: string
+      /** 该输入之后、下一条用户输入之前第一段回复正文的开头；没有回复时为空串。 */
+      reply: string
+    }
+  | {
+      kind: 'chapter'
+      /** 该次工具调用的 step id，与会话流中分隔线的 id 相同。 */
+      id: string
+      title: string
+      /** 没有摘要时为空串。 */
+      summary: string
+    }
 
 export interface ConversationHistoryPage {
   messages: Message[]
@@ -102,8 +112,8 @@ export interface ConversationHistoryPage {
    */
   workflowStarts: Step[]
   /**
-   * 早于本页的全部用户输入，按时间升序，不含回执；本页已是最早一页时为空。
-   * 与 `todos` 相同，是同一账本的投影：会话索引列出整条会话的用户输入，前端不能为此加载全部历史。
+   * 早于本页的全部用户输入与章节，按会话流中的先后排列，不含回执；本页已是最早一页时为空。
+   * 与 `todos` 相同，是同一账本的投影：会话索引列出整条会话的用户输入与章节，前端不能为此加载全部历史。
    */
   earlierTurns: ConversationTurnRef[]
   nextCursor: MessageId | null

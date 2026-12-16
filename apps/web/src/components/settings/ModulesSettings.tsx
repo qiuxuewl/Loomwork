@@ -275,6 +275,7 @@ const MODULES: Module[] = [
       },
     ],
   },
+  category('chapter'),
   category('collab'),
   category('appearance'),
   {

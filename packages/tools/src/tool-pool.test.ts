@@ -279,6 +279,7 @@ describe('内置工具分档', () => {
    * 是否使用取决于用户的业务领域，本机近 60 天 638 个会话中约九成不使用画布工具。read_goal 与 stop_subagent 低于 1% 仍常驻：
    * 用户消息发起的一轮中模型只能经 read_goal 取得完成条件，子 agent 运行时主会话须能直接停止它。
    * ask_user 常驻：没有使用记录可作为按需的依据；按需时模型须先调用一次 load_tool 才能提问。
+   * mark_chapter 常驻，理由相同：没有使用记录，按需时模型须先调用一次 load_tool 才能标记章节。
    */
   test('按需的内置工具恰为下列各项（低使用率工具、生成工具与画布、Office、工作流领域工具），通用工具与目标、停止子 agent 常驻', () => {
     const registry = new ToolRegistry()
@@ -288,7 +289,7 @@ describe('内置工具分档', () => {
       .filter((s) => s.deferred)
       .map((s) => s.name)
       .sort()
-    expect(registry.schemas()).toHaveLength(70)
+    expect(registry.schemas()).toHaveLength(71)
     expect(deferred).toEqual(
       [
         'browser_act',
@@ -360,6 +361,7 @@ describe('内置工具分档', () => {
       'read_resource',
       'read_history',
       'write_todos',
+      'mark_chapter',
       'web_search',
       'web_fetch',
       'load_tool',

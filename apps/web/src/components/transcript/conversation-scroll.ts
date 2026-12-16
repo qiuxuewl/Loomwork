@@ -195,7 +195,7 @@ export function createConversationScroll(conversationId: () => string | null) {
   }
 
   /**
-   * 把指定 id 的用户输入（`data-turn`）或模型正文（`data-step`）定位到视口顶部（留 16px），并停止跟随底部。
+   * 把指定 id 的用户输入或章节分隔线（`data-turn`）或模型正文（`data-step`）定位到视口顶部（留 16px），并停止跟随底部。
    *
    * 该条尚未加载时逐页加载更早的记录，直到它出现在会话流中；加载失败或已到最早一页仍未出现时不滚动。
    *
@@ -208,7 +208,7 @@ export function createConversationScroll(conversationId: () => string | null) {
    */
   let revealRun = 0
   const rowOf = (id: string) =>
-    [...scroller.querySelectorAll<HTMLElement>('.row.user[data-turn], .row[data-step]')].find(
+    [...scroller.querySelectorAll<HTMLElement>('.row[data-turn], .row[data-step]')].find(
       (el) => (el.dataset.turn ?? el.dataset.step) === id,
     )
   const reveal = async (id: string) => {

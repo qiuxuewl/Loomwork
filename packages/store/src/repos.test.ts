@@ -185,17 +185,68 @@ test('历史页带上早于本页的全部用户输入：含运行中途追加�
 
     const latest = listConversationHistoryPage(store, cv.id, { limit: 1 })
     expect(latest.earlierTurns).toEqual([
-      { id: first.id, text: '第一问', reply: '第一段回复' },
-      { id: injected.id, text: '中途追加', reply: '追加后的回复' },
-      { id: second.id, text: 'a.png', reply: '' },
-      { id: third.id, text: '第三问', reply: '' },
+      { kind: 'user', id: first.id, text: '第一问', reply: '第一段回复' },
+      { kind: 'user', id: injected.id, text: '中途追加', reply: '追加后的回复' },
+      { kind: 'user', id: second.id, text: 'a.png', reply: '' },
+      { kind: 'user', id: third.id, text: '第三问', reply: '' },
     ])
     const older = listConversationHistoryPage(store, cv.id, { limit: 2, before: third.id })
     expect(older.earlierTurns).toEqual([
-      { id: first.id, text: '第一问', reply: '第一段回复' },
-      { id: injected.id, text: '中途追加', reply: '追加后的回复' },
+      { kind: 'user', id: first.id, text: '第一问', reply: '第一段回复' },
+      { kind: 'user', id: injected.id, text: '中途追加', reply: '追加后的回复' },
     ])
     expect(listConversationHistoryPage(store, cv.id, { limit: 10 }).earlierTurns).toEqual([])
+  } finally {
+    store.close()
+  }
+})
+
+test('历史页带上早于本页的章节：按会话流中的位置排列，失败与标题为空的调用不计入，章节不截断输入与回复的对应', () => {
+  const { store, ws } = fresh()
+  try {
+    const cv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
+    const first = appendMessage(store, { conversationId: cv.id, role: 'user', content: '第一问' })
+    const second = appendMessage(store, { conversationId: cv.id, role: 'user', content: '第二问' })
+    const run = createRun(store, {
+      conversationId: cv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'chapters',
+      userMessageId: first.id,
+      messageIdUpperBound: null,
+      contextSnapshot: [],
+    })
+    const chapter = (seq: number, args: Record<string, unknown>, status: 'success' | 'failure') => {
+      const step = appendStep(store, {
+        runId: run.id,
+        seq,
+        kind: 'tool_action',
+        toolName: 'mark_chapter',
+        toolCallId: `c${seq}`,
+        status: 'running',
+        payload: { kind: 'tool_call', args },
+      })
+      settleToolStep(store, step.id, status, {
+        kind: 'tool_result',
+        args,
+        outcome: { status, executed: status === 'success', message: '' },
+      })
+      return step
+    }
+    const investigate = chapter(0, { title: '代码调查', summary: '阅读入口' }, 'success')
+    chapter(1, { title: '已中断' }, 'failure')
+    chapter(2, { title: ' ' }, 'success')
+    appendStep(store, { runId: run.id, seq: 3, kind: 'text', content: '调查结论' })
+    const fix = chapter(4, { title: '修复' }, 'success')
+
+    const page = listConversationHistoryPage(store, cv.id, { limit: 1 })
+    expect(page.messages.map((m) => m.id)).toEqual([second.id])
+    expect(page.earlierTurns).toEqual([
+      { kind: 'user', id: first.id, text: '第一问', reply: '调查结论' },
+      { kind: 'chapter', id: investigate.id, title: '代码调查', summary: '阅读入口' },
+      { kind: 'chapter', id: fix.id, title: '修复', summary: '' },
+    ])
   } finally {
     store.close()
   }

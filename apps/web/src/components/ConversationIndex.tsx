@@ -13,18 +13,19 @@ import type { TranscriptItem } from '../lib/store/index.ts'
 import { activeTurn, turnIds, turnPreview } from '../lib/turn-index.ts'
 
 /**
- * 会话索引：整条会话的每条用户输入一条刻度，当前所在的一条以颜色区分；悬停显示摘要，点击定位到该条。
+ * 会话索引：整条会话的每条用户输入与每个章节一条刻度，章节的刻度加粗，当前所在的一条以颜色区分；
+ * 悬停显示摘要，点击定位到该条。
  *
- * 刻度包含尚未加载的条目（`earlier`）；已加载的条目与会话流中的行按 `data-turn` 对应。
+ * 刻度包含尚未加载的条目（`earlier`）；已加载的条目与会话流中的行（用户输入、章节分隔线）按 `data-turn` 对应。
  * 位置在滚动时从 DOM 读取，不另存一份：屏幕外条目的高度是占位值，进入视口后才改为实际值，缓存的位置会过期。
  */
 export function ConversationIndex(props: {
-  /** 早于已加载内容的用户输入。 */
+  /** 早于已加载内容的用户输入与章节。 */
   earlier: readonly ConversationTurnRef[]
   items: TranscriptItem[]
   /** 会话流的滚动容器。挂载后才可读取。 */
   scroller: () => HTMLElement
-  /** 定位到指定 id 的用户输入。由滚动状态机执行：它负责加载未加载的条目，并使定位后不被底部跟随写回。 */
+  /** 定位到指定 id 的用户输入或章节。由滚动状态机执行：它负责加载未加载的条目，并使定位后不被底部跟随写回。 */
   onJump: (id: string) => void
 }) {
   // 刻度不足两条时列表未挂载，此时为 undefined。
@@ -33,7 +34,7 @@ export function ConversationIndex(props: {
   const [active, setActive] = createSignal<string | null>(null)
   const [hovered, setHovered] = createSignal<{ id: string; top: number } | null>(null)
 
-  const rows = () => [...props.scroller().querySelectorAll<HTMLElement>('.row.user[data-turn]')]
+  const rows = () => [...props.scroller().querySelectorAll<HTMLElement>('.row[data-turn]')]
 
   let frame = 0
   const measure = () => {
@@ -81,26 +82,29 @@ export function ConversationIndex(props: {
   })
 
   return (
-    // 只有一条用户输入时没有可定位的目标，不显示。
+    // 只有一个索引项时没有可定位的目标，不显示。
     <Show when={ids().length > 1}>
       <nav class="turn-index" aria-label="会话索引" onPointerLeave={() => setHovered(null)}>
         <div class="turn-index-list" ref={list}>
           <For each={ids()}>
-            {(id) => (
-              <button
-                class="turn-tick"
-                classList={{ active: active() === id }}
-                type="button"
-                data-turn={id}
-                // 标题只取决于用户输入的正文，不随回复的流式更新重新计算。
-                aria-label={untrack(() => turnPreview(props.earlier, props.items, id)?.title)}
-                aria-current={active() === id ? 'true' : undefined}
-                onPointerEnter={(e) => show(id, e.currentTarget)}
-                onFocus={(e) => show(id, e.currentTarget)}
-                onBlur={() => setHovered(null)}
-                onClick={() => props.onJump(id)}
-              />
-            )}
+            {(id) => {
+              // 标题与种类只取决于用户输入的正文或章节的参数，不随回复的流式更新重新计算。
+              const entry = untrack(() => turnPreview(props.earlier, props.items, id))
+              return (
+                <button
+                  class="turn-tick"
+                  classList={{ active: active() === id, chapter: entry?.chapter === true }}
+                  type="button"
+                  data-turn={id}
+                  aria-label={entry?.title}
+                  aria-current={active() === id ? 'true' : undefined}
+                  onPointerEnter={(e) => show(id, e.currentTarget)}
+                  onFocus={(e) => show(id, e.currentTarget)}
+                  onBlur={() => setHovered(null)}
+                  onClick={() => props.onJump(id)}
+                />
+              )
+            }}
           </For>
         </div>
         <Show when={preview()}>

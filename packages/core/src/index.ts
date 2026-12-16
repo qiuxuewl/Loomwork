@@ -504,6 +504,8 @@ export {
   TOOL_CATEGORY_HEADS,
   type ToolCategory,
 } from './domain/tools/categories.ts'
+// 章节的判定：工具、会话流、会话索引与服务端的索引投影共用
+export { type Chapter, chapterOf, MARK_CHAPTER_TOOL } from './domain/tools/chapters.ts'
 export { type ToolVerb, VERB_KINDS } from './domain/tools/verbs.ts'
 // workflow 的跨层序列化契约与纯投影：team/server/web 共用，不能各自计算。
 export {

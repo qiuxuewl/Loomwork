@@ -80,6 +80,13 @@ describe('分组规则', () => {
     expect(kinds(out)).toEqual(['tool', 'group'])
   })
 
+  test('章节不进入工具组，并把前后的工具分为两组', () => {
+    const chapter = tool('修复', 'write', { toolName: 'mark_chapter', args: { title: '修复' } })
+    const out = buildRenderItems([tool('a.ts'), tool('b.ts'), chapter, tool('c.ts'), tool('d.ts')])
+    expect(kinds(out)).toEqual(['group', 'tool', 'group'])
+    expect(out[1]).toMatchObject({ kind: 'tool', item: chapter })
+  })
+
   test('模型视觉输入默认仍是普通工具结果，不显示为会话图片', () => {
     const out = buildRenderItems([
       tool('文件'),

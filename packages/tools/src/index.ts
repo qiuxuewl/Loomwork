@@ -10,6 +10,7 @@ import { Ports, provide, type ToolRegistry, type ToolSpec } from '@qywork/agent'
 import { askUserTool } from './ask/tool.ts'
 import { browserTools } from './browser.ts'
 import { CanvasPort } from './canvas/port.ts'
+import { markChapterTool } from './chapters/mark-chapter.ts'
 import { newConversationTool } from './conversation/new-conversation.ts'
 import { desktopTools } from './desktop/tools.ts'
 import { editFileTool, listDirTool, readFileTool, writeFileTool } from './files.ts'
@@ -304,7 +305,7 @@ export function registerBuiltinTools(
     media?: readonly MediaOutput[] | null
     /**
      * Agent Team 成员与子 agent 的会话。只注册 `read_memory`：记忆的写入时机来自用户本人的纠正与说明，
-     * 成员会话收到的消息是主会话的派发正文。个性化、宠物与面板同样不注册：成员会话不代替用户修改界面，
+     * 成员会话收到的消息是主会话的派发正文。个性化、宠物、面板与章节同样不注册：成员会话不代替用户修改界面，
      * 其工具卡也不显示在当前会话中。
      */
     member?: boolean
@@ -363,6 +364,8 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
     readHistoryTool,
     writeTodosTool,
     readGoalTool,
+    // 章节由主会话的会话索引列出：成员会话只在右侧面板中只读显示，没有会话索引（B5）。
+    ...(user ? [markChapterTool] : []),
     // 提问由界面作答：成员会话没有面向用户的界面，端口也只提供给顶层会话（B5）。
     ...(user ? [askUserTool] : []),
     webFetchTool,

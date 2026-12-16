@@ -133,6 +133,11 @@
   width: 24px;
   background: var(--text-primary);
 }
+/* 章节的刻度加粗，与用户输入的刻度区分；长度与颜色的变化与其余刻度相同。 */
+.turn-tick.chapter::before {
+  height: 4px;
+  border-radius: 2px;
+}
 /* 摘要卡。高度固定为一行标题加两行回复，不随内容变化；不接收指针事件，不阻挡其下的正文。 */
 .turn-index-card {
   position: absolute;
@@ -1431,6 +1436,29 @@ button.question-option:hover:not(:disabled) {
   margin-top: var(--s-3);
   color: var(--danger);
   font-size: var(--fs-sm);
+}
+
+/* 章节分隔线：标题左对齐于过程记录的同一条竖线，其后的横线占满余下宽度。
+ * 上方留白在行内（padding），不用 margin：条目间距由 `.conversation-stream-inner` 的 gap 决定。 */
+.row.chapter {
+  align-items: center;
+  gap: var(--s-2);
+  padding-top: var(--s-3);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.row.chapter::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border-subtle);
+}
+.chapter-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 目标评估：轮次之后的一行，字号与压缩行相同。结论与原因同一行起排，原因过长时换行。 */

@@ -7,8 +7,11 @@ import {
   type ConversationChangesPageResponse,
   type ConversationHistoryPage,
   type ConversationId,
+  type ConversationTurnRef,
+  chapterOf,
   type FileChange,
   foldFileChanges,
+  MARK_CHAPTER_TOOL,
   type Message,
   type MessageId,
   type MessageOrigin,
@@ -93,12 +96,14 @@ export function listMessages(
 }
 
 /**
- * 早于 `before` 的全部用户输入，按会话流中的先后排列。
+ * 早于 `before` 的全部用户输入与章节，按会话流中的先后排列。
  *
  * 用户输入有两个存放位置，与界面折叠会话流时的两个来源一一对应：发起轮次的输入是 `messages` 行，
  * 运行中途追加的输入是该轮 run 下 `kind='user'` 的 step。回执（origin 非空）与提供给模型的
  * 执行事实（`notice`）不是用户输入；正文为空的追加输入界面不渲染，此处同样不计入。
  * 只取正文开头：索引条目只显示一行标题。
+ *
+ * 章节是未失败的 `mark_chapter` step，标题与摘要由 `chapterOf` 从调用参数得出，与界面对已加载条目的判定相同。
  */
 function listTurnsBefore(
   store: Store,
@@ -117,17 +122,28 @@ function listTurnsBefore(
     .all(conversationId, before)
   // 回复取该输入之后、下一条用户输入之前的第一段正文，与界面对已加载条目的取法相同。
   const steps = store.db
-    .query<{ id: string; kind: 'user' | 'text'; text: string; message: string }, [string, string]>(
-      `SELECT s.id, s.kind, substr(s.content, 1, 360) AS text, r.user_message_id AS message
+    .query<
+      {
+        id: string
+        kind: 'user' | 'text' | 'tool_action'
+        text: string | null
+        args: string | null
+        message: string
+      },
+      [string, string, string]
+    >(
+      `SELECT s.id, s.kind, substr(s.content, 1, 360) AS text,
+         CASE WHEN s.kind = 'tool_action' THEN json_extract(s.payload, '$.args') END AS args,
+         r.user_message_id AS message
        FROM steps s JOIN runs r ON r.id = s.run_id
        WHERE r.conversation_id = ? AND r.user_message_id < ?
-         AND s.content <> ''
-         AND (s.kind = 'text' OR (s.kind = 'user'
+         AND ((s.content <> '' AND (s.kind = 'text' OR (s.kind = 'user'
            AND json_extract(s.payload, '$.origin') IS NULL
-           AND COALESCE(json_extract(s.payload, '$.notice'), 0) = 0))
+           AND COALESCE(json_extract(s.payload, '$.notice'), 0) = 0)))
+         OR (s.kind = 'tool_action' AND s.tool_name = ? AND s.status <> 'failure'))
        ORDER BY r.created_at ASC, r.id ASC, s.seq ASC`,
     )
-    .all(conversationId, before)
+    .all(conversationId, before, MARK_CHAPTER_TOOL)
   const byMessage = new Map<string, typeof steps>()
   for (const step of steps) {
     const list = byMessage.get(step.message) ?? []
@@ -135,6 +151,8 @@ function listTurnsBefore(
     byMessage.set(step.message, list)
   }
   const turns: ConversationHistoryPage['earlierTurns'] = []
+  // 回复归入最近一条用户输入：其间的章节不截断该输入与回复的对应。
+  let lastUser: Extract<ConversationTurnRef, { kind: 'user' }> | null = null
   for (const row of messages) {
     if (row.origin === null) {
       const text =
@@ -142,13 +160,20 @@ function listTurnsBefore(
         readJson<{ name: string }[]>(row.attachments, [], 'messages.attachments')
           .map((a) => a.name)
           .join('、')
-      turns.push({ id: row.id, text, reply: '' })
+      lastUser = { kind: 'user', id: row.id, text, reply: '' }
+      turns.push(lastUser)
     }
     for (const step of byMessage.get(row.id) ?? []) {
-      if (step.kind === 'user') turns.push({ id: step.id, text: step.text, reply: '' })
-      else {
-        const turn = turns.at(-1)
-        if (turn && !turn.reply && step.text.trim()) turn.reply = step.text
+      if (step.kind === 'user') {
+        lastUser = { kind: 'user', id: step.id, text: step.text ?? '', reply: '' }
+        turns.push(lastUser)
+      } else if (step.kind === 'tool_action') {
+        const chapter = chapterOf(
+          readJson<Record<string, unknown> | null>(step.args, null, 'steps.payload'),
+        )
+        if (chapter) turns.push({ kind: 'chapter', id: step.id, ...chapter })
+      } else if (lastUser && !lastUser.reply && step.text?.trim()) {
+        lastUser.reply = step.text
       }
     }
   }

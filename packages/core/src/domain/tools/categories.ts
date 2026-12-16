@@ -27,6 +27,7 @@ export const TOOL_CATEGORY_HEADS = {
   skills: '技能管理',
   planning: '待办管理',
   goal: '目标管理',
+  chapter: '章节管理',
   ask: '意见征询',
   collab: '任务派发',
   appearance: '外观管理',
