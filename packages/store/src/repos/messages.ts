@@ -2,6 +2,7 @@
  * `messages` 表的读写，以及以用户消息为分页单位的会话读取：历史页与变更页。
  */
 
+import { isAbsolute, join } from 'node:path'
 import {
   type ConversationChangeStep,
   type ConversationChangesPageResponse,
@@ -324,6 +325,9 @@ export function listConversationHistoryPage(
  *
  * `totals` 是整条会话的合计：三个来源合并计算，按轮次分别折叠后再相加。界面中的各行
  * 使用同一个 `foldFileChanges`，两处各自折叠时表头与行不一致。
+ *
+ * 写入方在独立工作树中执行时（`conversations.worktree_root`），其相对路径按该工作树换为绝对路径（`underRoot`）：
+ * 账本中的路径相对于写入方自身的根目录，原样返回时与项目中同名的文件无法区分。
  */
 export function listConversationChangesPage(
   store: Store,
@@ -341,7 +345,8 @@ export function listConversationChangesPage(
   // 名称取子会话标题，与派发任务卡上对应节点的 label 同源。
   const cte = `
     WITH own AS (
-      SELECT r.user_message_id AS turn_id, s.id AS step_id
+      SELECT r.user_message_id AS turn_id, s.id AS step_id,
+             (SELECT worktree_root FROM conversations WHERE id = $conv) AS root
       FROM runs r JOIN steps s ON s.run_id = r.id
       WHERE r.conversation_id = $conv AND r.user_message_id IS NOT NULL
         AND json_array_length(json_extract(s.payload, '$.outcome.fileChanges')) > 0
@@ -352,7 +357,9 @@ export function listConversationChangesPage(
              n.key AS node_id,
              json_extract(n.value, '$.subagentId') AS subagent_id,
              json_extract(n.value, '$.label') AS label,
-             coalesce(json_array_length(json_extract(n.value, '$.fileChanges')), 0) AS cli_writes
+             coalesce(json_array_length(json_extract(n.value, '$.fileChanges')), 0) AS cli_writes,
+             (SELECT worktree_root FROM conversations
+              WHERE id = json_extract(n.value, '$.subagentId')) AS root
       FROM runs r
       JOIN steps s ON s.run_id = r.id AND s.payload IS NOT NULL
         AND json_type(s.payload, '$.nodes') = 'object'
@@ -361,7 +368,8 @@ export function listConversationChangesPage(
     ),
     delegated AS (
       SELECT r.user_message_id AS turn_id, cs.id AS step_id,
-             (SELECT title FROM conversations WHERE id = cr.conversation_id) AS label
+             (SELECT title FROM conversations WHERE id = cr.conversation_id) AS label,
+             (SELECT worktree_root FROM conversations WHERE id = cr.conversation_id) AS root
       FROM runs r
       JOIN steps s ON s.run_id = r.id
       JOIN runs cr ON cr.dispatch_step_id = s.id
@@ -396,25 +404,26 @@ export function listConversationChangesPage(
     change_type: FileChange['changeType']
     additions: number | null
     deletions: number | null
+    root: string | null
   }>(
     `${cte}
-     SELECT turn_id, path, change_type, additions, deletions FROM (
+     SELECT turn_id, path, change_type, additions, deletions, root FROM (
        SELECT own.turn_id AS turn_id, json_extract(c.value, '$.path') AS path,
               json_extract(c.value, '$.changeType') AS change_type,
               json_extract(c.value, '$.additions') AS additions,
-              json_extract(c.value, '$.deletions') AS deletions, s.rowid AS ord
+              json_extract(c.value, '$.deletions') AS deletions, own.root AS root, s.rowid AS ord
        FROM own JOIN steps s ON s.id = own.step_id
        JOIN json_each(s.payload, '$.outcome.fileChanges') c
        UNION ALL
        SELECT delegated.turn_id, json_extract(c.value, '$.path'),
               json_extract(c.value, '$.changeType'), json_extract(c.value, '$.additions'),
-              json_extract(c.value, '$.deletions'), cs.rowid
+              json_extract(c.value, '$.deletions'), delegated.root, cs.rowid
        FROM delegated JOIN steps cs ON cs.id = delegated.step_id
        JOIN json_each(cs.payload, '$.outcome.fileChanges') c
        UNION ALL
        SELECT nodes.turn_id, json_extract(c.value, '$.path'),
               json_extract(c.value, '$.changeType'), json_extract(c.value, '$.additions'),
-              json_extract(c.value, '$.deletions'), s.rowid
+              json_extract(c.value, '$.deletions'), nodes.root, s.rowid
        FROM nodes JOIN steps s ON s.id = nodes.step_id
        JOIN json_each(s.payload, '$.nodes') n ON n.key = nodes.node_id
        JOIN json_each(n.value, '$.fileChanges') c
@@ -424,12 +433,14 @@ export function listConversationChangesPage(
   const perTurn = new Map<string, FileChange[]>()
   for (const row of totalRows) {
     const list = perTurn.get(row.turn_id) ?? []
-    list.push({
-      path: row.path,
-      changeType: row.change_type,
-      ...(row.additions === null ? {} : { additions: row.additions }),
-      ...(row.deletions === null ? {} : { deletions: row.deletions }),
-    })
+    list.push(
+      underRoot(row.root, {
+        path: row.path,
+        changeType: row.change_type,
+        ...(row.additions === null ? {} : { additions: row.additions }),
+        ...(row.deletions === null ? {} : { deletions: row.deletions }),
+      }),
+    )
     perTurn.set(row.turn_id, list)
   }
   const totals = { paths: [] as string[], additions: 0, deletions: 0 }
@@ -456,17 +467,20 @@ export function listConversationChangesPage(
     seq: number
     label: string | null
     via: 0 | 1
+    root: string | null
   }
   const writeRows = [
     ...rows<WriteRow>(
       `${cte}
-       SELECT own.turn_id, s.id, s.tool_name, s.payload, s.created_at AS at, s.seq, NULL AS label, 0 AS via
+       SELECT own.turn_id, s.id, s.tool_name, s.payload, s.created_at AS at, s.seq, NULL AS label, 0 AS via,
+              own.root
        FROM own JOIN steps s ON s.id = own.step_id WHERE own.turn_id ${inSelected}`,
       { $ids: ids },
     ),
     ...rows<WriteRow>(
       `${cte}
-       SELECT d.turn_id, cs.id, cs.tool_name, cs.payload, cs.created_at AS at, cs.seq, d.label, 1 AS via
+       SELECT d.turn_id, cs.id, cs.tool_name, cs.payload, cs.created_at AS at, cs.seq, d.label, 1 AS via,
+              d.root
        FROM delegated d JOIN steps cs ON cs.id = d.step_id WHERE d.turn_id ${inSelected}`,
       { $ids: ids },
     ),
@@ -479,11 +493,12 @@ export function listConversationChangesPage(
     at: number
     duration: number
     changes: string
+    root: string | null
   }
   const cliRows = rows<CliRow>(
     `${cte}
      SELECT nodes.turn_id, nodes.step_id, nodes.node_id, nodes.label, nodes.at, nodes.duration,
-            json_extract(n.value, '$.fileChanges') AS changes
+            json_extract(n.value, '$.fileChanges') AS changes, nodes.root
      FROM nodes JOIN steps s ON s.id = nodes.step_id
      JOIN json_each(s.payload, '$.nodes') n ON n.key = nodes.node_id
      WHERE nodes.cli_writes > 0 AND nodes.turn_id ${inSelected}`,
@@ -503,7 +518,7 @@ export function listConversationChangesPage(
       id: row.id,
       toolName: row.tool_name ?? '',
       ...(payload.args ? { args: payload.args } : {}),
-      fileChanges: payload.outcome.fileChanges,
+      fileChanges: payload.outcome.fileChanges.map((change) => underRoot(row.root, change)),
       via: row.via ? { name: row.label ?? '' } : null,
     })
   }
@@ -512,7 +527,9 @@ export function listConversationChangesPage(
     push(row.turn_id, row.at + row.duration, Number.MAX_SAFE_INTEGER, {
       id: `${row.step_id}:${row.node_id}`,
       toolName: 'cli',
-      fileChanges: readJson<FileChange[]>(row.changes, [], 'steps.payload'),
+      fileChanges: readJson<FileChange[]>(row.changes, [], 'steps.payload').map((change) =>
+        underRoot(row.root, change),
+      ),
       via: { name: row.label ?? '' },
     })
   }
@@ -529,6 +546,17 @@ export function listConversationChangesPage(
     })),
     totals,
     nextCursor: hasMore ? (selected.at(-1)?.id as MessageId) : null,
+  }
+}
+
+/** 写入方的根目录（`root`）为工作树时，把相对路径换为该工作树中的绝对路径；工作区之外的写入本身已是绝对路径。 */
+function underRoot(root: string | null, change: FileChange): FileChange {
+  if (root === null) return change
+  const at = (path: string) => (isAbsolute(path) ? path : join(root, path))
+  return {
+    ...change,
+    path: at(change.path),
+    ...(change.renamedFrom ? { renamedFrom: at(change.renamedFrom) } : {}),
   }
 }
 

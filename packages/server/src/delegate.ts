@@ -14,13 +14,18 @@
  *
  * **子 agent 的 id 即其子会话 id。** 三个种类共用一个 id 空间：角色与临时子 agent 的子会话有正文；
  * 外部 CLI 的会话记录只有元数据与外部会话句柄（`externalSession`），正文保存在 CLI 一侧。
+ *
+ * **子 agent 在其子会话的根目录中执行**（store 的 `workspaceOf`）：项目根目录，或新建时指定 `isolation: 'worktree'`
+ * 而建立的独立工作树（`worktree/worktree.ts`）。三个种类相同，续接时仍取同一目录。
  */
 
+import { existsSync } from 'node:fs'
 import type { DelegatePort, SubagentHandoff, SubagentSummary } from '@qywork/agent'
 import { applySpecOverride, lookupModel, type TokenDensity } from '@qywork/ai'
 import {
   type Conversation,
   type ConversationId,
+  type ConversationWorktree,
   type DispatchUsage,
   type EffortLevel,
   type FileChange,
@@ -28,12 +33,14 @@ import {
   foldWorkflow,
   log,
   type NodeState,
+  newConversationId,
   type RunId,
   type StepId,
   type StopReason,
   SUBAGENT_KIND_LABEL,
   SUBAGENT_NODE_ID,
   type SubagentKind,
+  type SubagentSpec,
   type SubagentTarget,
   targetLabel,
   type WorkflowCheckpointNode,
@@ -60,6 +67,7 @@ import {
   setConversationExternalSession,
   setConversationTitle,
   setStepNodeState,
+  workspaceOf,
 } from '@qywork/store'
 import {
   type AdvanceResult,
@@ -85,6 +93,7 @@ import {
   resolveModel as resolveMemberModel,
   runBuiltinMember,
 } from './team-run.ts'
+import { createWorktree, worktreeDir, worktreeReport } from './worktree/worktree.ts'
 
 /** 任务派发只使用装配的三项基础依赖（账本、正文库、配置）与两张服务级表，不涉及 WebSocket。 */
 type DelegateDeps = Omit<CommandDeps, 'ws'>
@@ -100,6 +109,8 @@ const tempRole = (name: string): Role => ({ id: 'temp', name, description: '', s
 
 interface Resolved {
   conversation: Conversation
+  /** 子会话的工作区根目录（`workspaceOf`）：项目根目录，或该子 agent 的工作树中的目录。 */
+  root: string
   /** 内置子 agent 的运行约束；外部 CLI 为 null。 */
   role: Role | null
   cli: CliAgent | null
@@ -183,6 +194,10 @@ export async function listSubagents(
 
 export function makeDelegate(ctx: {
   deps: DelegateDeps
+  /**
+   * 发起派发的会话所在的项目根目录：角色库、交接核对与新建工作树所在的仓库以它为准。
+   * 子 agent 不一定在此执行：它在其子会话的根目录中执行（`Resolved.root`）。
+   */
   workspaceRoot: string
   /** 发起派发的会话。子 agent 均归属于该会话，进度事件也发送给它。 */
   conversationId: ConversationId
@@ -197,13 +212,19 @@ export function makeDelegate(ctx: {
   const { deps, workspaceRoot, conversationId, deliver } = ctx
 
   /**
-   * 本轮各次外部 CLI 已报告的工作区相对路径。一个 `makeDelegate` 对应一个
+   * 本轮各次外部 CLI 已报告的相对路径，按 CLI 执行的根目录分开。一个 `makeDelegate` 对应一个
    * `Session`，即一轮（`run-control.ts` 为每条消息新建）。
    *
    * 观察器用它对账：删除整个目录时，递归 watch 只给出该目录的一条事件，目录中的文件
    * 在两个来源中均不可见；不对账时这些文件停留在最后一次观察到的状态。
+   * 不要合并为一个集合：在工作树中执行的 CLI 报告的路径相对于该工作树，按项目根目录对账时被判为已删除。
    */
-  const reported = new Set<string>()
+  const reported = new Map<string, Set<string>>()
+  const reportedIn = (root: string): Set<string> => {
+    const known = reported.get(root) ?? new Set<string>()
+    reported.set(root, known)
+    return known
+  }
 
   /**
    * 角色与团队规则**每次直接读取文件**，不经由 `acquireExtensions`。
@@ -275,8 +296,8 @@ export function makeDelegate(ctx: {
    * 解析派发目标。已有子 agent 按 id 取得，并校验其属于本会话；新建时立即写入一条会话记录，
    * id 随即固定，进度事件与图卡片在子 agent 开始运行之前即可取得入口。
    *
-   * 角色库与 CLI 清单在开头一次读取，其后全部同步执行：停止只需在读取之后检查一次，
-   * 检查通过之后不再有 await，停止无法插入到改名、新建子会话与登记之间。
+   * 角色库与 CLI 清单在开头一次读取，读取之后与交接核对之后各检查一次停止。建立工作树（`isolate`）之后不再检查：
+   * 工作树已经建立，会话行随即写入，不留下没有会话的工作树；其间的停止由 `start` 在解析之后判定，写为中断。
    */
   const resolveTarget = async (
     target: SubagentTarget,
@@ -301,7 +322,7 @@ export function makeDelegate(ctx: {
     }
     /** 在改名或新建子会话之前完成交接核对，随后重新检查中止信号，避免越界或中途停止留下空子会话。 */
     const checkHandoff = async (spec: {
-      workspaceId: string
+      root: string
       provider: string
       model: string
       title: string
@@ -317,7 +338,7 @@ export function makeDelegate(ctx: {
         workspaceRoot,
         parent,
         target: {
-          workspaceId: spec.workspaceId,
+          root: spec.root,
           provider: spec.provider,
           model: spec.model,
           title: spec.title,
@@ -339,6 +360,29 @@ export function makeDelegate(ctx: {
       const joined = parts.filter((s): s is string => Boolean(s)).join('；')
       return joined ? { note: joined } : {}
     }
+    /**
+     * 新建子 agent 的目录。指定 `isolation: 'worktree'` 时建立工作树，目录与分支以预分配的子会话 id 命名，
+     * 会话行在其后写入：无法建立时返回原因，不留下空子会话。`planned` 是交接核对所用的根目录，在建立之前即可确定。
+     */
+    const isolate = (spec: SubagentSpec) => {
+      const id = newConversationId()
+      const isolated = spec.isolation === 'worktree'
+      return {
+        planned: isolated ? worktreeDir(parent.workspaceId, id) : workspaceRoot,
+        build: async (): Promise<
+          { id: ConversationId; root: string; worktree?: ConversationWorktree } | { error: string }
+        > => {
+          if (!isolated) return { id, root: workspaceRoot }
+          const tree = await createWorktree({
+            projectRoot: workspaceRoot,
+            workspaceId: parent.workspaceId,
+            id,
+            config: deps.config,
+          })
+          return 'error' in tree ? tree : { id, root: tree.root, worktree: tree }
+        },
+      }
+    }
 
     if ('subagent' in target) {
       if (model || provider) {
@@ -348,6 +392,12 @@ export function makeDelegate(ctx: {
       if (!child || child.parentConversationId !== conversationId) {
         return { error: `本会话中没有子 agent ${target.subagent}` }
       }
+      const root = workspaceOf(deps.store, child.id)?.rootPath
+      if (!root) return { error: `子 agent ${child.title} 未找到对应的项目目录` }
+      // 工作树由派发它的会话自行删除；删除之后无法在原目录中续接，不改到项目目录中执行。
+      if (child.worktree && !existsSync(root)) {
+        return { error: `子 agent ${child.title} 的工作树 ${root} 已不存在，无法续接` }
+      }
       if (child.source === 'cli') {
         if (!cliDispatchable()) return { error: CLI_DENIED }
         const cli = child.sourceRef ? findDetected(child.sourceRef) : null
@@ -355,7 +405,7 @@ export function makeDelegate(ctx: {
         const effort = cliEffortOf(cli)
         if ('error' in effort) return effort
         const checked = await checkHandoff({
-          workspaceId: child.workspaceId,
+          root,
           provider: child.provider,
           model: child.model,
           title: target.name ?? child.title,
@@ -378,6 +428,7 @@ export function makeDelegate(ctx: {
         if ('error' in history) return history
         return {
           conversation: retitle(child, target.name),
+          root,
           role: null,
           cli,
           created: false,
@@ -390,7 +441,7 @@ export function makeDelegate(ctx: {
       const effort = effortOf({ provider: child.provider, model: child.model }, found ?? null)
       if ('error' in effort) return effort
       const checked = await checkHandoff({
-        workspaceId: child.workspaceId,
+        root,
         provider: child.provider,
         model: child.model,
         title: target.name ?? child.title,
@@ -403,6 +454,7 @@ export function makeDelegate(ctx: {
       const conversation = retitle(child, target.name)
       const base = {
         conversation,
+        root,
         cli: null,
         created: false,
         ...effort,
@@ -435,8 +487,9 @@ export function makeDelegate(ctx: {
       const effort = cliEffortOf(cli)
       if ('error' in effort) return effort
       const title = target.name ?? `${cli.vendor} ${cli.id}`
+      const place = isolate(target)
       const checked = await checkHandoff({
-        workspaceId: parent.workspaceId,
+        root: place.planned,
         provider: 'cli',
         model: cli.id,
         title,
@@ -446,7 +499,10 @@ export function makeDelegate(ctx: {
         cli,
       })
       if ('error' in checked) return checked
+      const built = await place.build()
+      if ('error' in built) return built
       const conversation = createConversation(deps.store, {
+        id: built.id,
         workspaceId: parent.workspaceId,
         provider: 'cli',
         model: cli.id,
@@ -454,9 +510,11 @@ export function makeDelegate(ctx: {
         source: 'cli',
         sourceRef: cli.id,
         parentConversationId: conversationId,
+        ...(built.worktree ? { worktree: built.worktree } : {}),
       })
       return {
         conversation,
+        root: built.root,
         role: null,
         cli,
         created: true,
@@ -481,8 +539,9 @@ export function makeDelegate(ctx: {
     const effort = effortOf(active, role)
     if ('error' in effort) return effort
     const title = target.name ?? role.name
+    const place = isolate(target)
     const checked = await checkHandoff({
-      workspaceId: parent.workspaceId,
+      root: place.planned,
       provider: active.provider,
       model: active.model,
       title,
@@ -492,7 +551,10 @@ export function makeDelegate(ctx: {
       cli: null,
     })
     if ('error' in checked) return checked
+    const built = await place.build()
+    if ('error' in built) return built
     const conversation = createConversation(deps.store, {
+      id: built.id,
       workspaceId: parent.workspaceId,
       provider: active.provider,
       model: active.model,
@@ -500,9 +562,11 @@ export function makeDelegate(ctx: {
       source: target.kind,
       ...(target.kind === 'role' ? { sourceRef: role.id } : {}),
       parentConversationId: conversationId,
+      ...(built.worktree ? { worktree: built.worktree } : {}),
     })
     return {
       conversation,
+      root: built.root,
       role,
       cli: null,
       created: true,
@@ -765,9 +829,14 @@ export function makeDelegate(ctx: {
     controller: AbortController,
   ): Promise<Outcome> => {
     const { signal } = controller
-    const { conversation, role, cli } = resolved
+    const { conversation, root, role, cli } = resolved
     const notes: string[] = resolved.note ? [resolved.note] : []
     const nodeId = at.nodeId ?? SUBAGENT_NODE_ID
+    // 在工作树中执行的子 agent 每次执行结束后报告分支与相对起点的改动，随回执交给父会话决定是否合并。
+    const reportWorktree = async () => {
+      if (conversation.worktree)
+        notes.push(await worktreeReport(conversation.worktree, deps.config))
+    }
     try {
       deps.subagents.add(conversationId, conversation.id, {
         name: conversation.title,
@@ -788,13 +857,14 @@ export function makeDelegate(ctx: {
         const stepId = at.stepId
         // 必须先打开观察窗口再启动进程：窗口起点之前写入的文件无法判定为该 CLI 新建。
         // 无法启动时关闭窗口：不关闭则该窗口始终排在最前，此后的窗口无法收到任何事件。
-        const changeWindow = openChangeWindow(workspaceRoot, {
-          reported,
+        const reportedHere = reportedIn(root)
+        const changeWindow = openChangeWindow(root, {
+          reported: reportedHere,
           env: gitEnv(deps.config),
         })
         const r = await runCli(cli, {
           prompt: task,
-          workspaceRoot,
+          workspaceRoot: root,
           signal,
           ...(conversation.externalSession && cli.resumeArgs
             ? { resume: conversation.externalSession }
@@ -825,8 +895,8 @@ export function makeDelegate(ctx: {
         })
         const watched = await changeWindow.close()
         for (const c of watched.changes) {
-          if (c.changeType === 'deleted') reported.delete(c.path)
-          else reported.add(c.path)
+          if (c.changeType === 'deleted') reportedHere.delete(c.path)
+          else reportedHere.add(c.path)
         }
         // 观察范围不完整时必须告知模型：不说明时，观察遗漏与确实没有改动无法区分。
         if (watched.incomplete) notes.push('工作区观察范围不完整，本次的文件改动清单可能有遗漏')
@@ -835,6 +905,7 @@ export function makeDelegate(ctx: {
         else if (!conversation.externalSession) {
           notes.push('该 CLI 未提供会话号，再次派发时只能根据本会话保存的派发记录交接')
         }
+        await reportWorktree()
         return {
           ok: r.ok,
           output: r.output,
@@ -856,12 +927,13 @@ export function makeDelegate(ctx: {
         },
         {
           deps,
-          workspaceRoot,
+          workspaceRoot: root,
           ...(rules.shared ? { shared: rules.shared } : {}),
           // 子会话的事件按**子会话自身的 id** 发布；图卡片的进度属于父会话，由上方的 `note` 发布。
           onEvent: (ev, cid) => deps.bus.publish(ev, cid),
         },
       )
+      await reportWorktree()
       return {
         ok: res.ok,
         output: res.output,
@@ -948,8 +1020,11 @@ export function makeDelegate(ctx: {
     const unread = missed.length
       ? `以下 ${missed.length} 条补充指令在子 agent 结束前未送达，需要时再次派发：\n${missed.map((m) => `- ${m}`).join('\n')}`
       : ''
+    // 执行中得知的事实（工作树的分支与改动、观察范围不完整）随回执返回，与图节点回执中的 `note` 相同。
     send(
-      [head(resolved, ok, error, outcome.usage), output, unread].filter(Boolean).join('\n'),
+      [head(resolved, ok, error, outcome.usage), output, outcome.note, unread]
+        .filter(Boolean)
+        .join('\n'),
       'subagent',
     )
   }

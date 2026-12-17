@@ -3,6 +3,7 @@ import type { NodeState } from './model.ts'
 import {
   CHECKPOINT_LABEL,
   foldWorkflow,
+  parseSubagentTarget,
   parseWorkflowCall,
   type WorkflowCallRecord,
   type WorkflowTransition,
@@ -328,6 +329,58 @@ describe('workflow 调用判别', () => {
         ],
       }),
     ).toEqual({ ok: false, error: '检查点 cp 不能填写 effort' })
+  })
+
+  /** `subagent` 工具与图节点经同一个 `parseSubagentTarget` 解析 isolation，只随新建的目标保留。 */
+  test('新建的目标保留 isolation；指向已有子 agent、检查点与词表之外的取值均拒绝', () => {
+    expect(parseSubagentTarget({ name: '甲', isolation: 'worktree' })).toEqual({
+      ok: true,
+      target: { kind: 'temp', name: '甲', isolation: 'worktree' },
+    })
+    expect(parseSubagentTarget({ role: 'coder', isolation: 'worktree' })).toEqual({
+      ok: true,
+      target: { kind: 'role', role: 'coder', isolation: 'worktree' },
+    })
+    expect(parseSubagentTarget({ cli: 'codex', isolation: 'worktree' })).toEqual({
+      ok: true,
+      target: { kind: 'cli', cli: 'codex', isolation: 'worktree' },
+    })
+    // strict wire 为未填写的字段补全 null：按未填写处理，不拒绝。
+    expect(parseSubagentTarget({ name: '甲', isolation: null })).toEqual({
+      ok: true,
+      target: { kind: 'temp', name: '甲' },
+    })
+    expect(parseSubagentTarget({ subagent: 'cv_1', isolation: 'worktree' })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('不能填写 isolation'),
+    })
+    expect(parseSubagentTarget({ name: '甲', isolation: 'copy' })).toEqual({
+      ok: false,
+      error: 'isolation 只能填写 worktree，当前为 copy',
+    })
+    const graph = parseWorkflowCall({
+      goal: '做完',
+      nodes: [
+        { id: 'a', name: '甲', task: '改', isolation: 'worktree' },
+        { id: 'b', name: '乙', task: '改', isolation: 'worktree' },
+        { id: 'cp', kind: 'checkpoint', needs: ['a', 'b'], isolation: null },
+      ],
+    })
+    if (!graph.ok || graph.call.kind !== 'start') throw new Error('应解析为首次派发')
+    expect(graph.call.nodes.map((n) => (n.kind === 'subagent' ? n.target : n.kind))).toEqual([
+      { kind: 'temp', name: '甲', isolation: 'worktree' },
+      { kind: 'temp', name: '乙', isolation: 'worktree' },
+      'checkpoint',
+    ])
+    expect(
+      parseWorkflowCall({
+        goal: '做完',
+        nodes: [
+          { id: 'a', name: '甲', task: '改' },
+          { id: 'cp', kind: 'checkpoint', needs: ['a'], isolation: 'worktree' },
+        ],
+      }),
+    ).toEqual({ ok: false, error: '检查点 cp 不能填写 isolation' })
   })
 
   test('approve 与 revise 的字段互斥', () => {

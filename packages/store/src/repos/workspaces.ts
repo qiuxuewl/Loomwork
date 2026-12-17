@@ -164,16 +164,21 @@ export function removeWorkspace(store: Store, id: WorkspaceId): boolean {
  *
  * 未查到时返回 `null`，调用方必须停止：回退到默认根目录等于让 A 项目的
  * 会话在 B 项目的目录中运行命令，而工具的路径约束正是以该根目录为边界。
+ *
+ * 在独立工作树中执行的子 agent 返回其工作树中的目录（`conversations.worktree_root`），`id` 与名称仍是所属项目：
+ * 不要改为返回项目的根目录，否则压缩、附件与续接按项目目录解析该子会话中的相对路径。
  */
 export function workspaceOf(store: Store, id: ConversationId): Workspace | null {
   const row = store.db
-    .query<WorkspaceRow, [string]>(
-      `SELECT w.* FROM conversations c
+    .query<WorkspaceRow & { worktree_root: string | null }, [string]>(
+      `SELECT w.*, c.worktree_root FROM conversations c
        JOIN workspaces w ON w.id = c.workspace_id
        WHERE c.id = ?`,
     )
     .get(id)
-  return row ? rowToWorkspace(row) : null
+  if (!row) return null
+  const workspace = rowToWorkspace(row)
+  return row.worktree_root === null ? workspace : { ...workspace, rootPath: row.worktree_root }
 }
 
 function rowToWorkspace(r: WorkspaceRow): Workspace {

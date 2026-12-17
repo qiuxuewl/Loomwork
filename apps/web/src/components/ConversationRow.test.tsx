@@ -46,6 +46,7 @@ const CONVERSATION: ConversationSummary = {
   sourceRef: null,
   externalSession: null,
   parentConversationId: null,
+  worktree: null,
   mode: 'auto',
   createdAt: 1,
   updatedAt: 2,

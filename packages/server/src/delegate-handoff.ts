@@ -5,7 +5,8 @@
  * 1. 仅限显式声明 `mode: 'continuation'` 的派发；不填写 `handoff` 时不共享任何父会话结论。
  * 2. 独立评审、审查、复核、盲评等任务禁止注入父会话结论，以维持独立视角。
  * 3. 仅限同模型内置子 agent（`provider` 与 `model` 均与当前父会话一致，排除外部 CLI 与其他模型）。
- * 4. 仅限同一工作区内的非凭证可读文件；先校验工作区与凭证边界，再检查存在性与磁盘版本，不泄露越界路径。
+ * 4. 仅限子 agent 与当前会话在同一根目录中执行（在独立工作树中执行的子 agent 不能接收交接），且只交接该目录内的
+ *    非凭证可读文件；先校验工作区与凭证边界，再检查存在性与磁盘版本，不泄露越界路径。
  * 5. 文件版本按磁盘实时哈希与父会话 `file_reads` 或声明版本比对：版本变化或无法核实时作废对应要点并要求重读；
  *    即使版本未变，也只表明磁盘未改，绝不写入子会话的 `file_reads`，不能把未变等同于子任务已掌握全文。
  */
@@ -42,9 +43,10 @@ export interface HandoffCheckInput {
   handoff: SubagentHandoff
   task: string
   workspaceRoot: string
-  parent: Pick<Conversation, 'workspaceId' | 'provider' | 'model'>
+  parent: Pick<Conversation, 'provider' | 'model'>
   target: {
-    workspaceId: string
+    /** 子 agent 执行的根目录。与 `workspaceRoot` 不同时拒绝：交接的文件版本按当前会话的目录核对，子 agent 读取的是另一份。 */
+    root: string
     provider: string
     model: string
     title: string
@@ -322,10 +324,11 @@ export async function prepareSubagentHandoff(input: HandoffCheckInput): Promise<
         `目标为 ${target.provider}/${target.model}），禁止向其他模型传递父结论；请移除 handoff 后重新派发。`,
     }
   }
-  if (target.workspaceId !== parent.workspaceId) {
+  if (target.root !== workspaceRoot) {
     return {
       ok: false,
-      error: '目标子 agent 不属于当前工作区，禁止跨工作区交接结论或文件。',
+      error:
+        '目标子 agent 与当前会话不在同一根目录中执行（不同项目或独立工作树），禁止跨工作区交接结论或文件；请移除 handoff 后重新派发。',
     }
   }
   if (

@@ -1,4 +1,4 @@
-/** 覆盖整树预分配、跨会话派发关系、工作流检查点、目标暂停与删除原树后的续接。 */
+/** 覆盖整树预分配、跨会话派发关系、子会话的工作树随副本保留、工作流检查点、目标暂停与删除原树后的续接。 */
 import { expect, test } from 'bun:test'
 import { type ConversationId, foldWorkflow, newConversationId } from '@qywork/core'
 import {
@@ -47,6 +47,7 @@ test('删除原树后按名称与新 id 续接子会话，并在分支批准原�
       parentConversationId: root.id,
       source: 'temp',
       title: '校对',
+      worktree: { root: '/worktrees/ws/cv_temp', base: 'a1b2c3' },
     })
     const cli = createConversation(s, {
       ...base,
@@ -192,6 +193,7 @@ test('删除原树后按名称与新 id 续接子会话，并在分支批准原�
     expect(children.find((c) => c.title === '校对')).toMatchObject({
       id: id(temp.id),
       source: 'temp',
+      worktree: { root: '/worktrees/ws/cv_temp', base: 'a1b2c3' },
     })
     expect(getConversation(s, id(cli.id))).toMatchObject({
       parentConversationId: id(temp.id),

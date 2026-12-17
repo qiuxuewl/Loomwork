@@ -66,6 +66,8 @@ export function forkConversation(
               parentConversationId: refs.require(source.parentConversationId!) as ConversationId,
               source: source.source,
               ...(source.sourceRef !== null ? { sourceRef: source.sourceRef } : {}),
+              // 副本在同一工作树中续接：其历史中的相对路径指向该工作树，改在项目目录中执行时这些路径指向另一份文件。
+              ...(source.worktree ? { worktree: source.worktree } : {}),
             }
           : {}),
       })

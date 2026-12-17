@@ -215,7 +215,10 @@ export async function runBuiltinMember(
   ctx: {
     // 不含 `ws`：任务派发端口（`delegate.ts`）在没有 WebSocket 的场景下也会调用此函数。
     deps: Omit<CommandDeps, 'ws'>
-    /** 父会话所在的项目目录。成员会话运行在同一根目录下：一轮编排不跨项目。 */
+    /**
+     * 成员会话的工作区根目录，即其子会话行对应的目录（store 的 `workspaceOf`）：父会话所在的项目目录，
+     * 或该子 agent 独立的工作树中的目录。文件工具、命令与画布都以它为根。
+     */
     workspaceRoot: string
     /** team.json 中追加给所有内置子 agent 的公共约束。 */
     shared?: string

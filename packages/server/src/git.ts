@@ -99,7 +99,8 @@ export async function runProgram(
   return { code: got.exitCode, out: got.stdout, err }
 }
 
-async function git(
+/** 以本进程的 git 环境（`gitEnv`）执行一条 git 命令。子 agent 的工作树（`worktree/worktree.ts`）同样经此执行。 */
+export async function git(
   cwd: string,
   args: string[],
   config: QyConfig,

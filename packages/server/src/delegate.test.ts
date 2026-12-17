@@ -3020,7 +3020,7 @@ describe('同模型有意接续显式交接与隔离边界', () => {
       workspaceRoot: dir,
       parent,
       target: {
-        workspaceId: parent.workspaceId,
+        root: dir,
         provider: parent.provider,
         model: parent.model,
         title: '续作实现',
@@ -3106,7 +3106,7 @@ describe('同模型有意接续显式交接与隔离边界', () => {
       workspaceRoot: dir,
       parent,
       target: {
-        workspaceId: parent.workspaceId,
+        root: dir,
         provider: parent.provider,
         model: parent.model,
         title: '续作实现',
@@ -3133,7 +3133,7 @@ describe('同模型有意接续显式交接与隔离边界', () => {
       workspaceRoot: dir,
       parent,
       target: {
-        workspaceId: 'ws_other',
+        root: join(dir, 'other-project'),
         provider: parent.provider,
         model: parent.model,
         title: '续作实现',

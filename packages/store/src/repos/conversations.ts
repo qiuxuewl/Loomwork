@@ -8,6 +8,7 @@ import {
   type Conversation,
   type ConversationId,
   type ConversationSummary,
+  type ConversationWorktree,
   newConversationId,
   type PermissionMode,
   type WorkspaceId,
@@ -43,6 +44,8 @@ export function createConversation(
     /** 派发任务创建子会话时必须提供：归属只能在创建时正确写入，事后无法从任何来源推导。 */
     parentConversationId?: ConversationId
     externalSession?: string
+    /** 在独立工作树中执行的子 agent：工作树须在写入会话行之前建立，目录名取预分配的 `id`。 */
+    worktree?: ConversationWorktree
     /** 顶层会话传入配置中的默认模式；子会话省略，它按顶层会话的模式运行。 */
     mode?: PermissionMode
   },
@@ -60,6 +63,7 @@ export function createConversation(
     sourceRef: input.sourceRef ?? null,
     parentConversationId: input.parentConversationId ?? null,
     externalSession: input.externalSession ?? null,
+    worktree: input.worktree ?? null,
     mode: input.mode ?? 'auto',
     createdAt: now,
     updatedAt: now,
@@ -67,8 +71,8 @@ export function createConversation(
   store.db
     .query(
       `INSERT INTO conversations
-       (id, workspace_id, title, provider, model, compaction_manifest, cache_generation, source, source_ref, parent_conversation_id, external_session, permission_mode, created_at, updated_at, read_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       (id, workspace_id, title, provider, model, compaction_manifest, cache_generation, source, source_ref, parent_conversation_id, external_session, worktree_root, worktree_base, permission_mode, created_at, updated_at, read_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     )
     .run(
       conv.id,
@@ -82,6 +86,8 @@ export function createConversation(
       conv.sourceRef,
       conv.parentConversationId,
       conv.externalSession,
+      conv.worktree?.root ?? null,
+      conv.worktree?.base ?? null,
       conv.mode,
       now,
       now,
@@ -491,6 +497,10 @@ function rowFields(r: ConversationRow): Omit<Conversation, 'compactionManifest'>
     sourceRef: r.source_ref,
     parentConversationId: r.parent_conversation_id,
     externalSession: r.external_session,
+    worktree:
+      r.worktree_root !== null && r.worktree_base !== null
+        ? { root: r.worktree_root, base: r.worktree_base }
+        : null,
     mode: r.permission_mode,
     createdAt: r.created_at,
     updatedAt: r.updated_at,

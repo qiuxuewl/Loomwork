@@ -20,6 +20,7 @@ export const workflowTool: ToolSpec = {
     '把两个及以上子 agent 的任务按任务图一次提交。依赖已满足的子 agent 节点全部同时开始执行，不限数量；' +
     '互相独立的工作项各建一个节点，不填 needs，放在同一批并共用一个 checkpoint；只有任务需要某个上游节点的产出时才在 needs 中列出它。' +
     'checkpoint 节点把上一批回执返回当前会话。' +
+    '并行的节点会修改同一批文件时，为这些节点填写 isolation 为 worktree，各自在独立的 git 工作树中执行，互不覆盖。' +
     '调用只派发此刻就绪的节点，派发后立即返回：每个节点执行完毕的回执、节点失败的回执、到达 checkpoint 的回执都会作为消息送到本会话，不要为了等待回执反复调用。' +
     '收到 checkpoint 回执后用同一 workflowId 对该 checkpoint approve（进入下一批）或 revise' +
     '（让指定的节点在其原有子会话中继续，只发送修订指令与最新上游产出），批准之后仍可 revise。' +
@@ -90,6 +91,15 @@ export const workflowTool: ToolSpec = {
                 '仅在用户指定模型时填写：按名称在可分配模型清单中确定对应的一行，逐字使用该行的 model 参数，并同时填写 provider。' +
                 '写在 task 正文中不生效，子 agent 不会自行切换模型。' +
                 '不填时使用当前会话的模型（角色指定了模型时使用角色的模型）；指向已有子 agent 或外部 CLI 的节点不接受',
+            },
+            isolation: {
+              type: 'string',
+              enum: ['worktree'],
+              description:
+                '填 worktree 时，该节点新建的子 agent 在项目 git 仓库的独立工作树中执行：以派发时的 HEAD 为起点新建分支，' +
+                '外部 CLI 同样在该目录中启动；项目目录不在 git 仓库中时该节点派发失败。revise 续接时沿用原目录；指向已有子 agent 的节点与 checkpoint 不接受。' +
+                '节点回执附分支名、工作树目录与相对起点的改动统计（含未提交的改动）。改动不会自动合并：由当前会话执行 git 命令完成，' +
+                '先在工作树中提交（git -C <工作树目录> add -A -- ":!.tmp"，git -C <工作树目录> commit），再在项目目录中执行 git merge <分支>。',
             },
             effort: {
               type: 'string',

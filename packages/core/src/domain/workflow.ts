@@ -10,11 +10,17 @@ import {
 
 export type WorkflowPhase = 'running' | 'waiting_review' | 'completed' | 'failed'
 
+/**
+ * 新建子 agent 的工作目录：`worktree` 表示在项目 git 仓库的独立工作树中执行，省略表示在项目根目录中执行。
+ * 只在新建时指定：续接已有子 agent 时沿用它创建时的目录。
+ */
+export type SubagentIsolation = 'worktree'
+
 /** 子 agent 的三种创建方式：定义来自角色库、定义写在本次调用中、外部 CLI。 */
 export type SubagentSpec =
-  | { kind: 'role'; role: string; name?: string }
-  | { kind: 'temp'; name: string }
-  | { kind: 'cli'; cli: string; name?: string }
+  | { kind: 'role'; role: string; name?: string; isolation?: SubagentIsolation }
+  | { kind: 'temp'; name: string; isolation?: SubagentIsolation }
+  | { kind: 'cli'; cli: string; name?: string; isolation?: SubagentIsolation }
 export type SubagentKind = SubagentSpec['kind']
 /** 三种种类的显示名称。提示词、回执文案与界面共用本词表，不另写第二份。 */
 export const SUBAGENT_KIND_LABEL: Record<SubagentKind, string> = {
@@ -174,12 +180,18 @@ export type SubagentTargetParse =
  * subagent 为本会话已有的子 agent，role 按角色新建，cli 派给外部 CLI，三者都没有而有 name 时新建临时子 agent。
  * 不要恢复单独的种类字段：它与这几个字段表达同一信息，两处不一致（填了 name 未填种类、种类与字段不符）只能报错。
  * 同时填写两种目标时无法确定种类，报错，不推测。
+ * `isolation` 只随新建的目标保留；指向已有子 agent 时报错：子 agent 的目录在创建时确定，续接不能更换。
  */
 export function parseSubagentTarget(raw: Record<string, unknown>): SubagentTargetParse {
   const role = wireText(raw.role)
   const name = wireText(raw.name)
   const cli = wireText(raw.cli)
   const subagent = wireText(raw.subagent)
+  const isolationText = wireText(raw.isolation)
+  if (isolationText && isolationText !== 'worktree') {
+    return { ok: false, error: `isolation 只能填写 worktree，当前为 ${isolationText}` }
+  }
+  const isolation = isolationText ? { isolation: 'worktree' as const } : {}
   const given = (
     [
       ['subagent', subagent],
@@ -193,10 +205,20 @@ export function parseSubagentTarget(raw: Record<string, unknown>): SubagentTarge
       error: `subagent、role、cli 只能填写一个，当前填写了 ${given.map(([key]) => key).join('、')}`,
     }
   }
-  if (subagent) return { ok: true, target: { subagent, ...(name ? { name } : {}) } }
-  if (role) return { ok: true, target: { kind: 'role', role, ...(name ? { name } : {}) } }
-  if (cli) return { ok: true, target: { kind: 'cli', cli, ...(name ? { name } : {}) } }
-  if (name) return { ok: true, target: { kind: 'temp', name } }
+  if (subagent) {
+    if (isolationText) {
+      return {
+        ok: false,
+        error: '续接已有子 agent 时沿用它创建时的目录，不能填写 isolation',
+      }
+    }
+    return { ok: true, target: { subagent, ...(name ? { name } : {}) } }
+  }
+  if (role)
+    return { ok: true, target: { kind: 'role', role, ...(name ? { name } : {}), ...isolation } }
+  if (cli)
+    return { ok: true, target: { kind: 'cli', cli, ...(name ? { name } : {}), ...isolation } }
+  if (name) return { ok: true, target: { kind: 'temp', name, ...isolation } }
   return {
     ok: false,
     error:
@@ -310,6 +332,7 @@ export function parseWorkflowCall(args: Record<string, unknown>): WorkflowParseR
           'provider',
           'model',
           'effort',
+          'isolation',
         ]) {
           if (!nullish(node[key])) return { ok: false, error: `检查点 ${id} 不能填写 ${key}` }
         }

@@ -73,6 +73,9 @@ export interface ConversationRow {
   completed_at: number | null
   /** NULL 表示未读（「标记为未读」写入 NULL）；判据见 `repos/conversations.ts` 的 `SUMMARY`。 */
   read_at: number | null
+  /** 在独立工作树中执行的子 agent 的工作区根目录；与 `worktree_base` 同时写入或同时为 NULL。 */
+  worktree_root: string | null
+  worktree_base: string | null
 }
 
 export interface MessageRow {
@@ -279,6 +282,8 @@ export const ROW_COLUMNS: Record<string, readonly string[]> = {
     'pinned_at',
     'completed_at',
     'read_at',
+    'worktree_root',
+    'worktree_base',
   ],
   messages: ['id', 'conversation_id', 'role', 'content', 'attachments', 'origin', 'created_at'],
   runs: [

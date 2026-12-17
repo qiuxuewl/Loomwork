@@ -257,12 +257,27 @@ export interface Conversation {
    */
   parentConversationId: ConversationId | null
   /**
+   * 在独立 git 工作树中执行的子 agent 的工作区根目录与起点；其余会话为 `null`，以所属项目的根目录执行。
+   * 创建子会话时写入，之后不再修改：续接时仍在同一目录中执行。根目录的唯一读取入口是 store 的 `workspaceOf`。
+   */
+  worktree: ConversationWorktree | null
+  /**
    * 该会话的权限模式，由输入区开关经 `conversation.setMode` 修改；配置中的 `mode` 只是新会话的默认值。
    * 子会话不读取本字段：按顶层会话的模式运行（store 的 `permissionModeOf`），子会话没有自己的开关。
    */
   mode: PermissionMode
   createdAt: number
   updatedAt: number
+}
+
+/**
+ * 子 agent 的独立工作树。分支名不在此保存：由 git 读取工作树当前所在的分支。
+ * `root` 是子会话的工作区根目录：项目位于仓库的子目录中时，它是工作树中对应的子目录。
+ * `base` 是派发时项目仓库 HEAD 的提交，回执中的改动统计以它为起点。
+ */
+export interface ConversationWorktree {
+  root: string
+  base: string
 }
 
 /**
