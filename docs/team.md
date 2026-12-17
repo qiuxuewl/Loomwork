@@ -7,11 +7,14 @@
 
 ## 子 Agent 与续接
 
-| 种类 | 作用 |
+| 填写的字段 | 作用 |
 |---|---|
-| `temp` | 临时子 Agent，无需预先定义角色，填写 `name` |
-| `role` | 使用项目中配置的角色，填写 `role` |
-| `cli` | 调用本机识别到的外部 Agent CLI，填写 `cli` |
+| 只填 `name` | 新建临时子 Agent，无需预先定义角色 |
+| `role` | 按项目中配置的角色新建 |
+| `cli` | 派给本机识别到的外部 Agent CLI |
+| `subagent` | 续接本会话已有的子 Agent |
+
+`role`、`cli`、`subagent` 只填其中一个。
 
 内置子 Agent 有自己的上下文，不会自动看见主会话全部内容；派发时应在 `task` 中给足背景。
 
@@ -19,7 +22,6 @@
 
 ```json
 {
-  "kind": "temp",
   "name": "代码审查",
   "task": "检查工作区本次改动，只报告问题，不修改文件"
 }
@@ -34,7 +36,7 @@
 }
 ```
 
-续接不再填写 `kind / role / name / cli`，也不重新指定模型。
+续接不再填写 `role / cli`，也不重新指定模型；填写 `name` 只改名称。
 主会话有未完成待办时，单个子任务还需用 `parentTodo` 关联对应待办；子任务完成不自动替主会话验收。
 
 ## 不同模型分工
@@ -54,10 +56,10 @@ Agent 根据任务生成 DAG，不需要提前在项目配置里写固定流程�
 {
   "goal": "分析并修复前后端接口不一致的问题",
   "nodes": [
-    { "id": "frontend", "kind": "temp", "name": "前端分析", "task": "分析前端接口调用，不修改文件" },
-    { "id": "backend", "kind": "temp", "name": "后端分析", "task": "分析后端接口实现，不修改文件" },
+    { "id": "frontend", "name": "前端分析", "task": "分析前端接口调用，不修改文件" },
+    { "id": "backend", "name": "后端分析", "task": "分析后端接口实现，不修改文件" },
     { "id": "review", "kind": "checkpoint", "label": "审查分析", "needs": ["frontend", "backend"] },
-    { "id": "fix", "kind": "temp", "name": "实施修改", "task": "根据上游分析修复并测试", "needs": ["review"] },
+    { "id": "fix", "name": "实施修改", "task": "根据上游分析修复并测试", "needs": ["review"] },
     { "id": "accept", "kind": "checkpoint", "label": "验收", "needs": ["fix"] }
   ]
 }
@@ -163,7 +165,6 @@ Loomwork 识别本机已安装、已接入的外部 Agent CLI；用户明确点�
 
 ```json
 {
-  "kind": "cli",
   "cli": "claude",
   "task": "复核当前改动，只报告发现的问题"
 }
