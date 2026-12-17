@@ -154,12 +154,8 @@ describe('全仓书面语', () => {
    * 时限 30 秒：全仓扫描是 CPU 密集的单个用例，空载约 1.2 秒，与其他测试文件并行运行时实测 6.5 至 15.6 秒，
    * 默认 5 秒的时限下间歇超时，失败信息与真正的命中无法区分。
    */
-  test(
-    '注释、非测试字符串与规则记忆文档中不出现口语、第一人称自述、拟人比喻、场景铺陈与外部出处',
-    () => {
-      const lines = scanAll().map((v) => `${v.file}:${v.line} ${v.kind}「${v.word}」 → ${v.hint}`)
-      expect(lines).toEqual([])
-    },
-    30_000,
-  )
+  test('注释、非测试字符串与规则记忆文档中不出现口语、第一人称自述、拟人比喻、场景铺陈与外部出处', () => {
+    const lines = scanAll().map((v) => `${v.file}:${v.line} ${v.kind}「${v.word}」 → ${v.hint}`)
+    expect(lines).toEqual([])
+  }, 30_000)
 })
