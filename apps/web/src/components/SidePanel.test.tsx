@@ -1531,6 +1531,64 @@ describe('看板按当前端实际具备的能力列出各行', () => {
     expect(labels).not.toContain('终端')
   })
 
+  /** Git 与输入框上方的分支标签同一条件：不是仓库时 `state.git` 为 null，不显示一个打开后为空的入口。 */
+  test('Git 只在项目位于分支上时列出；打开后显示 Git 页，再次打开不新开第二页', async () => {
+    const store = await import('../lib/store/index.ts')
+    const originalApi = store.client.api
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path,
+    ) => {
+      if (path === '/api/git/status') {
+        return {
+          status: { branch: 'main', push: null, files: [{ path: 'a.txt', kind: 'modified' }] },
+        }
+      }
+      if (path === '/api/git/pr') return { available: false }
+      return { nodes: [] }
+    }
+    restoreApi = () => {
+      ;(store.client as unknown as { api: typeof originalApi }).api = originalApi
+      store.setState('git', null)
+    }
+    store.setState('git', null)
+    store.setWorkspace({ id: 'ws_board_git', root: 'C:work', name: 'work' })
+    store.setSidePanel('files')
+
+    const { render } = await import('solid-js/web')
+    const { default: SidePanel } = await import('./SidePanel.tsx')
+    const host = document.createElement('div')
+    document.body.append(host)
+    dispose = render(() => <SidePanel />, host as unknown as HTMLElement)
+
+    const board = () => host.querySelector<HTMLButtonElement>('[aria-label="新开预览"]')!
+    const gitRow = () =>
+      [...host.querySelectorAll<HTMLButtonElement>('.board-item')].find(
+        (b) => b.querySelector('.board-label')?.textContent === 'Git',
+      )
+    board().click()
+    await waitFor(
+      () => host.querySelectorAll('.board-item').length > 0,
+      () => host.innerHTML,
+    )
+    expect(gitRow()).toBeUndefined()
+    board().click()
+
+    store.setState('git', { workspaceId: 'ws_board_git', branch: 'main' })
+    for (let i = 0; i < 2; i += 1) {
+      board().click()
+      await waitFor(
+        () => gitRow() !== undefined,
+        () => host.innerHTML,
+      )
+      gitRow()!.click()
+    }
+    await waitFor(
+      () => host.querySelector('.git-file-name')?.textContent === 'a.txt',
+      () => host.innerHTML,
+    )
+    expect(store.panelTabs().filter((t) => t.kind === 'git')).toHaveLength(1)
+  })
+
   /** 原始失败形状：新建浏览器页面失败后再次新建成功，「无法打开浏览器页面」的提示仍在。 */
   test('浏览器页面新建失败后再次新建成功：清除上一次的失败提示', async () => {
     const store = await import('../lib/store/index.ts')

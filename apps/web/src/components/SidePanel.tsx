@@ -11,6 +11,7 @@ import {
   isDesktopShell,
   openBrowserTab,
   openFileTab,
+  openGitTab,
   openPanelTab,
   openWorkbenchTab,
   type PanelTab,
@@ -33,6 +34,7 @@ import {
 import { createConfirm } from './confirm-target.tsx'
 import { HoldBoundary, HoldSwitch } from './HoldSwitch.tsx'
 import {
+  IconBranch,
   IconCanvas,
   IconExpand,
   IconFile,
@@ -72,6 +74,9 @@ const WorkbenchPanel = lazy(() => import('./WorkbenchPanel.tsx'))
 
 // 同样懒加载：运行页挂载后即请求两个接口，不打开它的用户不应为它承担首屏成本。
 const RunDetails = lazy(() => import('./RunDetails.tsx'))
+
+// Git 面板页：只在从看板打开时下载。
+const GitPanel = lazy(() => import('./git/GitPanel.tsx'))
 
 /**
  * 固定页签与各自的正文。键的书写顺序即页签栏上的顺序，也是优先级。
@@ -125,6 +130,7 @@ const TAB_VIEWS: {
   cli: (p) => <CliPanel id={p.tab.id} />,
   canvas: (p) => <CanvasPanel path={p.tab.path} active={activePanelTab() === p.tab.id} />,
   plugin: (p) => <WorkbenchPanel workbench={p.tab.workbench} />,
+  git: (p) => <GitPanel visible={p.visible} />,
   file: (p) => <FileTab path={p.tab.path} />,
 }
 
@@ -150,7 +156,7 @@ const [officePick, setOfficePick] = createSignal<OfficeFormat | null>(null)
  * 桌面外壳的宿主承载（Windows 嵌入面板，macOS 与 Linux 显示在浏览器的独立窗口中），
  * 宿主连接后才可用，其他端经服务端远程查看；宿主未连接时其他端改用 HTTP 网页预览（iframe，只读）。无限画布打开与左栏共用的画布检索面板；
  * Word、PPT 与 Excel 打开工作区文件选择框（只列出 `packages/server/src/files.ts` 的 `classify` 归入 docx、pptx
- * 或 xlsx 格式的文件），选中后新开文件预览页。
+ * 或 xlsx 格式的文件），选中后新开文件预览页。Git 与输入框上方的分支标签条件相同：项目是 git 仓库且位于分支上时才显示。
  */
 const PREVIEW_SOURCES: {
   key: string
@@ -205,6 +211,13 @@ const PREVIEW_SOURCES: {
     label: '无限画布',
     icon: IconCanvas,
     open: () => setCanvasPickerOpen(true),
+  },
+  {
+    key: 'git',
+    label: 'Git',
+    icon: IconBranch,
+    show: () => Boolean(state.git?.branch),
+    open: openGitTab,
   },
 ]
 

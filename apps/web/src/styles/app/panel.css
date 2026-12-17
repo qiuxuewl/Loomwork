@@ -449,6 +449,187 @@ button.overview-row:hover {
   }
 }
 
+/* ── Git ──
+   分支与刷新、未提交的改动、提交与推送、PR 四组纵向排列，整页滚动；外边距与概要页相同，切换页签时左边缘不移动。 */
+.git-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  padding: var(--s-1) 6px var(--s-3);
+}
+.git-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 28px;
+  padding: 0 2px;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+.git-branch {
+  flex: 1 1 auto;
+}
+.git-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+/* 组标题与概要页的组标题同一字号、字重与颜色。 */
+.git-section-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 24px;
+  padding: 0 2px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.git-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.git-file {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 1px 2px;
+  border-radius: var(--r-xs);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.git-file:hover,
+.git-file.open {
+  background: var(--bg-hover);
+}
+.git-file-name {
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.git-file:hover .git-file-name,
+.git-file.open .git-file-name {
+  color: var(--text-primary);
+}
+/* 改动类别固定在行尾，不收缩。 */
+.git-kind {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+.git-kind.conflicted {
+  color: var(--danger);
+}
+/* 单个文件的差异。自带一条完整规则，不与会话流与变更页的差异框共用选择器（理由见 `.change-body`）。
+   高度设上限，超出时自身滚动：新文件的全部内容可达数千行。 */
+.git-diff {
+  margin: 2px 0 4px;
+  padding: 4px var(--s-2);
+  max-height: 320px;
+  overflow: auto;
+  border-radius: var(--r-xs);
+  background: var(--content-inset);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* 每行一个块：空行同样占一行高度。 */
+.git-diff > span {
+  display: block;
+  min-height: 1.5em;
+}
+.git-diff > .add {
+  color: var(--success);
+  background: var(--diff-add-bg);
+}
+.git-diff > .del {
+  color: var(--danger);
+  background: var(--diff-del-bg);
+}
+.git-diff > .hunk,
+.git-diff > .meta {
+  color: var(--text-tertiary);
+}
+.git-message,
+.git-input {
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-xs);
+  background: var(--bg-app);
+  font-size: var(--fs-sm);
+}
+.git-message {
+  resize: vertical;
+}
+.git-actions {
+  display: flex;
+  gap: var(--s-2);
+}
+/* git 与 gh 的原始输出可有多行，保留换行；高度设上限，超出时自身滚动。 */
+.git-error {
+  max-height: 160px;
+  overflow: auto;
+  color: var(--danger);
+  font-size: var(--fs-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.git-pr-title {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 0 2px;
+  font-size: var(--fs-sm);
+}
+.git-pr-state {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+.git-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.git-check {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+}
+.git-check-state {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.git-check-state.pass {
+  color: var(--success);
+}
+.git-check-state.fail {
+  color: var(--danger);
+}
+
 /* ── 终端 ──
    底色与前景由 xterm 按主题设置（见 TerminalPanel 的 applyTheme），此处只负责
    填满空间与滚动。不要在此处写 background：否则形成第二处主题来源，

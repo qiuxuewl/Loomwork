@@ -637,8 +637,10 @@ sidecar 这一步拦截的是只在打包时才暴露的失败（例如 Bun 升�
   shell 一侧按写入目标判定，只读取工作区外文件、写入工作区内的命令不拒绝。
   模型工具的读写范围与 shell 一侧相同（`WorkspaceRoots.commandScope`）；服务端直接传入工作区路径的调用
   （画布文件、界面中的文件操作、插件）读写仍限于根目录。其中经远程访问到达的请求拒绝凭证文件
-  （`WorkspaceRoots.denyCredentialFiles`，由 `ApiDeps.caller` 决定），画布导入与 MCP 导入按绝对路径读取的文件同样如此，
+  （`WorkspaceRoots.denyCredentialFiles`，由 `ApiDeps.caller` 决定），画布导入与 MCP 导入按绝对路径读取的文件、
+  Git 面板查看差异与提交的文件（`api/git.ts`）同样如此，
   判定是同一个 `mentionsCredentialFile`：否则设备把全局数据目录添加为项目，即可经文件接口读取明文 key。
+  Git 面板的提交、推送与创建 PR 不限于本机界面：设备经会话同样可以执行它们，`auto` 下 `git push` 不被拒绝。
   本机界面的请求不拒绝：用户预览、删除项目中的 `.npmrc` 照常。
   读取两侧都不限于根目录，凭证文件除外：两侧调用同一个 `mentionsCredentialFile`
   （`packages/agent/src/paths/credentials.ts`），shell 按命令全文判定，并把各路径词按当前目录解析、展开为真实路径后再判定，

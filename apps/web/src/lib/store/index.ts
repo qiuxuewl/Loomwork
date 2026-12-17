@@ -312,6 +312,7 @@ export {
   openCliTab,
   openConversationTab,
   openFile,
+  openGitTab,
   openPanel,
   openPanelTab,
   openPreviewTab,

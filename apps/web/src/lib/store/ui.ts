@@ -52,6 +52,8 @@ export type PanelView = 'todos' | 'files' | 'changes' | 'runs'
  *
  * `plugin` 是插件提供的工作台，每页对应一个工作台（`workbench`），从看板或 `open_in_panel` 打开。
  *
+ * `git` 是 Git 面板（未提交的改动、提交、推送与 PR），每个项目至多一页，从看板打开（`openGitTab`）。
+ *
  * 后三种是各客户端共享的页签（`SHARED_KINDS`）：清单的权威在电脑上（服务端，`panel.tabs` 推送），本层的记录是其投影
  * （`syncSharedTabs`），打开与关闭经 `panel-share.ts` 通知服务端。
  */
@@ -64,6 +66,7 @@ export type PanelTabKind =
   | 'canvas'
   | 'file'
   | 'plugin'
+  | 'git'
 
 interface PanelTabBase {
   id: string
@@ -93,7 +96,7 @@ interface PanelTabBase {
  */
 export type PanelTab = PanelTabBase &
   (
-    | { kind: 'terminal' | 'conversation' | 'cli' }
+    | { kind: 'terminal' | 'conversation' | 'cli' | 'git' }
     | {
         kind: 'browser'
         /**
@@ -587,6 +590,22 @@ export function openConversationTab(conversationId: string, title: string): void
     tabs: cur.tabs.some((t) => t.id === id)
       ? cur.tabs
       : [...cur.tabs, { id, kind: 'conversation', title, createdSeq: nextLocalSeq() }],
+    page: { tab: id },
+  }))
+}
+
+/**
+ * 打开 Git 面板页。每个项目只有一页：再次打开时切换到已有页，理由同 `openConversationTab`。
+ * 页的内容在每次显示时从服务端重新读取，应用重启后恢复的页同样如此。
+ */
+export function openGitTab(): void {
+  const wsId = workspace()?.id
+  if (!wsId) return
+  const id = 'git'
+  updatePanel(wsId, (cur) => ({
+    tabs: cur.tabs.some((t) => t.id === id)
+      ? cur.tabs
+      : [...cur.tabs, { id, kind: 'git', title: 'Git', createdSeq: nextLocalSeq() }],
     page: { tab: id },
   }))
 }
