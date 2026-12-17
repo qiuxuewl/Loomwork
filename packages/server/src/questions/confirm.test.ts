@@ -31,7 +31,7 @@ import {
 import { MEDIA_TOOLS, registerToolCatalog } from '@qywork/tools'
 import { EventBus } from '../bus.ts'
 import { handleCommand } from '../commands.ts'
-import { startRun } from '../run-control.ts'
+import { startRun, submitMessage } from '../run-control.ts'
 import { RunManager } from '../runs.ts'
 import { SubagentRegistry } from '../subagents.ts'
 import { QuestionTable } from './table.ts'
@@ -248,6 +248,41 @@ describe('自动审批下的逐次确认', () => {
     expect(questions.pendingPermission(cv)).toBeNull()
     // 允许只作用于这一次：会话仍为自动审批。
     expect(getConversation(store, cv)?.mode).toBe('auto')
+  }, 60_000)
+
+  /** 原始失败形状：后台命令被允许一次后进程常驻，此后经 background_command 写入的命令不再裁决。 */
+  test('以 background 启动的被拒命令不询问，按规则拒绝', async () => {
+    const cv = conversation()
+    const { command, target } = homeWrite(`background-${crypto.randomUUID()}.txt`)
+    script = [
+      callTurn('call_w', 'run_command', { command, background: true }),
+      textTurn('已标为受阻。'),
+    ]
+    void startRun(cv, '写一个文件', undefined, deps())
+    const end = await finished(cv)
+    expect(end.status).toBe('done')
+    expect(seen('tool.permission', cv)).toEqual([])
+    expect(existsSync(target)).toBe(false)
+    const tool = seen('tool.finished', cv).at(-1)!
+    expect(tool.outcome).toMatchObject({ executed: false, errorKind: 'permission_denied' })
+  }, 60_000)
+
+  /** 原始失败形状：定时任务触发的一轮等待无人作答的确认，该轮不结束，此后的每次触发都因会话忙碌被跳过。 */
+  test('定时任务触发的一轮不询问：被拒命令按规则拒绝，该轮照常结束', async () => {
+    const cv = conversation()
+    const { command, target } = homeWrite(`unattended-${crypto.randomUUID()}.txt`)
+    script = [callTurn('call_w', 'run_command', { command }), textTurn('已标为受阻。')]
+    await submitMessage(
+      cv,
+      { id: crypto.randomUUID(), content: '写一个文件', steer: false, unattended: true },
+      deps(),
+    )
+    const end = await finished(cv)
+    expect(end.status).toBe('done')
+    expect(seen('tool.permission', cv)).toEqual([])
+    expect(existsSync(target)).toBe(false)
+    const tool = seen('tool.finished', cv).at(-1)!
+    expect(tool.outcome).toMatchObject({ executed: false, errorKind: 'permission_denied' })
   }, 60_000)
 
   test('用户拒绝：命令未执行，模型收到用户拒绝的结果', async () => {

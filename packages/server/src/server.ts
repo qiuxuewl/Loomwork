@@ -524,7 +524,7 @@ export function serve(opts: ServeOptions) {
     }
     return submitMessage(
       claim.conversationId,
-      { id: crypto.randomUUID(), content: claim.schedule.prompt, steer: false },
+      { id: crypto.randomUUID(), content: claim.schedule.prompt, steer: false, unattended: true },
       sessionDeps,
     )
   }

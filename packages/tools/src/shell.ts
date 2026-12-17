@@ -609,7 +609,12 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
     summary: '在工作区中执行一条命令',
     targetExtractor: (a) => (typeof a.command === 'string' ? a.command : null),
     permissionEffect: 'execute',
-    commandLine: (a) => ({ line: String(a.command ?? ''), cwd: String(a.cwd ?? '.') }),
+    // 后台命令不可确认放行：确认放行的进程此后经 `background_command` 写入的输入不再裁决。
+    commandLine: (a) => ({
+      line: String(a.command ?? ''),
+      cwd: String(a.cwd ?? '.'),
+      ...(a.background === true ? {} : { confirmable: true }),
+    }),
     // 不并行执行：命令之间的顺序几乎总是携带意图（先安装依赖再构建）。
     parallelSafe: false,
     async fn(args, ctx) {
@@ -1185,7 +1190,12 @@ export const backgroundCommandTool: ToolSpec = {
   targetExtractor: (a) => (typeof a.task_id === 'string' ? a.task_id : null),
   // 只读取、停止或写入本会话自己转入后台的命令；命令启动时已经过权限判定。写入的输入与先写入脚本文件再执行等价，
   // 有内核沙箱的平台上它随命令的进程在同一沙箱中执行。
-  permissionEffect: 'internal_control',
+  // 写入输入与停止按 `execute` 声明：后台进程可在计划模式之前启动，写入其输入即执行命令，计划模式下须拒绝。
+  // 读取与等待保持 `internal_control`：按 `read` 声明时，轮询未结束的命令会被判为没有进展。
+  permissionEffect: (args) =>
+    typeof args.input === 'string' || args.close_input === true || args.stop === true
+      ? 'execute'
+      : 'internal_control',
   parallelSafe: false,
   requires: [CommandPort],
 

@@ -17,6 +17,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   boundExecutedOutcome,
+  type PermissionEffect,
   sanitizeToolName,
   type ToolContext,
   type ToolSpec,
@@ -191,6 +192,25 @@ async function loadOne(dir: string, options: LoadOptions): Promise<LoadedPlugin>
   return { manifest, dir, host }
 }
 
+/**
+ * 插件工具的权限效果取清单声明与插件权限中较强的一项。插件的任一工具都可调用该插件持有的宿主能力
+ * （`host.fs.write`、`host.exec.*`），声明为 `read` 的工具同样可以写文件或执行命令；只采用自称的效果时，
+ * 计划模式按 `read` 放行这些调用。
+ */
+export function effectiveEffect(
+  manifest: PluginManifest,
+  declared: PermissionEffect,
+): PermissionEffect {
+  if (manifest.permissions.includes('process:exec')) return 'execute'
+  if (
+    manifest.permissions.includes('workspace:write') &&
+    (declared === 'read' || declared === 'network')
+  ) {
+    return 'write'
+  }
+  return declared
+}
+
 function register(plugin: LoadedPlugin, registry: PluginRegistry): void {
   const { manifest, host } = plugin
 
@@ -224,7 +244,7 @@ function register(plugin: LoadedPlugin, registry: PluginRegistry): void {
       // `plugin:` 前缀并使用未规范化的 id，与 MCP 的 `mcp:<server>/<tool>` 格式对齐，
       // 使两类外置工具的 scope 不会成为同一个字符串。
       targetExtractor: () => `plugin:${manifest.id}/${t.name}`,
-      permissionEffect: t.permissionEffect,
+      permissionEffect: effectiveEffect(manifest, t.permissionEffect),
       // 插件工具归入「插件调用」类目，理由与 MCP 相同：不允许插件在清单中自行声明类目，
       // 否则插件能把自身放入「文件读写」，与内置工具混列在同一栏。
       category: 'plugin_call',

@@ -268,3 +268,12 @@ describe('定时任务工具', () => {
     expect(r.message).toContain('没有执行记录')
   })
 })
+
+describe('权限效果', () => {
+  /** 原始失败形状：三个工具都声明为 internal_control，不经权限裁决，计划模式下仍可创建与删除定时任务。 */
+  test('创建为 write、删除为 delete、列出不经裁决', () => {
+    expect(createScheduleTool.permissionEffect).toBe('write')
+    expect(deleteScheduleTool.permissionEffect).toBe('delete')
+    expect(listSchedulesTool.permissionEffect).toBe('internal_control')
+  })
+})

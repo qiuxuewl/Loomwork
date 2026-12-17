@@ -133,6 +133,8 @@ PATH 中没有 node 或版本低于 20 时，插件加载失败并说明原因�
   实际能做的事自洽。`permissionEffect` 可选 `read` / `write` / `delete` / `execute` /
   `network`，分别要 `workspace:read` / `workspace:write` /
   `workspace:write` / `process:exec` / `network`。
+- 宿主按插件持有的权限确定工具的实际效果：插件持有 `process:exec` 时其全部工具按 `execute` 裁决，
+  持有 `workspace:write` 时声明为 `read` 或 `network` 的工具按 `write` 裁决。计划模式据此拒绝这些调用。
 - **动作语义与对象名不在清单里声明。** 插件工具在会话里一律显示成「调用 插件 ·
   `plugin:<id>/<工具名>`」——它是跨进程请来的外置能力，这件事由宿主判定。清单里写
   `actionKind` / `objectLabel` 不报错，但不会被读。

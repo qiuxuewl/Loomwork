@@ -266,6 +266,12 @@ export type PermissionVerdict =
 export interface CommandLine {
   line: string
   cwd: string
+  /**
+   * 规则拒绝时可由用户确认放行这一次调用。确认放行的是整次调用（`unrestrictedPaths`），
+   * 因此只有效果止于这条命令本身的调用声明为 true：写入 MCP 配置的调用会把服务持久记为已确认、
+   * 后台命令留下此后不再裁决的进程，二者不声明，被拒绝时按规则拒绝。
+   */
+  confirmable?: boolean
 }
 
 export type ToolFn = (args: Record<string, unknown>, ctx: ToolContext) => Promise<ToolOutcome>

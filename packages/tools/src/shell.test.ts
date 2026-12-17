@@ -1266,3 +1266,18 @@ describe('run_command 的 files', () => {
     expect(existsSync(join(root, 'ran.txt'))).toBe(false)
   }, 30_000)
 })
+
+describe('background_command 的权限效果', () => {
+  /** 原始失败形状：整个工具声明为 internal_control，计划模式下仍可向后台进程写入命令或停止进程。 */
+  test('写入输入、关闭输入与停止为 execute，读取与等待不经裁决', () => {
+    const effect = (args: Record<string, unknown>) =>
+      typeof backgroundCommandTool.permissionEffect === 'function'
+        ? backgroundCommandTool.permissionEffect(args)
+        : backgroundCommandTool.permissionEffect
+    expect(effect({ task_id: 'cmd_1', input: 'rm -rf x\n' })).toBe('execute')
+    expect(effect({ task_id: 'cmd_1', close_input: true })).toBe('execute')
+    expect(effect({ task_id: 'cmd_1', stop: true })).toBe('execute')
+    expect(effect({ task_id: 'cmd_1' })).toBe('internal_control')
+    expect(effect({ task_id: 'cmd_1', wait_seconds: 5 })).toBe('internal_control')
+  })
+})

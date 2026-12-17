@@ -1664,12 +1664,12 @@ describe('工具清单', () => {
   })
 
   /**
-   * 权限效果只有 `personalize`、`pet` 与 `square` 按参数区分（外观的读取为 read、修改为 write；
-   * 创作广场的列出为 network、发布与下架为 write，见 `resolvePermissionEffect`），
+   * 权限效果只有 `personalize`、`pet`、`square` 与 `background_command` 按参数区分（外观的读取为 read、修改为 write；
+   * 创作广场的列出为 network、发布与下架为 write；后台命令的写入输入与停止为 execute，见 `resolvePermissionEffect`），
    * 其余固定：该列是安全边界，不固定的工具须逐个列出。
    */
-  test('只有外观的两个工具与创作广场按参数区分权限效果，其余固定', async () => {
-    const byArgs = ['personalize', 'pet', 'square']
+  test('只有外观的两个工具、创作广场与后台命令按参数区分权限效果，其余固定', async () => {
+    const byArgs = ['personalize', 'pet', 'square', 'background_command']
     for (const row of await tools()) {
       if (row.permissionEffect === '不固定') expect(byArgs).toContain(row.name)
     }

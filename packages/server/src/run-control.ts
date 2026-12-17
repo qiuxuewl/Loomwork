@@ -112,6 +112,8 @@ function topLevelPorts(
   conversationId: ConversationId,
   runProvider: string | undefined,
   officePorts: Awaited<ReturnType<typeof officePortsOf>>,
+  /** 没有人在场作答的一轮（`FollowUp.unattended`）：不提供提问、权限确认与计划审批的端口。 */
+  unattended = false,
 ): Ports {
   // 子 agent 与后台命令的回执可能在本轮结束较长时间之后才到达，此时该 Session 已经 dispose：
   // 投递经由会话级路径，与用户发送消息使用同一个函数。
@@ -206,8 +208,8 @@ function topLevelPorts(
     provide(PersonalizationPort, personalizationPort(deps.bus)),
     provide(PetPort, petPort(deps.bus)),
     // 提问、权限确认与计划审批由界面作答，只交给顶层会话：成员会话（`team-run.ts`）没有面向用户的界面，
-    // 其中规则拒绝的命令照常拒绝。
-    ...(deps.questions?.portsFor(conversationId) ?? []),
+    // 其中规则拒绝的命令照常拒绝。定时任务触发的一轮同样不提供。
+    ...(unattended ? [] : (deps.questions?.portsFor(conversationId) ?? [])),
   ])
 }
 
@@ -273,6 +275,7 @@ export async function submitMessage(
     item.attachments,
     item.origin ? { kind: 'receipt', origin: item.origin } : undefined,
     item.viewing,
+    item.unattended,
   )
 }
 
@@ -296,6 +299,8 @@ export async function startRun(
   source?: RoundSource,
   /** 发送时界面右侧面板显示的工作区文件，写入本轮的上下文快照。 */
   viewing?: string,
+  /** 见 `FollowUp.unattended`。 */
+  unattended?: boolean,
 ): Promise<void> {
   /*
    * 占位与检查必须在同一个同步步骤中完成：只检查不占位时，此处到 `runs.register()`
@@ -445,7 +450,14 @@ export async function startRun(
         content: deps.content,
         workspaceRoot: ws.rootPath,
         signal: controller.signal,
-        ports: topLevelPorts(deps, ws, conversationId, runProvider, await officePortsOf(deps)),
+        ports: topLevelPorts(
+          deps,
+          ws,
+          conversationId,
+          runProvider,
+          await officePortsOf(deps),
+          unattended,
+        ),
         // 用户插入的消息在本会话的 step 边界注入；成员会话的队列由 `team-run.ts` 接入，只接收父会话派发的补充指令。
         followUps: (id) => deps.runs.takeSteered(id),
       })
@@ -615,6 +627,7 @@ function fireFollowUpRound(conversationId: ConversationId, deps: Omit<CommandDep
       item.attachments,
       item.origin ? { kind: 'receipt', origin: item.origin } : undefined,
       item.viewing,
+      item.unattended,
     )
   }, 0)
   return true

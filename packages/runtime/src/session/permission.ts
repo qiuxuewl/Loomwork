@@ -52,7 +52,8 @@ import type { SessionState } from './types.ts'
  *   能同时绕过路径约束与 SSRF 防护，由 `decideCommand` 以工具声明的工作目录裁决。
  *   是否裁决取决于调用是否声明了命令行，不按工具名判断。
  *
- * 规则拒绝的命令在有确认端口（`ConfirmPort`，只提供给顶层会话）时交由用户确认：允许时本次调用按 `full`
+ * 规则拒绝的命令在有确认端口（`ConfirmPort`，只提供给顶层会话）且命令行声明可确认（`CommandLine.confirmable`）时
+ * 交由用户确认：允许时本次调用按 `full`
  * 放行（带上 `unrestrictedPaths`，内核沙箱的写入限制与路径层随之放开，否则被允许的越界写入仍然失败），
  * 只作用于这一次调用；拒绝时以用户的回答拒绝。没有端口时按规则拒绝。
  */
@@ -94,7 +95,7 @@ export async function decide(
   if (d.kind === 'allow') return { allowed: true }
 
   const port = session.ports.get(ConfirmPort)
-  if (port && call.stepId) {
+  if (port && call.stepId && call.command.confirmable === true) {
     const reply = await port.confirm(
       { stepId: call.stepId, request: { reason: d.reason, command: line } },
       session.opts.signal,

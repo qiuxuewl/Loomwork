@@ -4,10 +4,13 @@
  * 插件是第三方代码，返回值可能是任意形状，因此必须在信任边界上归一化。
  * 归一化后的消息是用户与插件作者唯一能取得的信息，
  * 其表述是否清楚直接决定排查出错插件所需的时间。
+ *
+ * 另覆盖插件工具的权限效果（`effectiveEffect`）：取清单声明与插件权限中较强的一项。
  */
 
 import { describe, expect, test } from 'bun:test'
-import { normalizeOutcome } from './loader.ts'
+import type { PluginManifest } from '@qywork/core'
+import { effectiveEffect, normalizeOutcome } from './loader.ts'
 
 describe('拒绝时说明原因', () => {
   /**
@@ -78,5 +81,20 @@ describe('成功路径', () => {
   test('data 只在为对象时保留', () => {
     expect(normalizeOutcome({ status: 'success', data: { a: 1 } }, 't').data).toEqual({ a: 1 })
     expect(normalizeOutcome({ status: 'success', data: '不是对象' }, 't').data).toBeUndefined()
+  })
+})
+
+describe('插件工具的权限效果', () => {
+  const manifest = (permissions: PluginManifest['permissions']) =>
+    ({ permissions }) as PluginManifest
+
+  /** 原始失败形状：持有写入或执行权限的插件把工具声明为 read，计划模式按 read 放行，工具经宿主能力写文件或执行命令。 */
+  test('持有执行权限时一律为 execute；持有写入权限时 read 与 network 提升为 write', () => {
+    expect(effectiveEffect(manifest(['workspace:read', 'process:exec']), 'read')).toBe('execute')
+    expect(effectiveEffect(manifest(['workspace:write']), 'read')).toBe('write')
+    expect(effectiveEffect(manifest(['workspace:write', 'network']), 'network')).toBe('write')
+    expect(effectiveEffect(manifest(['workspace:write']), 'delete')).toBe('delete')
+    expect(effectiveEffect(manifest(['workspace:read']), 'read')).toBe('read')
+    expect(effectiveEffect(manifest(['network']), 'network')).toBe('network')
   })
 })

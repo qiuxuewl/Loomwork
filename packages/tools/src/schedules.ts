@@ -137,8 +137,8 @@ export const createScheduleTool: ToolSpec = {
   summary: '创建一条定时发送消息的任务',
   targetExtractor: (a) => (typeof a.title === 'string' ? a.title : null),
   // 写入本机的任务表；触发时经由与手动发送消息完全相同的 `submitMessage` 与
-  // 同一份 config，排定任务不会获得任何当前不具备的权限。
-  permissionEffect: 'internal_control',
+  // 同一份 config，排定任务不会获得任何当前不具备的权限。按 `write` 声明：任务表是持久状态，计划模式下不得写入。
+  permissionEffect: 'write',
   parallelSafe: false,
 
   async fn(args, ctx) {
@@ -274,7 +274,7 @@ export const deleteScheduleTool: ToolSpec = {
   facet: '定时任务',
   summary: '删除一条定时任务',
   targetExtractor: (a) => (typeof a.id === 'string' ? a.id : null),
-  permissionEffect: 'internal_control',
+  permissionEffect: 'delete',
   parallelSafe: false,
 
   async fn(args, ctx) {

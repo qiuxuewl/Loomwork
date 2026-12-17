@@ -2413,7 +2413,7 @@ describe('逐次确认与计划模式的裁决', () => {
     toolName: 'run_command',
     args: { command: line },
     effect: 'execute',
-    command: { line, cwd: '.' },
+    command: { line, cwd: '.', confirmable: true },
     ...(stepId ? { stepId } : {}),
   })
 
@@ -2482,6 +2482,24 @@ describe('逐次确认与计划模式的裁决', () => {
     expect(noStep.allowed).toBe(false)
     expect(withPort.asked).toEqual([])
     withPort.store.close()
+  })
+
+  /**
+   * 原始失败形状：确认放行的是整次调用。写入 MCP 配置的调用被允许一次后，服务被持久记为已确认、全局层可写；
+   * 后台命令被允许一次后，此后经 `background_command` 写入的命令不再裁决。二者的命令行不声明可确认。
+   */
+  test('命令行未声明可确认时不询问，按规则拒绝', async () => {
+    const { s, store, conv, asked } = await confirming({ allowed: true })
+    const verdict = await decideWith(stateOf(s), conv, {
+      toolName: 'write_mcp_server',
+      args: {},
+      effect: 'execute',
+      command: { line: 'rm -rf ~/', cwd: '.' },
+      stepId: 'st_9',
+    })
+    expect(verdict.allowed).toBe(false)
+    expect(asked).toEqual([])
+    store.close()
   })
 
   test('计划模式只放行 read 与 network 效果：写入与执行直接拒绝且不询问，拒绝说明要求先提交计划', async () => {
