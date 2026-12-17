@@ -308,7 +308,6 @@ export {
   type ConversationSummary,
   CURRENCIES,
   type Currency,
-  conversationSummary,
   type DispatchUsage,
   deriveConversationTitle,
   EFFORT_ORDER,

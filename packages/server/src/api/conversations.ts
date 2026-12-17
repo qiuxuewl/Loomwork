@@ -38,7 +38,7 @@ import type {
   StepId,
   ToolSchemaMode,
 } from '@qywork/core'
-import { conversationSummary, mediaKindOutput } from '@qywork/core'
+import { mediaKindOutput } from '@qywork/core'
 import {
   catalogKey,
   compactPercentFor,
@@ -60,12 +60,14 @@ import {
   archiveConversation,
   conversationRequestDetails,
   conversationRequests,
+  conversationSummaryOf,
   createConversation,
   currentGoal,
   deleteConversation,
   getConversation,
   getConversationStep,
   getWorkspace,
+  listArchivedConversations,
   listChildConversations,
   listConversationCanvasTargets,
   listConversationChangesPage,
@@ -80,7 +82,11 @@ import {
   rewindConversation,
   rewindFiles,
   rewindRuns,
+  setConversationCompleted,
+  setConversationPinned,
+  setConversationRead,
   setConversationTitle,
+  unarchiveConversation,
   usageEntries,
   usageTotals,
   workspaceOf,
@@ -406,6 +412,13 @@ async function removeConversationFiles(
     await rm(attachmentsDirOf(cv), { recursive: true, force: true }).catch(() => {})
 }
 
+/** 三项标记的接口路径段 → 请求体中的键与写入函数。 */
+const MARKS = {
+  pin: { key: 'pinned', write: setConversationPinned },
+  complete: { key: 'completed', write: setConversationCompleted },
+  read: { key: 'read', write: setConversationRead },
+} as const
+
 export const handleConversationsApi: ApiHandler = async (url, req, d) => {
   /** 界面只显示声明 inline 的工具图像，只为这些 step 读取字节；其余 step 只带引用。 */
   const withInlineImages = (step: Step): Step =>
@@ -523,10 +536,16 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
         ...(body.title ? { title: body.title } : {}),
         mode: d.config.mode ?? 'auto',
       })
-      return json({ conversation: conversationSummary(conv) })
+      return json({ conversation: conversationSummaryOf(d.store, conv.id) })
     }
+    // `archived=1` 列出已归档的会话，供项目的「已归档」列表恢复。
+    const archived = url.searchParams.get('archived')
+    if (archived !== null && archived !== '1') return json({ error: 'archived 只能为 1' }, 422)
+    const ws = d.workspaceId as never
     return json({
-      conversations: listConversations(d.store, d.workspaceId as never).map(conversationSummary),
+      conversations: archived
+        ? listArchivedConversations(d.store, ws)
+        : listConversations(d.store, ws),
     })
   }
 
@@ -573,7 +592,7 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
         }
       }
     }
-    const conversation = conversationSummary(getConversation(d.store, fork.id) ?? fork)
+    const conversation = conversationSummaryOf(d.store, fork.id)!
     d.bus.publish({ type: 'conversation.created', conversation })
     return json({ conversation })
   }
@@ -594,6 +613,31 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
     // 已归档的会话返回 false。此处按成功处理：用户要求的终态（不在列表中）已经成立。
     archiveConversation(d.store, id)
     return json({ ok: true })
+  }
+
+  /* 恢复一条已归档的会话，返回恢复后的一行。未归档的会话按成功处理，理由同归档。 */
+  const unarchiveMatch = /^\/api\/conversations\/([^/]+)\/unarchive$/.exec(p)
+  if (unarchiveMatch && req.method === 'POST') {
+    const conversation = unarchiveConversation(d.store, unarchiveMatch[1] as ConversationId)
+    if (!conversation) return json({ error: 'conversation not found', message: '会话不存在' }, 404)
+    return json({ conversation })
+  }
+
+  /*
+   * 会话列表中的三项标记：置顶、已完成、已读。请求体为 `{ <键>: boolean }`，返回修改后的一行。
+   * 键缺失或不是布尔值时返回 422 且不落盘，会话不存在时返回 404。
+   *
+   * 不广播事件：发起方按响应更新该行，其他客户端在该会话的忙闲变化（`conversation.busy`）时重新读取该行。
+   */
+  const markMatch = /^\/api\/conversations\/([^/]+)\/(pin|complete|read)$/.exec(p)
+  if (markMatch && req.method === 'POST') {
+    const mark = MARKS[markMatch[2] as keyof typeof MARKS]
+    const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
+    const on = body?.[mark.key]
+    if (typeof on !== 'boolean') return json({ error: `${mark.key} 必须是布尔值` }, 422)
+    const conversation = mark.write(d.store, markMatch[1] as ConversationId, on)
+    if (!conversation) return json({ error: 'conversation not found', message: '会话不存在' }, 404)
+    return json({ conversation })
   }
 
   /*
@@ -709,7 +753,7 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       const body = (await req.json().catch(() => ({}))) as { title?: unknown }
       const title = typeof body.title === 'string' ? body.title.trim() : ''
       if (!title) return json({ error: '标题不能为空' }, 422)
-      const conv = setConversationTitle(d.store, id, title)
+      const conv = setConversationTitle(d.store, id, title) && conversationSummaryOf(d.store, id)
       if (!conv) return json({ error: 'conversation not found', message: '会话不存在' }, 404)
       // 广播而不是只返回给发起方：手机与桌面可能同时打开该会话，
       // 理由与 `conversation.setModel` 相同。
@@ -725,7 +769,7 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
         },
         id,
       )
-      return json({ conversation: conversationSummary(conv) })
+      return json({ conversation: conv })
     }
 
     /*
@@ -777,14 +821,15 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
     /*
      * 读取一条会话及其所属项目。宠物列表显示其他项目中完成或出错的会话时使用：
      * 界面只持有当前项目的会话列表，跨项目跳转还需要该项目的路径。
+     * 侧栏在一条会话的忙闲变化之后据此重新读取该行（未读）。
      */
     if (req.method === 'GET') {
-      const conversation = getConversation(d.store, id)
+      const conversation = conversationSummaryOf(d.store, id)
       if (!conversation)
         return json({ error: 'conversation not found', message: '会话不存在' }, 404)
       const ws = getWorkspace(d.store, conversation.workspaceId)
       return json({
-        conversation: conversationSummary(conversation),
+        conversation,
         workspace: ws ? { id: ws.id, rootPath: ws.rootPath, name: ws.name } : null,
       })
     }

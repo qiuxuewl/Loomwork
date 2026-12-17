@@ -13,6 +13,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { executeMigration, Store } from './db.ts'
 import { MIGRATIONS } from './migrations/index.ts'
+import {
+  conversationSummaryOf,
+  listArchivedConversations,
+  listConversations,
+  setConversationPinned,
+} from './repos/conversations.ts'
 import { listProviderRequests, markProviderRequestHeaders } from './repos/provider-requests.ts'
 import { recoverStaleRuns } from './repos/runs.ts'
 import { ROW_COLUMNS } from './rows.ts'
@@ -2232,5 +2238,60 @@ describe('迁移 95：文件检查点', () => {
     db.exec("DELETE FROM conversations WHERE id = 'cv'")
     expect(rows()).toEqual([])
     db.close()
+  })
+})
+
+describe('迁移 99：会话列表的置顶、已完成与已读', () => {
+  /**
+   * 在迁移 98 的账本上打开：已有的会话（含轮次结束晚于最近修改时间的会话与已归档的会话）不显示为未读，
+   * 新标记可写入；迁移之后结束的轮次计为未读。
+   */
+  test('旧账本打开后已有会话为已读，迁移之后结束的轮次计为未读', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'migration-99-'))
+    const path = join(dir, 'qywork.sqlite3')
+    try {
+      const raw = new Database(path, { create: true })
+      raw.exec(
+        'CREATE TABLE _migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)',
+      )
+      const insert = raw.query('INSERT INTO _migrations (id, name, applied_at) VALUES (?, ?, ?)')
+      for (const migration of MIGRATIONS) {
+        if (migration.id >= 99) break
+        executeMigration(raw, migration)
+        insert.run(migration.id, migration.name, 0)
+      }
+      raw.exec(`
+        INSERT INTO workspaces (id, name, root_path, last_opened_at, created_at) VALUES ('ws', 'w', '/w', 1, 1);
+        INSERT INTO conversations (id, workspace_id, model, created_at, updated_at) VALUES ('cv_old', 'ws', 'm', 1, 10);
+        INSERT INTO conversations (id, workspace_id, model, created_at, updated_at, archived_at)
+          VALUES ('cv_archived', 'ws', 'm', 1, 5, 20);
+        INSERT INTO runs (id, conversation_id, workspace_id, model, client_request_id, status, created_at, finished_at)
+          VALUES ('rn_old', 'cv_old', 'ws', 'm', 'c1', 'done', 10, 30);
+      `)
+      raw.close()
+
+      const store = new Store({ path })
+      try {
+        expect(store.db.query('SELECT name FROM _migrations WHERE id = 99').get()).toEqual({
+          name: 'conversation_pinned_completed_read',
+        })
+        expect(listConversations(store, 'ws' as never)).toMatchObject([
+          { id: 'cv_old', pinnedAt: null, completedAt: null, unread: false },
+        ])
+        expect(listArchivedConversations(store, 'ws' as never)).toMatchObject([
+          { id: 'cv_archived', unread: false },
+        ])
+        expect(setConversationPinned(store, 'cv_old' as never, true)?.pinnedAt).toBeNumber()
+
+        store.db
+          .query("UPDATE runs SET finished_at = ? WHERE id = 'rn_old'")
+          .run(Date.now() + 60_000)
+        expect(conversationSummaryOf(store, 'cv_old' as never)?.unread).toBe(true)
+      } finally {
+        store.close()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

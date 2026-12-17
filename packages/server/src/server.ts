@@ -16,7 +16,6 @@ import {
   BROWSER_VIEW_PATH,
   CHAT_MENTION,
   CHAT_OUTPUT_PARAMS,
-  conversationSummary,
   isChatOutput,
   log,
   NATIVE_BROWSER_PATH,
@@ -40,6 +39,7 @@ import type { ProcessExitObservation, ScheduleClaim, Store } from '@qywork/store
 import {
   ContentStore,
   contentPathFor,
+  conversationSummaryOf,
   getConversation,
   getWorkspaceByPath,
   listWorkspaces,
@@ -518,7 +518,7 @@ export function serve(opts: ServeOptions) {
     if (claim.created) {
       bus.publish({
         type: 'conversation.created',
-        conversation: conversationSummary(claim.created),
+        conversation: conversationSummaryOf(opts.store, claim.created.id)!,
       })
     }
     return submitMessage(

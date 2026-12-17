@@ -1,20 +1,27 @@
 /**
- * 账本读写的回归测试。覆盖范围：`repos/` 下的 `workspaces.ts`、`conversations.ts`、`messages.ts`、
- * `runs.ts`、`steps.ts` 与 `provider-requests.ts`。`file-reads.ts` 与启动时回收由 `recovery.test.ts` 覆盖。
+ * 账本读写的回归测试。覆盖范围：`repos/` 下的 `workspaces.ts`、`conversations.ts`（含会话列表的置顶、已完成、
+ * 未读判据与已归档列表）、`messages.ts`、`runs.ts`、`steps.ts` 与 `provider-requests.ts`。
+ * `file-reads.ts` 与启动时回收由 `recovery.test.ts` 覆盖。
  */
 
 import { describe, expect, test } from 'bun:test'
 import { resolve, sep } from 'node:path'
-import type { FileChange, MessageId } from '@qywork/core'
+import type { FileChange, MessageId, WorkspaceId } from '@qywork/core'
 import { Store } from './db.ts'
 import {
   archiveConversation,
+  conversationSummaryOf,
   createConversation,
   deleteConversation,
   getConversation,
+  listArchivedConversations,
   listChildConversations,
   listConversations,
+  setConversationCompleted,
+  setConversationPinned,
+  setConversationRead,
   setConversationTitle,
+  unarchiveConversation,
 } from './repos/conversations.ts'
 import {
   appendMessage,
@@ -1077,6 +1084,156 @@ describe('归档与硬删除', () => {
     const { store } = fresh()
     expect(deleteConversation(store, 'cv_nope' as never)).toBe(false)
     store.close()
+  })
+})
+
+describe('会话列表的置顶、已完成、未读与已归档', () => {
+  const titles = (store: Store, id: WorkspaceId) => listConversations(store, id).map((c) => c.title)
+
+  /** 原始失败形状：会话只按最近修改时间排列，常用的会话随其他会话的更新下移，没有固定位置。 */
+  test('置顶的会话排在最前，其间后置顶的在前；重复置顶不改变顺序，取消后按最近修改时间回到原位置', async () => {
+    const { store, ws } = fresh()
+    try {
+      const make = async (title: string) => {
+        const conv = createConversation(store, {
+          workspaceId: ws.id,
+          provider: 'p',
+          model: 'm',
+          title,
+        })
+        await clockPast(conv.createdAt)
+        return conv
+      }
+      const a = await make('a')
+      const b = await make('b')
+      await make('c')
+      expect(titles(store, ws.id)).toEqual(['c', 'b', 'a'])
+
+      const first = setConversationPinned(store, a.id, true)?.pinnedAt
+      expect(first).toBeNumber()
+      await clockPast(first!)
+      setConversationPinned(store, b.id, true)
+      expect(titles(store, ws.id)).toEqual(['b', 'a', 'c'])
+
+      await clockPast(Date.now())
+      expect(setConversationPinned(store, a.id, true)?.pinnedAt).toBe(first!)
+      expect(titles(store, ws.id)).toEqual(['b', 'a', 'c'])
+
+      expect(setConversationPinned(store, b.id, false)?.pinnedAt).toBeNull()
+      expect(titles(store, ws.id)).toEqual(['a', 'c', 'b'])
+      expect(getConversation(store, b.id)?.updatedAt).toBe(b.updatedAt)
+      expect(setConversationPinned(store, 'cv_nope' as never, true)).toBeNull()
+    } finally {
+      store.close()
+    }
+  })
+
+  test('已完成的标记与取消不改变顺序与最近修改时间；会话不存在时返回 null', () => {
+    const { store, ws } = fresh()
+    try {
+      const conv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
+      const done = setConversationCompleted(store, conv.id, true)?.completedAt
+      expect(done).toBeNumber()
+      expect(setConversationCompleted(store, conv.id, true)?.completedAt).toBe(done!)
+      expect(listConversations(store, ws.id)[0]?.completedAt).toBe(done!)
+      expect(setConversationCompleted(store, conv.id, false)?.completedAt).toBeNull()
+      expect(getConversation(store, conv.id)?.updatedAt).toBe(conv.updatedAt)
+      expect(setConversationCompleted(store, 'cv_nope' as never, true)).toBeNull()
+    } finally {
+      store.close()
+    }
+  })
+
+  /**
+   * 未读的判据只在 store 中：本会话自身的轮次在 `read_at` 之后结束，或 `read_at` 为 NULL（标记为未读）。
+   * 时刻直接写入账本：同一毫秒内的已读与结束无法区分先后。
+   */
+  test('未读：本会话的轮次在已读之后结束；子会话的轮次与分支复制的轮次不计入；标记为未读与再次已读', () => {
+    const { store, ws } = fresh()
+    try {
+      const cv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
+      const unread = () => conversationSummaryOf(store, cv.id)?.unread
+      const run = (conversationId: typeof cv.id, finishedAt: number | null, inherited = 0) => {
+        const r = createRun(store, {
+          conversationId,
+          workspaceId: ws.id,
+          provider: 'p',
+          model: 'm',
+          clientRequestId: `req-${conversationId}-${finishedAt}-${inherited}`,
+          userMessageId: null,
+          messageIdUpperBound: null,
+          contextSnapshot: [],
+        })
+        store.db
+          .query("UPDATE runs SET status = 'done', finished_at = ?, inherited = ? WHERE id = ?")
+          .run(finishedAt, inherited, r.id)
+      }
+      const readAt = (at: number | null) =>
+        store.db.query('UPDATE conversations SET read_at = ? WHERE id = ?').run(at, cv.id)
+
+      // 新建的会话为已读；运行中的轮次（尚未结束）不计入。
+      expect(unread()).toBe(false)
+      readAt(1000)
+      run(cv.id, null)
+      expect(unread()).toBe(false)
+      run(cv.id, 2000)
+      expect(unread()).toBe(true)
+      expect(listConversations(store, ws.id)[0]?.unread).toBe(true)
+
+      expect(setConversationRead(store, cv.id, true)?.unread).toBe(false)
+      // 标记为未读不依赖轮次。
+      expect(setConversationRead(store, cv.id, false)?.unread).toBe(true)
+
+      readAt(2500)
+      expect(unread()).toBe(false)
+      const child = createConversation(store, {
+        workspaceId: ws.id,
+        provider: 'p',
+        model: 'm',
+        parentConversationId: cv.id,
+        source: 'temp',
+      })
+      run(child.id, 3000)
+      run(cv.id, 3000, 1)
+      expect(unread()).toBe(false)
+      expect(setConversationRead(store, 'cv_nope' as never, true)).toBeNull()
+    } finally {
+      store.close()
+    }
+  })
+
+  /** 原始失败形状：归档之后界面上没有恢复入口，会话只能按 id 读取。 */
+  test('已归档的会话只在已归档列表中列出，最近归档的在前；恢复后回到列表原来的位置', async () => {
+    const { store, ws } = fresh()
+    try {
+      const make = async (title: string) => {
+        const conv = createConversation(store, {
+          workspaceId: ws.id,
+          provider: 'p',
+          model: 'm',
+          title,
+        })
+        await clockPast(conv.createdAt)
+        return conv
+      }
+      const a = await make('a')
+      const b = await make('b')
+      await make('c')
+      archiveConversation(store, a.id)
+      await clockPast(Date.now())
+      archiveConversation(store, b.id)
+      expect(titles(store, ws.id)).toEqual(['c'])
+      expect(listArchivedConversations(store, ws.id).map((c) => c.title)).toEqual(['b', 'a'])
+
+      expect(unarchiveConversation(store, a.id)?.title).toBe('a')
+      expect(titles(store, ws.id)).toEqual(['c', 'a'])
+      expect(listArchivedConversations(store, ws.id).map((c) => c.title)).toEqual(['b'])
+      // 未归档的会话不变，仍返回该行。
+      expect(unarchiveConversation(store, a.id)?.title).toBe('a')
+      expect(unarchiveConversation(store, 'cv_nope' as never)).toBeNull()
+    } finally {
+      store.close()
+    }
   })
 })
 

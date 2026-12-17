@@ -250,14 +250,20 @@ export interface Conversation {
 }
 
 /**
- * 接口与事件交给客户端的会话：不含 `compactionManifest`。压缩清单只供运行时使用，界面不读取，
+ * 接口与事件交给客户端的会话：会话列表中的一行。由 store 的 `conversationSummaryOf` / `listConversations` 生成。
+ *
+ * 不含 `compactionManifest`。压缩清单只供运行时使用，界面不读取，
  * 压缩过的会话每条可达数十 KB；会话列表随每次切换项目经远程隧道传输，携带它时列表的字节以清单为主。
+ *
+ * 置顶、已完成与未读只属于列表，运行时不读取，因此不放在 `Conversation` 上。
  */
-export type ConversationSummary = Omit<Conversation, 'compactionManifest'>
-
-export function conversationSummary(c: Conversation): ConversationSummary {
-  const { compactionManifest: _, ...summary } = c
-  return summary
+export type ConversationSummary = Omit<Conversation, 'compactionManifest'> & {
+  /** 置顶时间，未置顶为 null。保存时间戳：多条置顶会话之间按置顶时间排序。 */
+  pinnedAt: number | null
+  /** 标记为已完成的时间，未标记为 null。 */
+  completedAt: number | null
+  /** 判据只在 store 的 `conversationSummaryOf` 所用的 SQL 中，客户端不另行推算。 */
+  unread: boolean
 }
 
 /** 侧栏一行可容纳的字数。 */

@@ -1,11 +1,13 @@
 /**
- * `conversations` 表的读写：创建、列表与计数、归档与删除，以及标题、模型、权限模式、压缩投影等会话级属性。
+ * `conversations` 表的读写：创建、列表与计数、归档与删除，标题、模型、权限模式、压缩投影等会话级属性，
+ * 以及会话列表中的置顶、已完成、已读三项标记。
  */
 
 import {
   type CompactionManifest,
   type Conversation,
   type ConversationId,
+  type ConversationSummary,
   newConversationId,
   type PermissionMode,
   type WorkspaceId,
@@ -13,6 +15,18 @@ import {
 import { readJson, type Store, writeJson } from '../db.ts'
 import { pruneRequestEnvelopes } from '../monitor/envelopes.ts'
 import type { ConversationRow } from '../rows.ts'
+
+/**
+ * 会话列表中一行的选择列：会话行的全部列加上未读判据。未读判据只在此处，接口与界面都读取它的结果。
+ *
+ * 未读：`read_at` 为 NULL（「标记为未读」），或本会话自身的轮次在 `read_at` 之后结束。只取本会话的轮次：
+ * 子会话的轮次不在列表中；分支复制而来的轮次（`inherited`）在原会话中结束，计入时新建的分支显示为未读。
+ */
+const SUMMARY = `c.*, (c.read_at IS NULL OR EXISTS (
+  SELECT 1 FROM runs r WHERE r.conversation_id = c.id AND r.inherited = 0 AND r.finished_at > c.read_at
+)) AS unread`
+
+type SummaryRow = ConversationRow & { unread: number }
 
 export function createConversation(
   store: Store,
@@ -53,8 +67,8 @@ export function createConversation(
   store.db
     .query(
       `INSERT INTO conversations
-       (id, workspace_id, title, provider, model, compaction_manifest, cache_generation, source, source_ref, parent_conversation_id, external_session, permission_mode, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       (id, workspace_id, title, provider, model, compaction_manifest, cache_generation, source, source_ref, parent_conversation_id, external_session, permission_mode, created_at, updated_at, read_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     )
     .run(
       conv.id,
@@ -70,6 +84,8 @@ export function createConversation(
       conv.externalSession,
       conv.mode,
       now,
+      now,
+      // 新建的会话为已读：`read_at` 为 NULL 表示未读。
       now,
     )
   return conv
@@ -121,24 +137,64 @@ export function listRecentConversations(store: Store, limit = 20): Conversation[
     .map(rowToConversation)
 }
 
-export function listConversations(store: Store, workspaceId: WorkspaceId): Conversation[] {
+/**
+ * 项目的会话列表。只列出用户会话：编排产生的机器会话不进入会话列表，由父会话的协作视图展示。
+ *
+ * 已归档的会话不列出（`archived_at IS NULL`），由 `listArchivedConversations` 列出。归档只影响是否显示，
+ * `getConversation` 不过滤，按 id 仍可读取。
+ *
+ * 置顶的会话在前，其间按置顶时间倒序（后置顶的在前）；`pinned_at IS NULL` 为第一排序键，与 `listWorkspaces` 相同。
+ * 其余按 `updated_at` 倒序。末位排序键 id DESC 不可省略：同一毫秒创建的会话（批量导入、连续操作）
+ * updated_at 相同，只按它排序时 SQLite 按插入顺序返回，结果与预期顺序相反。
+ * id 单调递增，保证并列时顺序仍然正确且可复现。
+ */
+export function listConversations(store: Store, workspaceId: WorkspaceId): ConversationSummary[] {
+  return listSummaries(
+    store,
+    workspaceId,
+    'c.archived_at IS NULL',
+    'c.pinned_at IS NULL, c.pinned_at DESC, c.updated_at DESC, c.id DESC',
+  )
+}
+
+/** 项目中已归档的用户会话，最近归档的在前。 */
+export function listArchivedConversations(
+  store: Store,
+  workspaceId: WorkspaceId,
+): ConversationSummary[] {
+  return listSummaries(
+    store,
+    workspaceId,
+    'c.archived_at IS NOT NULL',
+    'c.archived_at DESC, c.id DESC',
+  )
+}
+
+function listSummaries(
+  store: Store,
+  workspaceId: WorkspaceId,
+  archived: string,
+  order: string,
+): ConversationSummary[] {
   return store.db
-    .query<ConversationRow, [string]>(
-      // 只列出用户会话：编排产生的机器会话不进入会话列表，
-      // 由父会话的协作视图展示。
-      //
-      // 已归档的会话同样不列出（`archived_at IS NULL`）。归档只影响是否显示，
-      // `getConversation` 不过滤，按 id 仍可读取。
-      //
-      // 次级排序键 id DESC 不可省略：同一毫秒创建的会话（批量导入、连续操作）
-      // updated_at 相同，只按它排序时 SQLite 按插入顺序返回，结果与预期顺序相反。
-      // id 单调递增，保证并列时顺序仍然正确且可复现。
-      `SELECT * FROM conversations
-       WHERE workspace_id = ? AND source IS NULL AND archived_at IS NULL
-       ORDER BY updated_at DESC, id DESC`,
+    .query<SummaryRow, [string]>(
+      `SELECT ${SUMMARY} FROM conversations c
+       WHERE c.workspace_id = ? AND c.source IS NULL AND ${archived}
+       ORDER BY ${order}`,
     )
     .all(workspaceId)
-    .map(rowToConversation)
+    .map(rowToSummary)
+}
+
+/** 会话列表中的一行。会话不存在时返回 null。 */
+export function conversationSummaryOf(
+  store: Store,
+  id: ConversationId,
+): ConversationSummary | null {
+  const row = store.db
+    .query<SummaryRow, [string]>(`SELECT ${SUMMARY} FROM conversations c WHERE c.id = ?`)
+    .get(id)
+  return row ? rowToSummary(row) : null
 }
 
 /**
@@ -190,6 +246,77 @@ export function archiveConversation(store: Store, id: ConversationId): boolean {
       .query('UPDATE conversations SET archived_at = ? WHERE id = ? AND archived_at IS NULL')
       .run(Date.now(), id).changes > 0
   )
+}
+
+/**
+ * 恢复一条已归档的会话：清除归档标记，会话按 `updated_at` 回到列表中原来的位置。
+ * 未归档的会话不变。返回恢复后的一行；null 表示会话不存在。
+ */
+export function unarchiveConversation(
+  store: Store,
+  id: ConversationId,
+): ConversationSummary | null {
+  return writeMark(store, id, 'UPDATE conversations SET archived_at = NULL WHERE id = ?', [])
+}
+
+/**
+ * 置顶 / 取消置顶。已置顶时保留原置顶时间：重复置顶不改变多条置顶会话之间的顺序。
+ * 不修改 `updated_at`，理由同 `setConversationTitle`。返回修改后的一行；null 表示会话不存在。
+ */
+export function setConversationPinned(
+  store: Store,
+  id: ConversationId,
+  pinned: boolean,
+): ConversationSummary | null {
+  return pinned
+    ? writeMark(
+        store,
+        id,
+        'UPDATE conversations SET pinned_at = COALESCE(pinned_at, ?) WHERE id = ?',
+        [Date.now()],
+      )
+    : writeMark(store, id, 'UPDATE conversations SET pinned_at = NULL WHERE id = ?', [])
+}
+
+/** 标记为已完成 / 取消已完成。约定同 `setConversationPinned`。 */
+export function setConversationCompleted(
+  store: Store,
+  id: ConversationId,
+  completed: boolean,
+): ConversationSummary | null {
+  return completed
+    ? writeMark(
+        store,
+        id,
+        'UPDATE conversations SET completed_at = COALESCE(completed_at, ?) WHERE id = ?',
+        [Date.now()],
+      )
+    : writeMark(store, id, 'UPDATE conversations SET completed_at = NULL WHERE id = ?', [])
+}
+
+/**
+ * 标记为已读 / 未读。已读每次写入当前时间，不保留原值：已读之后又结束的轮次须由这一次已读覆盖。
+ * 未读写入 NULL。约定同 `setConversationPinned`。
+ */
+export function setConversationRead(
+  store: Store,
+  id: ConversationId,
+  read: boolean,
+): ConversationSummary | null {
+  return read
+    ? writeMark(store, id, 'UPDATE conversations SET read_at = ? WHERE id = ?', [Date.now()])
+    : writeMark(store, id, 'UPDATE conversations SET read_at = NULL WHERE id = ?', [])
+}
+
+/** 执行一条以会话 id 为最后一个参数的 UPDATE，返回修改后的一行；没有匹配的行时返回 null。 */
+function writeMark(
+  store: Store,
+  id: ConversationId,
+  sql: string,
+  params: number[],
+): ConversationSummary | null {
+  if (store.db.query<never, (number | string)[]>(sql).run(...params, id).changes === 0) return null
+  return conversationSummaryOf(store, id)
 }
 
 /**
@@ -337,12 +464,28 @@ export function setCompactionManifest(
 
 function rowToConversation(r: ConversationRow): Conversation {
   return {
+    ...rowFields(r),
+    compactionManifest: readJson(r.compaction_manifest, null, 'conversations.compaction_manifest'),
+  }
+}
+
+/** 不解析 `compaction_manifest`：列表中的每一行都经过此处，压缩清单每条可达数十 KB，界面不读取。 */
+function rowToSummary(r: SummaryRow): ConversationSummary {
+  return {
+    ...rowFields(r),
+    pinnedAt: r.pinned_at,
+    completedAt: r.completed_at,
+    unread: r.unread === 1,
+  }
+}
+
+function rowFields(r: ConversationRow): Omit<Conversation, 'compactionManifest'> {
+  return {
     id: r.id,
     workspaceId: r.workspace_id,
     title: r.title,
     provider: r.provider,
     model: r.model,
-    compactionManifest: readJson(r.compaction_manifest, null, 'conversations.compaction_manifest'),
     cacheGeneration: r.cache_generation,
     source: r.source,
     sourceRef: r.source_ref,

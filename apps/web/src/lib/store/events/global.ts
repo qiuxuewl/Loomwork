@@ -5,7 +5,7 @@
  */
 
 import { produce } from 'solid-js/store'
-import { dropConversation } from '../actions.ts'
+import { dropConversation, refreshConversationRow } from '../actions.ts'
 import { loadAnnouncements } from '../announcements.ts'
 import { setPersonalizationChange } from '../appearance/personalization.ts'
 import { setPetsChange } from '../appearance/pet.ts'
@@ -96,9 +96,14 @@ export const globalEvents = handlers({
       if (refresh) void refreshRoutePanel(ev.conversationId, ev.provider, ev.model)
     },
   },
+  /*
+   * 变为空闲时重新读取该会话在列表中的一行：它的轮次已结束，未读状态由服务端判定。工作区级事件，
+   * 未打开该会话的客户端同样收到；`run.finished` 只发送给打开了该会话的客户端。
+   */
   'conversation.busy': {
     process(ev) {
       settleBusy(ev.conversationId, ev.busy)
+      if (!ev.busy) refreshConversationRow(ev.conversationId)
     },
   },
   // 需要用户关注的事项：任一会话、任一项目，窗口不在前台时显示为系统通知。

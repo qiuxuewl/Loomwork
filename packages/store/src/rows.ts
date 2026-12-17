@@ -69,6 +69,10 @@ export interface ConversationRow {
   created_at: number
   updated_at: number
   permission_mode: PermissionMode
+  pinned_at: number | null
+  completed_at: number | null
+  /** NULL 表示未读（「标记为未读」写入 NULL）；判据见 `repos/conversations.ts` 的 `SUMMARY`。 */
+  read_at: number | null
 }
 
 export interface MessageRow {
@@ -272,6 +276,9 @@ export const ROW_COLUMNS: Record<string, readonly string[]> = {
     'created_at',
     'updated_at',
     'permission_mode',
+    'pinned_at',
+    'completed_at',
+    'read_at',
   ],
   messages: ['id', 'conversation_id', 'role', 'content', 'attachments', 'origin', 'created_at'],
   runs: [

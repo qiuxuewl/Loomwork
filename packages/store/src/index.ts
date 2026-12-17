@@ -48,10 +48,12 @@ export {
 export {
   archiveConversation,
   archiveWorkspaceConversations,
+  conversationSummaryOf,
   countConversations,
   createConversation,
   deleteConversation,
   getConversation,
+  listArchivedConversations,
   listChildConversations,
   listConversations,
   listRecentConversations,
@@ -59,10 +61,14 @@ export {
   renameConversationModel,
   renameConversationProvider,
   setCompactionManifest,
+  setConversationCompleted,
   setConversationExternalSession,
   setConversationMode,
   setConversationModel,
+  setConversationPinned,
+  setConversationRead,
   setConversationTitle,
+  unarchiveConversation,
 } from './repos/conversations.ts'
 // 文件检查点：文件工具在一轮中首次修改一个路径之前的原内容与写入之后的内容哈希，撤回时据此还原
 export {

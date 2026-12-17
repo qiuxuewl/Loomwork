@@ -1,5 +1,6 @@
 /**
- * 用户驱动的动作：切换会话、发送消息、中断、重试、切换模型、压缩、继续执行目标、运行 team。
+ * 用户驱动的动作：切换会话、发送消息、中断、重试、切换模型、压缩、继续执行目标、运行 team，
+ * 以及会话列表中的置顶、已完成、已读与恢复归档。
  *
  * 与 `events/` 的分工：`events/` 处理服务端推送的事件，本文件处理
  * 用户操作。两者都只经由 `setState` 修改同一份 store，不存在第二本账。
@@ -206,6 +207,11 @@ export async function activateWorkspace(target: WorkspaceTarget): Promise<void> 
  * 正文未加载，界面停留在空会话上且没有任何提示。
  */
 export async function selectConversation(id: string): Promise<void> {
+  /*
+   * 打开列表中显示为未读的会话时记为已读。位于下方提前返回之前：切换项目时会话先按本页的记录打开，此时列表为空；
+   * 服务端的列表随后到达并再次打开同一会话（`activateWorkspace`），第二次打开据列表中的未读状态记为已读。
+   */
+  if (state.conversations.find((c) => c.id === id)?.unread) noteRead(id)
   const current = state.views[id]
   if (state.activeConversation === id && current && current.history.loading !== 'unloaded') return
   selection++
@@ -486,6 +492,82 @@ export async function renameConversation(id: string, title: string): Promise<voi
 export async function archiveConversation(id: string): Promise<void> {
   await client.api(`/api/conversations/${encodeURIComponent(id)}/archive`, { method: 'POST' })
   await dropConversation(id)
+}
+
+/** 读取项目中已归档的会话。路径中显式写入 `ws=`，理由同 `loadConversationsOf`。 */
+export async function loadArchivedConversations(
+  workspaceId: string,
+): Promise<ConversationSummary[]> {
+  const res = await client.api<{ conversations: ConversationSummary[] }>(
+    `/api/conversations?ws=${encodeURIComponent(workspaceId)}&archived=1`,
+  )
+  return res.conversations
+}
+
+/** 恢复一条已归档的会话。由调用方重新读取所属项目的列表：恢复后的位置由服务端的排序决定。 */
+export async function unarchiveConversation(id: string): Promise<void> {
+  await client.api(`/api/conversations/${encodeURIComponent(id)}/unarchive`, { method: 'POST' })
+}
+
+/** 三项标记的接口路径段 → 请求体中的键。 */
+const MARK_KEYS = { pin: 'pinned', complete: 'completed', read: 'read' } as const
+
+/**
+ * 写入一项标记，并以服务端返回的一行替换列表中的同一条会话。该会话不在当前项目的列表中时不写入列表：
+ * 其他项目的列表由侧栏在操作之后重新读取。
+ */
+async function mark(id: string, kind: keyof typeof MARK_KEYS, on: boolean): Promise<void> {
+  const { conversation } = await client.api<{ conversation: ConversationSummary }>(
+    `/api/conversations/${encodeURIComponent(id)}/${kind}`,
+    { method: 'POST', body: JSON.stringify({ [MARK_KEYS[kind]]: on }) },
+  )
+  setState('conversations', (c) => c.id === id, conversation)
+}
+
+/** 置顶 / 取消置顶。顺序只由服务端决定（`listConversations`），完成后重新读取当前项目的列表。 */
+export async function pinConversation(id: string, pinned: boolean): Promise<void> {
+  await mark(id, 'pin', pinned)
+  if (state.conversations.some((c) => c.id === id)) await loadConversations()
+}
+
+export function completeConversation(id: string, completed: boolean): Promise<void> {
+  return mark(id, 'complete', completed)
+}
+
+/** 「标记为未读」。记为已读由界面在打开会话与当前会话的一轮结束时进行（`noteRead`）。 */
+export function markConversationUnread(id: string): Promise<void> {
+  return mark(id, 'read', false)
+}
+
+/**
+ * 记为已读：打开一条会话、当前会话的一轮结束时调用。失败只写入客户端日志：该行保持服务端上一次给出的状态，
+ * 下一次打开或下一轮结束时再次写入。
+ */
+export function noteRead(id: string): void {
+  mark(id, 'read', true).catch((e: unknown) =>
+    report('warn', '会话未能记为已读', {
+      conversationId: id,
+      error: e instanceof Error ? e.message : String(e),
+    }),
+  )
+}
+
+/**
+ * 重新读取当前项目列表中的一行。其他会话的轮次结束（未读）与其他客户端的操作不经事件写入本端的列表，
+ * 该会话的忙闲变为空闲时据此更新。当前会话不读取：它的一轮结束时由 `noteRead` 写入，
+ * 两个请求同时进行时，较早读取的未读状态可能后到达并覆盖已读。失败只写入客户端日志，该行保持原状态。
+ */
+export function refreshConversationRow(id: string): void {
+  if (id === state.activeConversation || !state.conversations.some((c) => c.id === id)) return
+  client
+    .api<{ conversation: ConversationSummary }>(`/api/conversations/${encodeURIComponent(id)}`)
+    .then(({ conversation }) => setState('conversations', (c) => c.id === id, conversation))
+    .catch((e: unknown) =>
+      report('warn', '会话列表未能更新', {
+        conversationId: id,
+        error: e instanceof Error ? e.message : String(e),
+      }),
+    )
 }
 
 /**

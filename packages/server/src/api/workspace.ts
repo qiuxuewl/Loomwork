@@ -3,10 +3,11 @@
 import { mkdir, stat } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import type { ToolSpec } from '@qywork/agent'
-import { conversationSummary, MEDIA_OUTPUTS, TOOL_CATEGORIES } from '@qywork/core'
+import { MEDIA_OUTPUTS, TOOL_CATEGORIES } from '@qywork/core'
 import { configDir } from '@qywork/runtime'
 import {
   archiveWorkspaceConversations,
+  conversationSummaryOf,
   countConversations,
   createConversation,
   getWorkspaceByPath,
@@ -136,16 +137,19 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
             existing.length > 0
               ? existing
               : [
-                  createConversation(d.store, {
-                    workspaceId: workspace.id,
-                    // 未配置默认模型时留空：会话可以创建，发送在启动 run 前被 no_model 拦截，
-                    // 界面引导用户在选择器中选择模型。
-                    provider: d.config.active?.provider ?? '',
-                    model: d.config.active?.model ?? '',
-                    mode: d.config.mode ?? 'auto',
-                  }),
+                  conversationSummaryOf(
+                    d.store,
+                    createConversation(d.store, {
+                      workspaceId: workspace.id,
+                      // 未配置默认模型时留空：会话可以创建，发送在启动 run 前被 no_model 拦截，
+                      // 界面引导用户在选择器中选择模型。
+                      provider: d.config.active?.provider ?? '',
+                      model: d.config.active?.model ?? '',
+                      mode: d.config.mode ?? 'auto',
+                    }).id,
+                  )!,
                 ]
-          return { workspace, conversations: conversations.map(conversationSummary) }
+          return { workspace, conversations }
         })
 
       if (rawPath) {

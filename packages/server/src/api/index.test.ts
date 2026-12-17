@@ -2535,6 +2535,132 @@ describe('会话的重命名 / 归档 / 删除', () => {
   })
 })
 
+/*
+ * 会话列表中的置顶、已完成、未读与恢复归档。每个写接口的拒绝路径同样锁定：
+ * 请求体不合法时返回 422 且不落盘，会话不存在时返回 404。
+ */
+describe('会话列表的标记与恢复归档', () => {
+  type Row = { id: string; pinnedAt: number | null; completedAt: number | null; unread: boolean }
+  const conv = (d: ApiDeps & { wsId: string }, title = '') =>
+    createConversation(d.store, {
+      workspaceId: d.wsId as never,
+      provider: 'p',
+      model: 'm',
+      ...(title ? { title } : {}),
+    })
+  const post = (d: ApiDeps, path: string, body?: unknown) =>
+    call(path, { method: 'POST', ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, d)
+  const list = async (d: ApiDeps, query = '') =>
+    (
+      (await (await call(`/api/conversations${query}`, undefined, d))?.json()) as {
+        conversations: Row[]
+      }
+    ).conversations
+
+  test('置顶的会话排在列表最前，取消后按最近修改时间排列；响应是修改后的一行', async () => {
+    const d = deps()
+    const a = conv(d, 'a')
+    while (Date.now() <= a.createdAt) await Bun.sleep(1)
+    const b = conv(d, 'b')
+    expect((await list(d)).map((r) => r.id)).toEqual([b.id, a.id])
+
+    const res = await post(d, `/api/conversations/${a.id}/pin`, { pinned: true })
+    expect(res?.status).toBe(200)
+    const { conversation } = (await res?.json()) as { conversation: Row }
+    expect(conversation.id).toBe(a.id)
+    expect(conversation.pinnedAt).toBeNumber()
+    expect((await list(d)).map((r) => r.id)).toEqual([a.id, b.id])
+
+    await post(d, `/api/conversations/${a.id}/pin`, { pinned: false })
+    expect((await list(d)).map((r) => [r.id, r.pinnedAt])).toEqual([
+      [b.id, null],
+      [a.id, null],
+    ])
+  })
+
+  test('标记为已完成与取消已完成', async () => {
+    const d = deps()
+    const c = conv(d)
+    await post(d, `/api/conversations/${c.id}/complete`, { completed: true })
+    expect((await list(d))[0]?.completedAt).toBeNumber()
+    // 经远程访问到达的请求照常可用：这些接口不涉及凭证与本机执行。
+    const remote = { ...d, caller: 'remote' } as ApiDeps
+    expect(
+      (await post(remote, `/api/conversations/${c.id}/complete`, { completed: false }))?.status,
+    ).toBe(200)
+    expect((await list(d))[0]?.completedAt).toBeNull()
+  })
+
+  /* 未读由服务端判定：本会话的一轮在已读之后结束。时刻直接写入账本：同一毫秒内的已读与结束无法区分先后。 */
+  test('轮次在已读之后结束时列表显示未读；记为已读后清除，标记为未读后再次显示', async () => {
+    const d = deps()
+    const c = conv(d)
+    expect((await list(d))[0]?.unread).toBe(false)
+    const run = createRun(d.store, {
+      conversationId: c.id,
+      workspaceId: d.wsId as never,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'req-unread',
+      userMessageId: null,
+      messageIdUpperBound: null,
+      contextSnapshot: [],
+    })
+    finishRun(d.store, run.id, { status: 'done', stopReason: 'completed' })
+    d.store.db.query('UPDATE conversations SET read_at = 1 WHERE id = ?').run(c.id)
+    expect((await list(d))[0]?.unread).toBe(true)
+    const one = (await (await call(`/api/conversations/${c.id}`, undefined, d))?.json()) as {
+      conversation: Row
+    }
+    expect(one.conversation.unread).toBe(true)
+
+    await post(d, `/api/conversations/${c.id}/read`, { read: true })
+    expect((await list(d))[0]?.unread).toBe(false)
+    await post(d, `/api/conversations/${c.id}/read`, { read: false })
+    expect((await list(d))[0]?.unread).toBe(true)
+  })
+
+  test('请求体缺少布尔值时返回 422 且不落盘，会话不存在时返回 404', async () => {
+    const d = deps()
+    const c = conv(d)
+    for (const [mark, body] of [
+      ['pin', {}],
+      ['pin', { pinned: 'yes' }],
+      ['complete', { pinned: true }],
+      ['read', undefined],
+    ] as const) {
+      expect((await post(d, `/api/conversations/${c.id}/${mark}`, body))?.status).toBe(422)
+    }
+    expect((await list(d))[0]).toMatchObject({ pinnedAt: null, completedAt: null, unread: false })
+    for (const [mark, key] of [
+      ['pin', 'pinned'],
+      ['complete', 'completed'],
+      ['read', 'read'],
+    ] as const) {
+      expect((await post(d, `/api/conversations/cv_nope/${mark}`, { [key]: true }))?.status).toBe(
+        404,
+      )
+    }
+    expect((await post(d, '/api/conversations/cv_nope/unarchive'))?.status).toBe(404)
+  })
+
+  /* 原始失败形状：归档之后界面上没有恢复入口，会话只能按 id 读取。 */
+  test('已归档的会话经 archived=1 列出，恢复后回到列表；其他取值返回 422', async () => {
+    const d = deps()
+    const c = conv(d, '要恢复的')
+    await post(d, `/api/conversations/${c.id}/archive`)
+    expect(await list(d)).toEqual([])
+    expect((await list(d, '?archived=1')).map((r) => r.id)).toEqual([c.id])
+
+    const res = await post(d, `/api/conversations/${c.id}/unarchive`)
+    expect(res?.status).toBe(200)
+    expect(((await res?.json()) as { conversation: Row }).conversation.id).toBe(c.id)
+    expect((await list(d)).map((r) => r.id)).toEqual([c.id])
+    expect(await list(d, '?archived=1')).toEqual([])
+    expect((await call('/api/conversations?archived=2', undefined, d))?.status).toBe(422)
+  })
+})
+
 describe('会话变更分页接口', () => {
   test('按写入过文件的轮次分页，附带整个会话的合计与游标', async () => {
     const d = deps()

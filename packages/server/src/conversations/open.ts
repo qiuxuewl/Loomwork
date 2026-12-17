@@ -9,8 +9,13 @@
  * 不在此处导入 run-control，否则两个模块互相导入。
  */
 
-import { type ConversationId, conversationSummary, deriveConversationTitle } from '@qywork/core'
-import { createConversation, getConversation, type Store } from '@qywork/store'
+import { type ConversationId, deriveConversationTitle } from '@qywork/core'
+import {
+  conversationSummaryOf,
+  createConversation,
+  getConversation,
+  type Store,
+} from '@qywork/store'
 import type { ConversationPort } from '@qywork/tools'
 import type { EventBus } from '../bus.ts'
 
@@ -33,7 +38,7 @@ export function conversationPortOf(
       })
       deps.bus.publish({
         type: 'conversation.created',
-        conversation: conversationSummary(conversation),
+        conversation: conversationSummaryOf(deps.store, conversation.id)!,
       })
       await send(
         conversation.id,

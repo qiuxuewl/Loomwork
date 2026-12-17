@@ -9,12 +9,14 @@
  */
 
 import { produce } from 'solid-js/store'
+import { noteRead } from '../actions.ts'
 import { client } from '../client.ts'
 import {
   type ConversationView,
   LOCAL_ID_PREFIX,
   type RequestProjection,
   setState,
+  state,
   type TranscriptItem,
 } from '../state.ts'
 import { refreshLatestChangeTurn } from '../views/changes.ts'
@@ -398,6 +400,10 @@ export const runEvents = handlers({
       // 本轮执行完毕，重新读取该轮的变更：实时回执逐条追加，无法折叠出整轮的净效果。
       void refreshLatestChangeTurn(cid)
       clearLive(cid, ev.runId, seq, true)
+    },
+    // 当前会话的一轮结束时用户正在查看它，记为已读。
+    active() {
+      if (state.activeConversation) noteRead(state.activeConversation)
     },
   },
 })

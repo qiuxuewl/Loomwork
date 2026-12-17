@@ -356,6 +356,22 @@
   font: inherit;
   text-align: left;
 }
+/* 标题之后的标记：置顶的图钉、已完成的对勾。不收缩，标题按需截断。图钉的颜色由 `.pinned-mark` 给出。 */
+.conv-mark {
+  flex: none;
+  color: var(--text-tertiary);
+}
+/* 未读的圆点。菜单项中的同一圆点（`.menu-icon`）左右各留 4px，与其他菜单项的 14px 图标同宽，文字对齐。 */
+.conv-unread {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.conv-unread.menu-icon {
+  margin: 0 4px;
+}
 /* 最近修改时间。等宽数字：字宽不一致时列宽随分钟变化。 */
 .conv-time {
   flex: none;

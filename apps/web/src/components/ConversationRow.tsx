@@ -1,14 +1,22 @@
 import type { ConversationSummary } from '@qywork/core'
 import { createSignal, onCleanup, onMount, Show } from 'solid-js'
 import { composing } from '../lib/input/composing.ts'
-import { archiveConversation, deleteConversation, renameConversation } from '../lib/store/index.ts'
+import {
+  archiveConversation,
+  completeConversation,
+  deleteConversation,
+  markConversationUnread,
+  pinConversation,
+  renameConversation,
+} from '../lib/store/index.ts'
 import { fmtWhen } from '../lib/when.ts'
 import { AnchoredMenu } from './AnchoredMenu.tsx'
 import { ConfirmDialog } from './ConfirmDialog.tsx'
-import { IconArchive, IconMore, IconPencil, IconTrash } from './Icons.tsx'
+import { IconArchive, IconCheck, IconMore, IconPencil, IconPin, IconTrash } from './Icons.tsx'
 
 /**
- * 一行会话：标题 + 最近修改时间 + 行内的归档与删除 + `⋯` 菜单（重命名 / 归档 / 删除）。在行上按右键打开同一个菜单。
+ * 一行会话：标题 + 标记（置顶的图钉、已完成的对勾、未读的圆点）+ 最近修改时间 + 行内的归档与删除 + `⋯` 菜单
+ * （重命名 / 置顶 / 标记为已完成 / 标记为未读 / 归档 / 删除）。在行上按右键打开同一个菜单。
  *
  * 归档与删除在行内各有一个按钮：指针悬停或键盘焦点进入本行时显示，占用最近修改时间的位置。
  * 两者仍经确认弹窗执行，弹窗标题带会话标题。不支持悬停的设备上不显示行内按钮，操作经 `⋯` 菜单进行：
@@ -103,6 +111,8 @@ export function ConversationRow(props: {
 
   /** 空标题与会话列表的写法一致。 */
   const title = () => props.conversation.title || '新对话'
+  const pinned = () => props.conversation.pinnedAt !== null
+  const completed = () => props.conversation.completedAt !== null
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: 右键是指针设备上的第二个入口，键盘经可聚焦的 `⋯` 按钮打开同一菜单
@@ -123,6 +133,15 @@ export function ConversationRow(props: {
           <>
             <button class="conv-open" type="button" onClick={() => props.onOpen()}>
               <span class="truncate">{title()}</span>
+              <Show when={pinned()}>
+                <IconPin size={12} class="conv-mark pinned-mark" />
+              </Show>
+              <Show when={completed()}>
+                <IconCheck size={12} class="conv-mark" />
+              </Show>
+              <Show when={props.conversation.unread}>
+                <span class="conv-unread" />
+              </Show>
               {/* `aria-hidden`：它与会话流中的读数条重复，屏幕阅读器已播报过该信息。 */}
               <Show when={props.running}>
                 <span class="conv-run" aria-hidden="true">
@@ -197,6 +216,35 @@ export function ConversationRow(props: {
                     <IconPencil size={14} />
                     重命名
                   </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() =>
+                      void run(() => pinConversation(props.conversation.id, !pinned()))
+                    }
+                  >
+                    <IconPin size={14} />
+                    {pinned() ? '取消置顶' : '置顶'}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() =>
+                      void run(() => completeConversation(props.conversation.id, !completed()))
+                    }
+                  >
+                    <IconCheck size={14} />
+                    {completed() ? '取消已完成' : '标记为已完成'}
+                  </button>
+                  {/* 已是未读时同样显示：轮次在菜单打开期间结束时该行变为未读，按状态隐藏会使菜单在绘制之后变短（B9）。 */}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void run(() => markConversationUnread(props.conversation.id))}
+                  >
+                    <span class="conv-unread menu-icon" />
+                    标记为未读
+                  </button>
                   <button type="button" role="menuitem" onClick={() => setArmed('archive')}>
                     <IconArchive size={14} />
                     归档
@@ -231,7 +279,6 @@ export function ConversationRow(props: {
       <ConfirmDialog
         open={armed() !== null}
         title={`${armed() === 'delete' ? '删除' : '归档'}会话「${title()}」？`}
-        message={armed() === 'delete' ? undefined : '归档后无法在界面中恢复。'}
         confirmLabel={armed() === 'delete' ? '删除' : '归档'}
         danger={armed() === 'delete'}
         onConfirm={() => {

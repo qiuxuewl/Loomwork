@@ -412,6 +412,49 @@
   color: var(--danger);
 }
 
+/* ── 项目的已归档会话（`ArchivedDialog`）──
+   宽高固定（min / max 取同一个值）：条数、读取状态与恢复之后框不缩放，条目在列表内滚动。 */
+.archived-dialog {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 2 * var(--s-4)));
+  height: min(420px, calc(100svh - 2 * var(--s-4)));
+  min-height: min(420px, calc(100svh - 2 * var(--s-4)));
+  max-height: min(420px, calc(100svh - 2 * var(--s-4)));
+  padding: var(--s-4);
+  border-radius: var(--r-lg);
+  background: var(--bg-raised);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-lg);
+}
+.archived-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+.archived-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: var(--s-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.archived-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 4px 0;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+.archived-row > .truncate {
+  flex: 1;
+  min-width: 0;
+}
+
 /* ── 会话搜索（`SearchDialog`）──
    宽高固定：结果数量与补建状态变化时框不缩放，结果在列表内滚动。窄屏下取视口减去遮罩内边距，仍是打开时确定的固定值。 */
 .search-dialog {

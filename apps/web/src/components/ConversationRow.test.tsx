@@ -5,6 +5,8 @@
  * 失焦即取消时输入的名称被丢弃。
  * 另覆盖会话行与项目行（`ProjectRow.tsx`）的右键：打开与 `⋯` 相同的菜单。原始失败形状：在行上按右键没有菜单。
  * 另覆盖左栏的三项：会话行行内的归档与删除、每个项目默认列出的会话数（`Sidebar.tsx`）、项目的重命名。
+ * 另覆盖会话的置顶、已完成与未读（行上的标记、菜单项、打开即已读、忙闲变为空闲时重新读取该行、当前会话的一轮结束时记为已读；
+ * `lib/store/actions.ts` 与 `events/global.ts`、`events/run.ts` 中的对应处理），以及项目的「已归档」列表（`ArchivedDialog.tsx`）。
  *
  * 原始失败形状：会话已删除、空间未回收，而界面上没有任何提示。服务端分别返回这两件事
  * （`{ ok: true, reclaimError }`），前端也必须分别处理：会话行照常消失，该提示显示在既有的提示区域中，
@@ -47,6 +49,9 @@ const CONVERSATION: ConversationSummary = {
   mode: 'auto',
   createdAt: 1,
   updatedAt: 2,
+  pinnedAt: null,
+  completedAt: null,
+  unread: false,
 }
 
 beforeEach(async () => {
@@ -64,6 +69,10 @@ afterEach(async () => {
   dispose?.()
   dispose = undefined
   document.body.replaceChildren()
+  // 项目的展开状态在挂载之间保留（刷新恢复）：收起项目的用例不清除时，之后挂载的侧栏不列出任何会话。
+  const { flushSession } = await import('../lib/session.ts')
+  flushSession()
+  sessionStorage.clear()
   restoreApi?.()
   restoreApi = undefined
   const store = await import('../lib/store/index.ts')
@@ -429,7 +438,14 @@ describe('在行上按右键', () => {
       () => '菜单未展开',
     )
     expect(event.defaultPrevented).toBe(true)
-    expect(items(host, '.conv-menu')).toEqual(['重命名', '归档', '删除'])
+    expect(items(host, '.conv-menu')).toEqual([
+      '重命名',
+      '置顶',
+      '标记为已完成',
+      '标记为未读',
+      '归档',
+      '删除',
+    ])
     expect(host.querySelector('.conv-more')?.getAttribute('aria-expanded')).toBe('true')
     // 只打开被点击的一行的菜单。
     expect(host.querySelector('.project-menu')).toBeNull()
@@ -599,6 +615,8 @@ describe('会话行行内的归档与删除', () => {
     )
     const dialog = host.querySelector('[role="alertdialog"]')!
     expect(dialog.querySelector('.confirm-title')?.textContent).toBe('归档会话「删掉这一条」？')
+    // 归档的会话可经「已归档」恢复，确认框不再声明无法恢复。
+    expect(dialog.querySelector('.confirm-message')).toBeNull()
     dialog.querySelector<HTMLButtonElement>('.confirm-actions .btn-primary')!.click()
     await waitFor(
       () => host.querySelectorAll('.conv-row').length === 0,
@@ -800,5 +818,243 @@ describe('项目行', () => {
     expect(host.querySelectorAll('.conv-row')).toHaveLength(0)
     // 收起后仍标明当前所在的项目。
     expect(host.querySelector('.project-head')?.classList.contains('current')).toBe(true)
+  })
+})
+
+describe('会话的置顶、已完成与未读', () => {
+  const SECOND: ConversationSummary = {
+    ...CONVERSATION,
+    id: 'cv_2' as ConversationSummary['id'],
+    title: '第二条',
+  }
+  const menuItem = (host: HTMLElement, label: string) =>
+    [...host.querySelectorAll<HTMLButtonElement>('.conv-menu [role="menuitem"]')].find(
+      (item) => item.textContent?.trim() === label,
+    )
+  /** 打开第 `index` 行的 `⋯` 菜单并点击名为 `label` 的菜单项。 */
+  async function clickItem(host: HTMLElement, index: number, label: string) {
+    host.querySelectorAll<HTMLButtonElement>('.conv-more')[index]?.click()
+    await waitFor(
+      () => menuItem(host, label) !== undefined,
+      () =>
+        [...host.querySelectorAll('.conv-menu [role="menuitem"]')]
+          .map((i) => i.textContent)
+          .join('、'),
+    )
+    menuItem(host, label)?.click()
+  }
+  const row = (host: HTMLElement, title: string) =>
+    [...host.querySelectorAll('.conv-row')].find(
+      (r) => r.querySelector('.conv-open .truncate')?.textContent === title,
+    )
+
+  /** 原始失败形状：会话只按最近修改时间排列，常用的会话随其他会话的更新下移，没有固定位置。 */
+  test('「置顶」之后按服务端的顺序排到最前并显示图钉，菜单项变为「取消置顶」', async () => {
+    let pinnedAt: number | null = null
+    const second = () => ({ ...SECOND, pinnedAt })
+    const host = await mountSidebar(
+      () => ({ ok: true }),
+      [],
+      (path, init) => {
+        if (path === '/api/conversations/cv_2/pin' && init?.method === 'POST') {
+          pinnedAt = (JSON.parse(String(init.body)) as { pinned: boolean }).pinned ? 5 : null
+          return { conversation: second() }
+        }
+        if (path === '/api/conversations') {
+          return {
+            conversations: pinnedAt ? [second(), CONVERSATION] : [CONVERSATION, second()],
+          }
+        }
+        return undefined
+      },
+    )
+    const store = await import('../lib/store/index.ts')
+    store.setState({ conversations: [{ ...CONVERSATION }, second()], activeConversation: 'cv_1' })
+    await waitFor(
+      () => titles(host).join() === '删掉这一条,第二条',
+      () => titles(host).join(),
+    )
+    expect(host.querySelector('.pinned-mark')).toBeNull()
+
+    await clickItem(host, 1, '置顶')
+    await waitFor(
+      () => titles(host).join() === '第二条,删掉这一条',
+      () => titles(host).join(),
+    )
+    expect(row(host, '第二条')?.querySelector('.pinned-mark')).not.toBeNull()
+    expect(row(host, '删掉这一条')?.querySelector('.pinned-mark')).toBeNull()
+
+    await clickItem(host, 0, '取消置顶')
+    await waitFor(
+      () => titles(host).join() === '删掉这一条,第二条',
+      () => titles(host).join(),
+    )
+    expect(host.querySelector('.pinned-mark')).toBeNull()
+  })
+
+  test('「标记为已完成」显示对勾，「取消已完成」后移除', async () => {
+    const host = await mountSidebar(
+      () => ({ ok: true }),
+      [],
+      (path, init) => {
+        if (path === '/api/conversations/cv_1/complete' && init?.method === 'POST') {
+          const { completed } = JSON.parse(String(init.body)) as { completed: boolean }
+          return { conversation: { ...CONVERSATION, completedAt: completed ? 7 : null } }
+        }
+        return undefined
+      },
+    )
+    await clickItem(host, 0, '标记为已完成')
+    await waitFor(
+      () => host.querySelector('.conv-open .conv-mark') !== null,
+      () => host.querySelector('.conv-open')?.innerHTML ?? '',
+    )
+    await clickItem(host, 0, '取消已完成')
+    await waitFor(
+      () => host.querySelector('.conv-open .conv-mark') === null,
+      () => host.querySelector('.conv-open')?.innerHTML ?? '',
+    )
+  })
+
+  /** 原始失败形状：后台结束的一轮在侧栏中没有任何标记，看过的会话也无法再标记为待查看。 */
+  test('「标记为未读」显示圆点；打开该会话即记为已读，圆点消失', async () => {
+    const reads: boolean[] = []
+    const host = await mountSidebar(
+      () => ({ ok: true }),
+      [],
+      (path, init) => {
+        if (path === '/api/conversations/cv_1/read' && init?.method === 'POST') {
+          const { read } = JSON.parse(String(init.body)) as { read: boolean }
+          reads.push(read)
+          return { conversation: { ...CONVERSATION, unread: !read } }
+        }
+        return undefined
+      },
+    )
+    expect(host.querySelector('.conv-open .conv-unread')).toBeNull()
+    await clickItem(host, 0, '标记为未读')
+    await waitFor(
+      () => host.querySelector('.conv-open .conv-unread') !== null,
+      () => host.querySelector('.conv-open')?.innerHTML ?? '',
+    )
+    host.querySelector<HTMLButtonElement>('.conv-open')?.click()
+    await waitFor(
+      () => host.querySelector('.conv-open .conv-unread') === null,
+      () => host.querySelector('.conv-open')?.innerHTML ?? '',
+    )
+    expect(reads).toEqual([false, true])
+  })
+
+  /**
+   * 原始失败形状：其他会话的一轮在后台结束，未打开它的客户端的侧栏没有变化。`run.finished` 只发送给打开了该会话的客户端，
+   * 未打开的客户端只收到工作区级的 `conversation.busy`。
+   */
+  test('其他会话变为空闲时重新读取该行并显示未读；当前会话的一轮结束时记为已读', async () => {
+    const reads: string[] = []
+    const host = await mountSidebar(
+      () => ({ ok: true }),
+      [],
+      (path, init) => {
+        if (path === '/api/conversations/cv_2' && !init?.method) {
+          return { conversation: { ...SECOND, unread: true }, workspace: null }
+        }
+        if (path === '/api/conversations/cv_1/read' && init?.method === 'POST') {
+          reads.push(path)
+          return { conversation: { ...CONVERSATION, unread: false } }
+        }
+        return undefined
+      },
+    )
+    const store = await import('../lib/store/index.ts')
+    store.setState({
+      conversations: [{ ...CONVERSATION, unread: true }, { ...SECOND }],
+      activeConversation: 'cv_1',
+    })
+    await waitFor(
+      () => host.querySelectorAll('.conv-row').length === 2,
+      () => host.textContent ?? '',
+    )
+    expect(row(host, '第二条')?.querySelector('.conv-unread')).toBeNull()
+
+    store.applyEvent({
+      seq: 1,
+      at: 0,
+      event: { type: 'conversation.busy', conversationId: 'cv_2' as never, busy: false },
+    })
+    await waitFor(
+      () => row(host, '第二条')?.querySelector('.conv-unread') != null,
+      () => row(host, '第二条')?.innerHTML ?? '',
+    )
+
+    store.applyEvent({
+      seq: 2,
+      at: 0,
+      conversationId: 'cv_1' as never,
+      event: {
+        type: 'run.finished',
+        runId: 'rn_1',
+        status: 'done',
+        stopReason: 'completed',
+        usage: { inputTokens: 0, outputTokens: 0 },
+        fileChanges: [],
+      } as never,
+    })
+    await waitFor(
+      () => row(host, '删掉这一条')?.querySelector('.conv-unread') == null,
+      () => row(host, '删掉这一条')?.innerHTML ?? '',
+    )
+    expect(reads).toEqual(['/api/conversations/cv_1/read'])
+  })
+})
+
+describe('项目的已归档列表', () => {
+  /** 原始失败形状：归档之后界面上没有恢复入口，会话只能按 id 读取。 */
+  test('「已归档」列出已归档的会话，「恢复」后该条移出列表、弹窗保持打开，侧栏重新读取并显示它', async () => {
+    const OLD: ConversationSummary = {
+      ...CONVERSATION,
+      id: 'cv_old' as ConversationSummary['id'],
+      title: '旧会话',
+    }
+    let restored = false
+    const host = await mountSidebar(
+      () => ({ ok: true }),
+      [],
+      (path, init) => {
+        if (path === '/api/conversations?ws=ws_1&archived=1') {
+          return { conversations: restored ? [] : [OLD] }
+        }
+        if (path === '/api/conversations/cv_old/unarchive' && init?.method === 'POST') {
+          restored = true
+          return { conversation: OLD }
+        }
+        if (path === '/api/conversations') {
+          return { conversations: restored ? [CONVERSATION, OLD] : [CONVERSATION] }
+        }
+        return undefined
+      },
+    )
+    host.querySelector<HTMLButtonElement>('.project-more')?.click()
+    await waitFor(
+      () => host.querySelector('.project-menu') !== null,
+      () => '菜单未展开',
+    )
+    ;[...host.querySelectorAll<HTMLButtonElement>('.project-menu [role="menuitem"]')]
+      .find((item) => item.textContent?.trim() === '已归档')
+      ?.click()
+    await waitFor(
+      () => host.querySelector('.archived-row') !== null,
+      () => host.querySelector('.archived-dialog')?.textContent ?? '弹窗未打开',
+    )
+    expect(host.querySelector('.archived-row .truncate')?.textContent).toBe('旧会话')
+    expect(titles(host)).toEqual(['删掉这一条'])
+
+    host.querySelector<HTMLButtonElement>('.archived-row button')?.click()
+    await waitFor(
+      () => titles(host).join() === '删掉这一条,旧会话',
+      () => titles(host).join(),
+    )
+    expect(host.querySelector('.archived-row')).toBeNull()
+    expect(host.querySelector('.archived-dialog')).not.toBeNull()
+    expect(host.querySelector('.archived-dialog .np-error')?.textContent).toBe('')
   })
 })

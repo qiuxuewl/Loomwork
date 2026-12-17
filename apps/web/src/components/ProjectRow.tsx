@@ -10,6 +10,7 @@ import {
   revealWorkspace,
 } from '../lib/store/index.ts'
 import { AnchoredMenu } from './AnchoredMenu.tsx'
+import { ArchivedDialog } from './ArchivedDialog.tsx'
 import { ConfirmDialog } from './ConfirmDialog.tsx'
 import { RenameInput } from './ConversationRow.tsx'
 import {
@@ -38,8 +39,8 @@ import {
  * **不渲染该项**，而不是渲染后点击报错（B5）。「移除」对当前项目同样显示：服务端会指定接下来切换到哪个
  * 项目，只有它是最后一个项目时才返回 409，此时拒绝理由由服务端给出，比隐藏按钮更清楚。
  *
- * **两个破坏性操作都需要确认。** 移除和归档都不删除数据，但都会使条目从界面上消失，而恢复方式并不
- * 直观：移除后需重新添加同一路径，归档后在界面上无法恢复（这是用户明确要求的语义）。因此确认文字中完整写明边界（B7）。
+ * **两个破坏性操作都需要确认。** 移除和归档都不删除数据，但都会使条目从界面上消失：移除后需重新添加同一路径，
+ * 归档的会话经「已归档」列表（`ArchivedDialog`）逐条恢复。因此确认文字中写明边界（B7）。
  */
 export function ProjectRow(props: {
   workspace: KnownWorkspace
@@ -58,6 +59,7 @@ export function ProjectRow(props: {
   const [renaming, setRenaming] = createSignal(false)
   /** 等待确认的操作。null 表示没有。同一时刻最多一个。 */
   const [armed, setArmed] = createSignal<'remove' | 'archive' | null>(null)
+  const [archivedOpen, setArchivedOpen] = createSignal(false)
 
   const close = () => {
     setMenuOpen(false)
@@ -263,6 +265,18 @@ export function ProjectRow(props: {
               归档会话
             </button>
 
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false)
+                setArchivedOpen(true)
+              }}
+            >
+              <IconArchive size={14} />
+              已归档
+            </button>
+
             {/* 当前项目也能移除，服务端会指定接下来切换到哪个项目。只有最后一个项目才返回 409，
                   该情况下此处仍显示按钮：拒绝理由由服务端给出，比隐藏按钮更清楚。 */}
             <button class="danger" type="button" role="menuitem" onClick={() => setArmed('remove')}>
@@ -294,6 +308,13 @@ export function ProjectRow(props: {
           void run(() => confirmed(action))
         }}
         onCancel={() => setArmed(null)}
+      />
+
+      <ArchivedDialog
+        open={archivedOpen()}
+        workspaceId={props.workspace.id}
+        onRestored={() => props.onChanged?.()}
+        onClose={() => setArchivedOpen(false)}
       />
     </div>
   )
