@@ -19,7 +19,7 @@ import { bearerChallenge } from './challenge.ts'
 import { beginMcpLogin, completeMcpLogin, logoutMcp } from './login.ts'
 import { type OAuthFixtureOptions, startOAuthFixture } from './oauth.test-helper.ts'
 import { mcpOAuthSecrets, oauthStorePath, readEntry } from './store.ts'
-import { mcpLoginStamp } from './token.ts'
+import { bearerFor, mcpLoginStamp } from './token.ts'
 
 const REDIRECT = 'http://127.0.0.1:7717/internal/mcp-oauth/callback'
 
@@ -243,6 +243,21 @@ describe('连接与续期', () => {
     expect(grants(f, 'refresh_token')).toHaveLength(1)
   })
 
+  test('续期时令牌端点暂时故障（503）：保留登录信息，恢复后续期成功', async () => {
+    const { f, spec } = fixture()
+    await signIn(f, spec)
+    f.revokeAccess()
+    f.state.unavailableRefresh = true
+    const failed = await connect(spec)
+    expect(failed.failures[0]?.login).toBeUndefined()
+    expect(readEntry(spec.url)).toBeDefined()
+
+    f.state.unavailableRefresh = false
+    const again = await connect(spec)
+    expect(again.failures).toEqual([])
+    expect(grants(f, 'refresh_token')).toHaveLength(2)
+  })
+
   test('退出登录后不再携带令牌，连接回到需要登录', async () => {
     const { f, spec } = fixture()
     await signIn(f, spec)
@@ -251,6 +266,12 @@ describe('连接与续期', () => {
     const registry = await connect(spec)
     expect(registry.failures[0]?.login).toBe(true)
     expect(f.state.seenAuthorization.at(-1)).toBeNull()
+  })
+
+  test('非回环的 http 服务地址不登录、不携带令牌：令牌以明文传输', async () => {
+    const plain: HttpServerSpec = { transport: 'http', url: 'http://mcp.example.com/mcp' }
+    await expect(beginMcpLogin('docs', plain, REDIRECT)).rejects.toThrow('不是 https')
+    expect(bearerFor(plain)).toBeNull()
   })
 
   test('配置中已填写 Authorization 请求头的服务不走 OAuth：沿用该请求头，失败时指向 headers', async () => {

@@ -30,6 +30,8 @@ export interface OAuthFixtureState {
   expiresIn: number
   /** 拒绝刷新令牌的续期。 */
   rejectRefresh: boolean
+  /** 令牌端点对续期请求返回 503（暂时故障）。 */
+  unavailableRefresh: boolean
   /** MCP 服务收到的 `Authorization` 头，按请求顺序。 */
   seenAuthorization: (string | null)[]
 }
@@ -56,6 +58,7 @@ export function startOAuthFixture(options: OAuthFixtureOptions = {}): OAuthFixtu
     tokenRequests: [],
     expiresIn: 3600,
     rejectRefresh: false,
+    unavailableRefresh: false,
     seenAuthorization: [],
   }
   /** client_id → 注册时登记的回调地址。 */
@@ -150,6 +153,7 @@ export function startOAuthFixture(options: OAuthFixtureOptions = {}): OAuthFixtu
           return issue(grant.client, grant.resource)
         }
         if (form.get('grant_type') === 'refresh_token') {
+          if (state.unavailableRefresh) return new Response('busy', { status: 503 })
           const held = refresh.get(form.get('refresh_token') ?? '')
           if (state.rejectRefresh || !held || held.client !== form.get('client_id')) {
             return deny('invalid_grant')

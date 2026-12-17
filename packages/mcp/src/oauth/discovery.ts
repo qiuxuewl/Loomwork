@@ -33,16 +33,19 @@ function isLoopback(hostname: string): boolean {
   return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]'
 }
 
+/** https 地址，或回环地址上的 http 地址：令牌只经这类地址发送，其余 http 地址以明文传输。 */
+export function isSecureUrl(value: unknown): boolean {
+  const parsed = typeof value === 'string' ? URL.parse(value) : null
+  return (
+    parsed !== null &&
+    (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLoopback(parsed.hostname)))
+  )
+}
+
 /** 授权服务器的地址与端点：https，或回环地址上的 http。`label` 是报错中对该值的称呼。 */
 function secureEndpoint(value: unknown, label: string): string {
-  const parsed = typeof value === 'string' ? URL.parse(value) : null
-  if (
-    !parsed ||
-    !(parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLoopback(parsed.hostname)))
-  ) {
-    throw new Error(`${label}不是 https 地址：${String(value)}`)
-  }
-  return parsed.href
+  if (!isSecureUrl(value)) throw new Error(`${label}不是 https 地址：${String(value)}`)
+  return new URL(value as string).href
 }
 
 /**

@@ -7,6 +7,7 @@
 
 import type { HttpServerSpec } from '@qywork/core'
 import type { McpBearer } from '../transport.ts'
+import { isSecureUrl } from './discovery.ts'
 import {
   forgetLogin,
   type OAuthClient,
@@ -63,7 +64,12 @@ export async function requestTokens(
   if (!res.ok) {
     const error = typeof json?.error === 'string' ? json.error : `HTTP ${res.status}`
     const detail = typeof json?.error_description === 'string' ? `：${json.error_description}` : ''
-    throw new TokenRequestRejected(`授权服务拒绝了令牌请求（${error}）${detail}`)
+    // 只有 400 与 401 是授权服务对该请求的裁决（RFC 6749 第 5.2 节）。5xx、429 等是暂时故障：
+    // 按拒绝处理时续期一次失败即删除登录信息，用户须重新登录。
+    if (res.status === 400 || res.status === 401) {
+      throw new TokenRequestRejected(`授权服务拒绝了令牌请求（${error}）${detail}`)
+    }
+    throw new Error(`授权服务暂时无法处理令牌请求（HTTP ${res.status}）${detail}`)
   }
   const access = json?.access_token
   if (typeof access !== 'string' || !access) {
@@ -128,7 +134,8 @@ function renew(url: string, rejected: string): Promise<string | null> {
 
 /** HTTP 传输的令牌来源。配置中已填写 `Authorization` 请求头的服务返回 null。 */
 export function bearerFor(spec: HttpServerSpec): McpBearer | null {
-  if (hasAuthorizationHeader(spec)) return null
+  // 非回环的 http 地址不携带令牌：令牌以明文传输。登录在同一条件下拒绝（`beginMcpLogin`）。
+  if (hasAuthorizationHeader(spec) || !isSecureUrl(spec.url)) return null
   return {
     async token() {
       const tokens = readEntry(spec.url)?.tokens

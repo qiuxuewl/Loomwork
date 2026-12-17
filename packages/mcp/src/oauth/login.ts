@@ -10,7 +10,7 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import type { HttpServerSpec } from '@qywork/core'
-import { type AuthorizationServer, discover } from './discovery.ts'
+import { type AuthorizationServer, discover, isSecureUrl } from './discovery.ts'
 import { forgetLogin, type OAuthClient, writeEntry } from './store.ts'
 import { hasAuthorizationHeader, requestTokens } from './token.ts'
 
@@ -88,6 +88,9 @@ export async function beginMcpLogin(
 ): Promise<string> {
   if (hasAuthorizationHeader(spec)) {
     throw new Error('配置中已填写 Authorization 请求头，该服务不使用 OAuth 登录')
+  }
+  if (!isSecureUrl(spec.url)) {
+    throw new Error('服务地址不是 https，令牌会以明文传输，不能经 OAuth 登录')
   }
   const found = await discover(spec.url, spec.headers ?? {})
   const client = await register(found.server, redirectUri)
