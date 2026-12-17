@@ -220,7 +220,8 @@ export const squareTool: ToolSpec = {
         ? text(args.target)
         : null
   },
-  permissionEffect: 'network',
+  // 发布与下架写入创作广场，按 `write` 声明：计划模式放行 `network`，不得放行写入远端的操作。
+  permissionEffect: (args) => (actionOf(args) === 'list' ? 'network' : 'write'),
   parallelSafe: false,
   requires: [SquarePort],
   async fn(args, ctx) {

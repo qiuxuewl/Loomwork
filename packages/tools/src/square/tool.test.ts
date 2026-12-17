@@ -1,7 +1,8 @@
 /**
  * 覆盖范围：`square/tool.ts`（`square`）。端口由夹具记录收到的请求：
  * 发布时按类型组成发布来源（技能按名称查找）、读取封面图片、视频作品没有封面且本机无法解码时不发布、端口的拒绝原因原样返回；
- * 列出发布记录的状态与驳回原因；下架需要条目 id；不合法的操作不调用端口。
+ * 列出发布记录的状态与驳回原因；下架需要条目 id；不合法的操作不调用端口；
+ * 列出按 `network` 声明，发布与下架按 `write` 声明（计划模式放行前者、拒绝后者）。
  */
 
 import { beforeAll, describe, expect, test } from 'bun:test'
@@ -196,5 +197,17 @@ describe('square：列出与下架', () => {
     expect(out.status).toBe('failure')
     expect(sent).toHaveLength(0)
     expect(removed).toHaveLength(0)
+  })
+})
+
+describe('square：权限效果', () => {
+  test('列出为 network，发布与下架为 write', () => {
+    const effect = (action: string) =>
+      typeof squareTool.permissionEffect === 'function'
+        ? squareTool.permissionEffect({ action })
+        : squareTool.permissionEffect
+    expect(effect('list')).toBe('network')
+    expect(effect('publish')).toBe('write')
+    expect(effect('remove')).toBe('write')
   })
 })

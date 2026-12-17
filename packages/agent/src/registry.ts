@@ -165,7 +165,7 @@ export interface ToolContext {
   requestPermission(call: {
     toolName: string
     args: Record<string, unknown>
-    /** 本次调用的权限效果（`resolvePermissionEffect`）。计划模式据此只放行 `read`。 */
+    /** 本次调用的权限效果（`resolvePermissionEffect`）。计划模式据此只放行 `read` 与 `network`。 */
     effect: PermissionEffect
     /** 本次调用将执行的命令（`ToolSpec.commandLine`）。不执行命令的调用没有该字段。 */
     command?: CommandLine

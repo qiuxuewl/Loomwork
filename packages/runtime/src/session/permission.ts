@@ -24,8 +24,9 @@ import type { SessionState } from './types.ts'
  * 账本中有实际记录，模型随即改用 shell 读取了同一个文件
  * （会话 `cv_0msw3jst9`）。
  *
- * `plan` 模式只放行 `read` 效果的调用，其余一律拒绝，不询问：计划模式的出口是 `submit_plan` 经用户批准，
- * 逐次询问会使用户在计划批准之前放行写入。放行的读取调用照 `auto` 裁决。
+ * `plan` 模式只放行 `read` 与 `network` 效果的调用（读取本机内容、搜索与获取网页），其余一律拒绝，不询问：
+ * 计划模式的出口是 `submit_plan` 经用户批准，逐次询问会使用户在计划批准之前放行写入。放行的调用照 `auto` 裁决。
+ * 写入远端的操作（创作广场的发布与下架）声明为 `write`，不属于 `network`。
  *
  * `auto` 模式下各类工具的处理方式。判据是该操作由谁决定，而不是代码来源：
  *
@@ -69,11 +70,11 @@ export async function decide(
   // 每次裁决从账本读取：运行中切换模式后，下一次调用即按新模式裁决，路径范围随裁决一并给出。
   const mode = permissionModeOf(session.opts.store, conversationId)
   if (mode === 'full') return { allowed: true, unrestrictedPaths: true }
-  if (mode === 'plan' && call.effect !== 'read') {
+  if (mode === 'plan' && call.effect !== 'read' && call.effect !== 'network') {
     return {
       allowed: false,
       reason:
-        '当前权限模式为「计划」，只能执行读取类操作，该调用未执行。' +
+        '当前权限模式为「计划」，只能读取本机内容、搜索与获取网页，该调用未执行。' +
         '调查完成后调用 submit_plan 提交计划，用户批准后权限模式切换为用户所选的模式，再执行该操作。',
     }
   }

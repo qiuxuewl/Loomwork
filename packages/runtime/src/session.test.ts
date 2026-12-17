@@ -2484,7 +2484,7 @@ describe('逐次确认与计划模式的裁决', () => {
     withPort.store.close()
   })
 
-  test('计划模式只放行 read 效果：写入与执行直接拒绝且不询问，拒绝说明要求先提交计划', async () => {
+  test('计划模式只放行 read 与 network 效果：写入与执行直接拒绝且不询问，拒绝说明要求先提交计划', async () => {
     const { s, store, conv, asked } = await confirming({ allowed: true }, 'plan')
     const st = stateOf(s)
     const write = await decideWith(st, conv, { toolName: 'write_file', args: {}, effect: 'write' })
@@ -2497,6 +2497,12 @@ describe('逐次确认与计划模式的裁决', () => {
     expect(await decideWith(st, conv, { toolName: 'read_file', args: {}, effect: 'read' })).toEqual(
       { allowed: true },
     )
+    expect(
+      await decideWith(st, conv, { toolName: 'web_search', args: {}, effect: 'network' }),
+    ).toEqual({ allowed: true })
+    expect(
+      (await decideWith(st, conv, { toolName: 'subagent', args: {}, effect: 'execute' })).allowed,
+    ).toBe(false)
     store.close()
   })
 
