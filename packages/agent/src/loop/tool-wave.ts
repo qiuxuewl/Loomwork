@@ -319,8 +319,9 @@ function withStep(
  * 执行一次调用，前后各经过一次用户的钩子（`HookPort`）。
  *
  * 顺序：PreToolUse → 权限裁决（`registry.execute` 内）→ 执行 → PostToolUse。钩子在裁决之前，
- * 两种权限模式下都执行；它只能拒绝，被它放行的调用仍经裁决，因此不能借钩子放开被裁决拒绝的调用。
- * 被钩子拒绝的调用不写入「即将执行」时间戳（`markExecuting`）：它确定未执行，崩溃恢复不应记为执行状态不明。
+ * 各权限模式下都执行；它只能拒绝，被它放行的调用仍经裁决，因此不能借钩子放开被裁决拒绝的调用。
+ * 「即将执行」时间戳（`markExecuting`）由 `registry.execute` 在裁决放行之后写入：被钩子或裁决拒绝的调用、
+ * 等待用户确认期间停止的调用都确定未执行，崩溃恢复与停止不应记为执行状态不明。
  * PostToolUse 只在执行器实际执行时调用：被拒绝的调用没有可供检查的执行结果。
  */
 async function executeWithHooks(
@@ -346,9 +347,7 @@ async function executeWithHooks(
       }
     }
   }
-  // 必须在调用执行器之前写入「即将执行」时间戳：崩溃恢复以此区分未执行与执行状态不明的调用。
-  markExecuting()
-  const outcome = await registry.execute(call.name, call.arguments, ctx)
+  const outcome = await registry.execute(call.name, call.arguments, ctx, markExecuting)
   if (hooks && outcome.executed) {
     const post = await hooks.afterTool(
       {

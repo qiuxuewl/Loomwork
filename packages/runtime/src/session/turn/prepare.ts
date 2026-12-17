@@ -196,12 +196,12 @@ export async function prepareTurn(
           subagents: subagents.map((item) => ({ ...item, label: modelLabel(config, item) })),
         }
       : {}
-  // 运行环境随快照冻结。auto 模式下工作区 Python 环境在此确保存在，命令中的 python 与 pip 指向它
-  // （tools `commandEnv`）；完全访问模式不创建，装入全局还是工作区由模型选择。
+  // 运行环境随快照冻结。auto 与计划模式下工作区 Python 环境在此确保存在，命令中的 python 与 pip 指向它
+  // （tools `commandEnv`）；计划批准后本轮即按自动审批执行命令。完全访问模式不创建，装入全局还是工作区由模型选择。
   const mode = permissionModeOf(store, conversationId)
   const python = findPython(config)
   const venvError =
-    python && mode === 'auto'
+    python && mode !== 'full'
       ? await ensureWorkspacePython(session.opts.workspaceRoot, python)
       : null
   const environment = await describeEnvironment(

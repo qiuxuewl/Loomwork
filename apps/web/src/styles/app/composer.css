@@ -456,6 +456,19 @@
   top: round(calc(6.5px - 0.38em), 1px);
 }
 
+/* 权限模式选择的容器：菜单按它判定外部点击。与 chip 同排，不参与伸缩。 */
+.mode-chip-wrap {
+  display: flex;
+  flex: none;
+}
+/* 权限模式菜单：`anchored-menu` 的实例，只设宽度。 */
+.mode-menu {
+  min-width: 112px;
+}
+.mode-menu > button[aria-checked="true"] {
+  color: var(--accent);
+}
+
 /* 只读的 chip（「运行于 <项目>」）：不是控件，不设悬停反馈；
    有悬停反馈即暗示它可以点击。 */
 .mode-chip.static {

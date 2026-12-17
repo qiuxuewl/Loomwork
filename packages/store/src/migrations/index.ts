@@ -119,6 +119,7 @@ import { migration096 } from './096-conversation-search.ts'
 import { migration097 } from './097-file-checkpoint-after.ts'
 import { migration098 } from './098-schedule-permission-mode.ts'
 import { migration099 } from './099-conversation-pinned-completed-read.ts'
+import { migration100 } from './100-permission-mode-plan.ts'
 import type { Migration } from './shared.ts'
 
 export const MIGRATIONS: Migration[] = [
@@ -221,6 +222,7 @@ export const MIGRATIONS: Migration[] = [
   migration097,
   migration098,
   migration099,
+  migration100,
 ]
 
 /**

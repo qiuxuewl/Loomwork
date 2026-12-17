@@ -338,6 +338,7 @@ export {
   isInlineImage,
   isInlineVideo,
   isNoticeStep,
+  isPermissionMode,
   type Message,
   type MessageOrigin,
   matchesToolCallCheck,
@@ -345,6 +346,8 @@ export {
   modelMention,
   type NodePhase,
   type NodeState,
+  PERMISSION_MODE_LABELS,
+  PERMISSION_MODES,
   type PermissionMode,
   PROVIDER_KINDS,
   type ProviderFailureCause,
@@ -582,6 +585,7 @@ export type {
   GoalCheckEvent,
   PanelTabsEvent,
   SharedPanelTab,
+  ToolPermissionEvent,
 } from './protocol/events.ts'
 // 单次派发任务卡上子节点的 id：服务端发送事件、前端绘制节点，两侧必须使用同一个值
 // 共享页签的 id：客户端先显示的页与服务端随后推送的页按它对应
@@ -697,6 +701,11 @@ export {
   answerProblem,
   OPTIONS_MAX,
   OPTIONS_MIN,
+  PERMISSION_QUESTION,
+  type PermissionRequest,
+  PLAN_CHOICES,
+  PLAN_QUESTION,
+  type PlanDecision,
   parseQuestions,
   QUESTIONS_MAX,
   type QuestionAnswer,
@@ -704,6 +713,7 @@ export {
   type QuestionOption,
   type QuestionReply,
   type QuestionResult,
+  SUBMIT_PLAN_TOOL,
   type UserQuestion,
 } from './protocol/questions.ts'
 // 会话全文搜索的响应：store 的查询、server 的接口与侧栏的搜索面板共用

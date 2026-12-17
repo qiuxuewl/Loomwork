@@ -129,6 +129,8 @@ function deps(root = '/ws/demo'): ApiDeps & { wsId: string } {
     // upsert 项目时调用它，将分支监听指向该项目。真实的监听在 `server.ts` 中装配，
     // 此处只需不为 undefined。
     watchGit: () => {},
+    // 历史页的快照读取它；本文件的用例中没有等待确认的调用。
+    pendingPermission: () => null,
   } as unknown as ApiDeps & { wsId: string }
 }
 

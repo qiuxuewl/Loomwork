@@ -1,6 +1,8 @@
 /** 会话的订阅、模型与权限模式。 */
 
-import { setConversationMode, setConversationModel } from '@qywork/store'
+import { isPermissionMode } from '@qywork/core'
+import { setConversationModel } from '@qywork/store'
+import { applyConversationMode } from '../conversations/mode.ts'
 import { handlers } from './handler.ts'
 import { reject } from './reject.ts'
 
@@ -46,27 +48,13 @@ export const conversationCommands = handlers({
   'conversation.setMode': {
     handle(cmd, deps) {
       // 取值在写入前校验：账本列的 CHECK 约束会使非法值在 UPDATE 时抛出，指令没有回执。
-      if (cmd.mode !== 'auto' && cmd.mode !== 'full') {
+      if (!isPermissionMode(cmd.mode)) {
         reject(deps.ws, cmd.type, 'invalid_payload', `未知的权限模式 "${String(cmd.mode)}"`)
         return
       }
-      const updated = setConversationMode(deps.store, cmd.conversationId, cmd.mode)
-      if (!updated) {
+      if (!applyConversationMode(deps, cmd.conversationId, cmd.mode)) {
         reject(deps.ws, cmd.type, 'invalid_payload', '会话不存在')
-        return
       }
-      deps.bus.publish(
-        {
-          type: 'conversation.updated',
-          conversationId: updated.id,
-          provider: updated.provider,
-          model: updated.model,
-          title: updated.title,
-          mode: updated.mode,
-          updatedAt: updated.updatedAt,
-        },
-        cmd.conversationId,
-      )
     },
   },
 })

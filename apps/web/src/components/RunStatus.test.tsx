@@ -92,6 +92,7 @@ async function afterPreviousRun() {
         generatingToolCall: false,
         request: null,
         error: null,
+        permission: null,
       },
     },
     busyConversations: [],

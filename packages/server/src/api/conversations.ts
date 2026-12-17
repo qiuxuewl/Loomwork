@@ -333,9 +333,9 @@ function buildLibrary(overrides: Record<string, StoredCatalogEntry>): LibraryVen
 /**
  * 运行中轮次的只读快照，供刷新后恢复当前请求所处的阶段。
  *
- * 三项数据均实时读取，不新增状态表：运行中的轮次取自 `RunManager`（账本中的状态列在
+ * 各项数据均实时读取，不新增状态表：运行中的轮次取自 `RunManager`（账本中的状态列在
  * 进程崩溃之后仍可能保留 `running`），请求时刻取自 `provider_requests` 中对应的行，
- * 重试次数与退避截止时刻取自失败诊断中的 `retry`。
+ * 重试次数与退避截止时刻取自失败诊断中的 `retry`，等待确认的调用取自等待表（`QuestionTable`）。
  *
  * 只统计主请求（`purpose='turn'`）：摘要请求不发送 `run.request`，计入后会使刷新后的
  * 阶段与实时事件指向两次不同的请求。
@@ -343,10 +343,11 @@ function buildLibrary(overrides: Record<string, StoredCatalogEntry>): LibraryVen
 function liveSnapshot(d: ApiRequestDeps, id: ConversationId): ConversationLiveSnapshot {
   const runId = d.runs.currentRunId(id)
   const seq = d.bus.currentSeq
-  if (!runId) return { runId: null, seq, request: null }
+  const permission = d.pendingPermission(id)
+  if (!runId) return { runId: null, seq, request: null, permission }
   const rows = listProviderRequests(d.store, runId).filter((r) => r.purpose === 'turn')
   const last = rows.at(-1)
-  if (!last) return { runId, seq, request: null }
+  if (!last) return { runId, seq, request: null, permission }
 
   /*
    * 次数按故障链计数，不按 `retry_index`：该列在每个 turn 内从 0 开始，带上下文重发之后
@@ -376,6 +377,7 @@ function liveSnapshot(d: ApiRequestDeps, id: ConversationId): ConversationLiveSn
       backoffUntil:
         settled && resend && resend.at !== null ? resend.at + (resend.backoffMs ?? 0) : null,
     },
+    permission,
   }
 }
 

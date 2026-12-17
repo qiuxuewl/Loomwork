@@ -59,6 +59,21 @@ export const toolEvents = handlers({
     },
   },
 
+  // 等待确认的调用写在视图上，不写在条目上：历史重新加载时条目被整体替换，视图上的值只按序号与快照裁决。
+  'tool.permission': {
+    conversation(ev, cid, seq) {
+      setState(
+        produce((s) => {
+          const v = s.views[cid]
+          if (!v || seq <= v.liveSeq) return
+          v.liveSeq = seq
+          if (ev.request) v.permission = { stepId: ev.stepId, ...ev.request }
+          else if (v.permission?.stepId === ev.stepId) v.permission = null
+        }),
+      )
+    },
+  },
+
   'tool.finished': {
     conversation(ev, cid) {
       if (

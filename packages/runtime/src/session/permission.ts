@@ -1,15 +1,21 @@
 /** 权限裁决：本会话工具调用的 `requestPermission`。 */
 
-import { type CommandLine, decideCommand, type PermissionVerdict } from '@qywork/agent'
-import type { ConversationId } from '@qywork/core'
+import {
+  type CommandLine,
+  decideCommand,
+  type PermissionEffect,
+  type PermissionVerdict,
+} from '@qywork/agent'
+import { type ConversationId, PERMISSION_MODE_LABELS } from '@qywork/core'
 import { permissionModeOf } from '@qywork/store'
+import { ConfirmPort } from '@qywork/tools'
 import { workspacePythonReady } from '../environment.ts'
 import type { SessionState } from './types.ts'
 
 /**
- * 授权裁决。只有两种模式，不弹出确认框。
+ * 授权裁决。三种模式见 `PermissionMode`。
  *
- * `full` 模式下仍保留的只有凭证剥离。`scrubEnv` 在两种模式下行为相同：它不是裁决，而是「明文
+ * `full` 模式下仍保留的只有凭证剥离。`scrubEnv` 在各模式下行为相同：它不是裁决，而是「明文
  * key 不进入子进程」这一与模式无关的事实。路径约束不在此列：`full` 的语义是「全部权限」，路径
  * 边界随之一并放开（放行时带上 `unrestrictedPaths`）。
  *
@@ -17,6 +23,9 @@ import type { SessionState } from './types.ts'
  * `run_command` 全部放行，shell 中一个 `cd` 即可离开工作区，而 `read_file` 仍被拦截；
  * 账本中有实际记录，模型随即改用 shell 读取了同一个文件
  * （会话 `cv_0msw3jst9`）。
+ *
+ * `plan` 模式只放行 `read` 效果的调用，其余一律拒绝，不询问：计划模式的出口是 `submit_plan` 经用户批准，
+ * 逐次询问会使用户在计划批准之前放行写入。放行的读取调用照 `auto` 裁决。
  *
  * `auto` 模式下各类工具的处理方式。判据是该操作由谁决定，而不是代码来源：
  *
@@ -41,19 +50,32 @@ import type { SessionState } from './types.ts'
  *   `write_mcp_server`、`move_mcp_server`、`enable_mcp_server`）：命令字符串中的路径不经过参数解析，
  *   能同时绕过路径约束与 SSRF 防护，由 `decideCommand` 以工具声明的工作目录裁决。
  *   是否裁决取决于调用是否声明了命令行，不按工具名判断。
+ *
+ * 规则拒绝的命令在有确认端口（`ConfirmPort`，只提供给顶层会话）时交由用户确认：允许时本次调用按 `full`
+ * 放行（带上 `unrestrictedPaths`，内核沙箱的写入限制与路径层随之放开，否则被允许的越界写入仍然失败），
+ * 只作用于这一次调用；拒绝时以用户的回答拒绝。没有端口时按规则拒绝。
  */
 export async function decide(
-  session: Pick<SessionState, 'opts' | 'extraDirs'>,
+  session: Pick<SessionState, 'opts' | 'extraDirs' | 'ports'>,
   conversationId: ConversationId,
   call: {
     toolName: string
     args: Record<string, unknown>
+    effect: PermissionEffect
     command?: CommandLine
+    stepId?: string
   },
 ): Promise<PermissionVerdict> {
   // 每次裁决从账本读取：运行中切换模式后，下一次调用即按新模式裁决，路径范围随裁决一并给出。
-  if (permissionModeOf(session.opts.store, conversationId) === 'full') {
-    return { allowed: true, unrestrictedPaths: true }
+  const mode = permissionModeOf(session.opts.store, conversationId)
+  if (mode === 'full') return { allowed: true, unrestrictedPaths: true }
+  if (mode === 'plan' && call.effect !== 'read') {
+    return {
+      allowed: false,
+      reason:
+        '当前权限模式为「计划」，只能执行读取类操作，该调用未执行。' +
+        '调查完成后调用 submit_plan 提交计划，用户批准后权限模式切换为用户所选的模式，再执行该操作。',
+    }
   }
 
   if (call.command === undefined) return { allowed: true }
@@ -69,8 +91,28 @@ export async function decide(
     workspacePython: workspacePythonReady(session.opts.workspaceRoot),
   })
   if (d.kind === 'allow') return { allowed: true }
+
+  const port = session.ports.get(ConfirmPort)
+  if (port && call.stepId) {
+    const reply = await port.confirm(
+      { stepId: call.stepId, request: { reason: d.reason, command: line } },
+      session.opts.signal,
+    )
+    if (reply.allowed) return { allowed: true, unrestrictedPaths: true }
+    /*
+     * 不要写成「换一条命令」：用户拒绝的是该操作本身，改写为其他写法执行同一操作即绕过了用户的决定。
+     */
+    return {
+      allowed: false,
+      reason:
+        (reply.message === null
+          ? '用户拒绝执行该命令。'
+          : `用户拒绝执行该命令，并在输入框中回复：\n${reply.message}\n`) +
+        '不得改用其他命令或写法执行同一操作；按用户的意见继续，无法继续时向用户说明。',
+    }
+  }
   /*
-   * 该文本是模型在 `auto` 模式下能取得的唯一信号，因此必须给出正当的处理方式。
+   * 没有确认端口时，该文本是模型能取得的唯一信号，因此必须给出正当的处理方式。
    *
    * 不要写成「换一条不执行该操作的命令」：这等于引导模型绕过规则，`rm -rf ~/x` 被拦截后
    * 会被改写为 `python -c "import shutil; shutil.rmtree(...)"`，后者不在
@@ -82,7 +124,7 @@ export async function decide(
   return {
     allowed: false,
     reason:
-      `该命令已被权限规则拒绝，原因：${d.reason}。当前权限模式为「自动审批」。` +
+      `该命令已被权限规则拒绝，原因：${d.reason}。当前权限模式为「${PERMISSION_MODE_LABELS[mode]}」。` +
       '如任务需要执行该操作，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +
       'need 填写「将权限模式更改为完全访问」，由用户完成更改。不得改用其他命令或写法执行同一操作。',
   }

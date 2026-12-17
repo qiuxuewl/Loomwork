@@ -142,7 +142,7 @@ export async function runInit(args: string[]): Promise<number> {
     // --force 重新生成时保留用户已有的其他接口：用户要更换的是当前使用的接口，
     // 而不是删除之前配置的全部接口。
     providers: { ...(existing?.providers ?? {}), [preset.key]: provider },
-    // 默认 auto：不弹出确认框，由硬边界与静态规则裁决。
+    // 默认 auto：由硬边界与静态规则裁决，规则拒绝的命令在界面中由用户逐次确认。
     // 需要完全放开时由用户自行写入 "mode": "full"，该决定不应由 init 代替用户作出。
     mode: existing?.mode ?? 'auto',
   }

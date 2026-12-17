@@ -11,7 +11,7 @@
  * 使用同一份定义。
  */
 
-import type { ConversationId, MessageId, ProviderRequestId, RunId } from '../domain/ids.ts'
+import type { ConversationId, MessageId, ProviderRequestId, RunId, StepId } from '../domain/ids.ts'
 import type { MediaOutput, MediaUnit, UnitPrice } from '../domain/media.ts'
 import type {
   ContextBreakdown,
@@ -36,6 +36,7 @@ import type {
 import type { CacheMissAttribution } from '../domain/monitor/cache-miss.ts'
 import type { SubagentKind } from '../domain/workflow.ts'
 import type { LogLevel } from '../log.ts'
+import type { PermissionRequest } from './questions.ts'
 
 /**
  * `POST /api/client-log`：界面上报的运行记录，写入电脑端的运行日志。
@@ -158,6 +159,8 @@ export interface ConversationLiveSnapshot {
   seq: number
   /** 本轮最近一次主请求；尚未登记任何请求时为 null。 */
   request: LiveRequestSnapshot | null
+  /** 等待用户确认的调用，读取 `tool.permission` 所出自的同一张等待表；没有时为 null。 */
+  permission: ({ stepId: StepId } & PermissionRequest) | null
 }
 
 /** 最近一次主请求（`purpose='turn'`）在账本中的记录。 */

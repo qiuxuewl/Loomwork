@@ -723,6 +723,7 @@ describe('文件页刷新', () => {
           generatingToolCall: false,
           request: null,
           error: null,
+          permission: null,
           transcript: [],
         },
       },
@@ -1128,6 +1129,7 @@ describe('变更页按轮次分组', () => {
     generatingToolCall: false,
     request: null,
     error: null,
+    permission: null,
   })
 
   const mount = async () => {

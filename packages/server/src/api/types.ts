@@ -10,7 +10,13 @@
  * 接口定义在上层，实现由下层注入（`SinkPort` 采用同一做法）。
  */
 
-import type { Conversation, ConversationId, Step, Workspace } from '@qywork/core'
+import type {
+  Conversation,
+  ConversationId,
+  ConversationLiveSnapshot,
+  Step,
+  Workspace,
+} from '@qywork/core'
 import type { CurrentEnvelope, OfficeHost, panelEnvelopeFor, QyConfig } from '@qywork/runtime'
 import type { ScheduleClaim, Store } from '@qywork/store'
 import type { WorkspaceRoots } from '@qywork/tools'
@@ -85,6 +91,11 @@ export interface ApiDeps {
    * 把工具结果中的图像引用还原为字节（`loadToolImages`）。理由同 `collectGarbage`：只提供读取这一种能力。
    */
   loadToolImages(steps: Step[]): Step[]
+  /**
+   * 会话中等待用户确认的调用（`QuestionTable.pendingPermission`），写入历史页的 `live.permission`。
+   * 理由同 `collectGarbage`：只提供读取这一种能力，作答经 `question.answer` 指令。
+   */
+  pendingPermission(id: ConversationId): ConversationLiveSnapshot['permission']
   /**
    * 按内容哈希读取一份正文，不存在时返回 null。撤回时还原文件使用（`checkpoints/restore.ts`）。
    * 理由同 `collectGarbage`：只提供读取这一种能力。

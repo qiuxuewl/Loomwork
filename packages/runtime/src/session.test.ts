@@ -55,7 +55,13 @@ import {
   settleToolStep,
   upsertWorkspace,
 } from '@qywork/store'
-import { BrowserPort, FileReadPort, HistoryPort } from '@qywork/tools'
+import {
+  BrowserPort,
+  ConfirmPort,
+  type ConfirmReply,
+  FileReadPort,
+  HistoryPort,
+} from '@qywork/tools'
 import { NO_MODEL_MESSAGE, profileOf, type QyConfig } from './config.ts'
 import { approveMcpServers } from './mcp-approvals.ts'
 import { outputLimitNote } from './prompt.ts'
@@ -2381,4 +2387,159 @@ test('本会话的附件路径进入只读根，read_file 可读', async () => {
   expect(ctx.readOnlyRoots).not.toContain(outside)
   await s.dispose()
   store.close()
+})
+
+/**
+ * 逐次确认与计划模式的裁决（`session/permission.ts` 的 `decide`）。确认端口由服务端只提供给顶层会话，
+ * 此处以假端口代替，锁定的是：auto 下规则拒绝的命令有端口时询问、允许只作用于该次调用并放开路径；
+ * 没有端口或没有 step id 时照旧拒绝；计划模式只放行 read 效果，其余直接拒绝、不询问。
+ */
+describe('逐次确认与计划模式的裁决', () => {
+  type Verdict = { allowed: true; unrestrictedPaths?: true } | { allowed: false; reason: string }
+  type Call = {
+    toolName: string
+    args: Record<string, unknown>
+    effect: string
+    command?: CommandLine
+    stepId?: string
+  }
+  const decideWith = (st: SessionState, conv: string, call: Call) =>
+    (
+      permission as unknown as {
+        decide(st: SessionState, c: string, m: Call): Promise<Verdict>
+      }
+    ).decide(st, conv, call)
+  const command = (line: string, stepId?: string): Call => ({
+    toolName: 'run_command',
+    args: { command: line },
+    effect: 'execute',
+    command: { line, cwd: '.' },
+    ...(stepId ? { stepId } : {}),
+  })
+
+  /** 带假确认端口的会话：记录收到的确认，以给定的回答作答。 */
+  async function confirming(reply: ConfirmReply, mode: 'auto' | 'plan' = 'auto') {
+    const asked: { stepId: string; request: { reason: string; command: string } }[] = []
+    const { s, store } = await session({
+      ports: new Ports([
+        provide(ConfirmPort, {
+          confirm: async (input) => {
+            asked.push(input)
+            return reply
+          },
+        }),
+      ]),
+    })
+    const ws = listWorkspaces(store)[0]!
+    const conv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' }).id
+    setConversationMode(store, conv, mode)
+    return { s, store, conv, asked }
+  }
+
+  test('auto 下规则拒绝的命令交由用户确认：允许时本次放行并放开路径，确认中写明拒绝理由与命令', async () => {
+    const { s, store, conv, asked } = await confirming({ allowed: true })
+    const v = await decideWith(stateOf(s), conv, command('rm -rf ~/', 'st_1'))
+    expect(v).toEqual({ allowed: true, unrestrictedPaths: true })
+    expect(asked).toEqual([
+      {
+        stepId: 'st_1',
+        request: { reason: '命令会递归删除根目录或用户主目录', command: 'rm -rf ~/' },
+      },
+    ])
+    // 规则放行的命令不询问。
+    expect(await decideWith(stateOf(s), conv, command('git status', 'st_2'))).toEqual({
+      allowed: true,
+    })
+    expect(asked).toHaveLength(1)
+    store.close()
+  })
+
+  test('用户拒绝时以用户的回答拒绝；在输入框中回复时回复正文交给模型', async () => {
+    const plain = await confirming({ allowed: false, message: null })
+    const denied = await decideWith(stateOf(plain.s), plain.conv, command('rm -rf ~/', 'st_1'))
+    expect(denied.allowed).toBe(false)
+    expect((denied as { reason: string }).reason).toContain('用户拒绝执行该命令')
+    expect((denied as { reason: string }).reason).not.toContain('完全访问')
+    plain.store.close()
+
+    const replied = await confirming({ allowed: false, message: '改用工作区内的目录' })
+    const v = await decideWith(stateOf(replied.s), replied.conv, command('rm -rf ~/', 'st_1'))
+    expect((v as { reason: string }).reason).toContain('改用工作区内的目录')
+    replied.store.close()
+  })
+
+  test('没有确认端口或没有 step id 时不询问，按规则拒绝并给出原处理方式', async () => {
+    const { s, store } = await session()
+    const ws = listWorkspaces(store)[0]!
+    const conv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' }).id
+    const v = await decideWith(stateOf(s), conv, command('rm -rf ~/', 'st_1'))
+    expect(v.allowed).toBe(false)
+    expect((v as { reason: string }).reason).toContain('将权限模式更改为完全访问')
+    store.close()
+
+    const withPort = await confirming({ allowed: true })
+    const noStep = await decideWith(stateOf(withPort.s), withPort.conv, command('rm -rf ~/'))
+    expect(noStep.allowed).toBe(false)
+    expect(withPort.asked).toEqual([])
+    withPort.store.close()
+  })
+
+  test('计划模式只放行 read 效果：写入与执行直接拒绝且不询问，拒绝说明要求先提交计划', async () => {
+    const { s, store, conv, asked } = await confirming({ allowed: true }, 'plan')
+    const st = stateOf(s)
+    const write = await decideWith(st, conv, { toolName: 'write_file', args: {}, effect: 'write' })
+    expect(write.allowed).toBe(false)
+    expect((write as { reason: string }).reason).toContain('计划')
+    expect((write as { reason: string }).reason).toContain('submit_plan')
+    expect((await decideWith(st, conv, command('git status', 'st_1'))).allowed).toBe(false)
+    expect((await decideWith(st, conv, command('rm -rf ~/', 'st_2'))).allowed).toBe(false)
+    expect(asked).toEqual([])
+    expect(await decideWith(st, conv, { toolName: 'read_file', args: {}, effect: 'read' })).toEqual(
+      { allowed: true },
+    )
+    store.close()
+  })
+
+  /** 经真实工具表执行：计划模式下写文件与执行命令未执行，读取照常；改为 auto 后同一写入即执行。 */
+  test('计划模式下写文件与执行命令被拒、读取放行；模式改变后下一次调用按新模式裁决', async () => {
+    const { s, store } = await session()
+    const ws = listWorkspaces(store)[0]!
+    const conv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' }).id
+    setConversationMode(store, conv, 'plan')
+    const root = stateOf(s).opts.workspaceRoot
+    await writeFile(join(root, 'notes.md'), '原文')
+    const registry = stateOf(s).registry
+    // 写入前的文件检查点按轮次登记，轮次须是账本中的一行。
+    const turn = createRun(store, {
+      conversationId: conv,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'plan-turn',
+      userMessageId: null,
+      messageIdUpperBound: null,
+      contextSnapshot: [],
+    }).id
+    // 读取按本批的投递额度准入，额度由循环在每批之前开出。
+    const ctx = {
+      ...toolContext(s, turn, 'm', conv),
+      state: openBatchBudget(new Map(), Number.POSITIVE_INFINITY, 0),
+      emit: () => {},
+    } as ToolContext
+
+    const write = await registry.execute('write_file', { path: 'plan.md', content: 'x' }, ctx)
+    expect(write).toMatchObject({ executed: false, errorKind: 'permission_denied' })
+    expect(existsSync(join(root, 'plan.md'))).toBe(false)
+    const run = await registry.execute('run_command', { command: 'echo hi' }, ctx)
+    expect(run).toMatchObject({ executed: false, errorKind: 'permission_denied' })
+    const read = await registry.execute('read_file', { path: 'notes.md' }, ctx)
+    expect(read).toMatchObject({ status: 'success', executed: true })
+
+    setConversationMode(store, conv, 'auto')
+    const again = await registry.execute('write_file', { path: 'plan.md', content: 'x' }, ctx)
+    expect(again).toMatchObject({ status: 'success', executed: true })
+    expect(existsSync(join(root, 'plan.md'))).toBe(true)
+    await s.dispose()
+    store.close()
+  })
 })

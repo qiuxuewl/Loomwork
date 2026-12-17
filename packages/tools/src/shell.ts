@@ -5,7 +5,7 @@
  * 不依赖字符串检查保证安全：命令注入的黑名单无法覆盖所有构造方式。
  * 实际的防线是：
  *
- * 1. 每次调用都经过权限检查（`auto` 模式下由硬边界与静态规则裁决，不弹出确认框）。
+ * 1. 每次调用都经过权限检查（`auto` 模式下由硬边界与静态规则裁决，规则拒绝的命令在有界面的会话中由用户逐次确认）。
  * 2. cwd 的范围与写入相同：根目录（工作区 + 显式配置的额外目录）之外位于家目录或系统目录中的位置拒绝。
  * 3. 凭证不进入子进程，输出中出现的凭证明文也要屏蔽，见下。
  * 4. 命令不因没有输出而被终止：长时间没有输出且进程树空闲时转入后台并通知模型，输出经投递限制后交给模型，
@@ -296,7 +296,7 @@ function failureContext(ctx: ToolContext, sandboxActive: boolean): FailureContex
  * 根目录与只读根取自文件工具使用的同一份清单（`additionalDirectories`、`readOnlyRoots`）。只接入一侧时，
  * 一侧放行而另一侧拒绝：文件工具可读的技能目录与会话附件，命令以 Operation not permitted 无法读取；
  * 额外目录只接入路径层时，模型收到 EACCES 并尝试 chmod。
- * 完全访问模式（`unrestrictedPaths`）下写入不限位置，与文件工具的路径层一致；凭证目录的屏蔽两种模式相同。
+ * 完全访问模式（`unrestrictedPaths`）下写入不限位置，与文件工具的路径层一致；凭证目录的屏蔽各模式相同。
  */
 export function commandPolicy(
   ctx: Pick<
@@ -1375,7 +1375,7 @@ const NON_INTERACTIVE_ENV: Record<string, string> = {
    *
    * 不设置时 Windows 上按系统代码页读取（实测本机为 GBK），模型脚本中常见的 `json.load(open(p))`
    * 读取 UTF-8 文件即抛出 `UnicodeDecodeError: 'gbk' codec`；`PYTHONIOENCODING` 只作用于 stdout，不作用于文件。
-   * 放在这里而不是 `withWorkspacePython`：auto 与完全访问两种模式都需要，Office worker 经 `commandEnv` 同样取得。
+   * 放在这里而不是 `withWorkspacePython`：各权限模式都需要，Office worker 经 `commandEnv` 同样取得。
    */
   PYTHONUTF8: '1',
   /*

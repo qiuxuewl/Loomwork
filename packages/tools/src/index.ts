@@ -17,6 +17,7 @@ import { editFileTool, listDirTool, readFileTool, writeFileTool } from './files.
 import { readGoalTool } from './goals.ts'
 import { enableMcpServerTool, moveMcpServerTool, writeMcpServerTool } from './mcp-config.ts'
 import { deleteMemoryTool, moveMemoryTool, readMemoryTool, writeMemoryTool } from './memory.ts'
+import { submitPlanTool } from './plan/tool.ts'
 import { commandShell } from './process/command-shell.ts'
 import { readResourceTool } from './resources.ts'
 import { createScheduleTool, deleteScheduleTool, listSchedulesTool } from './schedules.ts'
@@ -29,7 +30,7 @@ import { webFetchTool, webSearchTool } from './web.ts'
 
 // 端口：接口与键定义在使用它的工具所在的目录，装配方（runtime、server、cli）据此提供实现
 export { PersonalizationPort, PetPort } from './appearance/port.ts'
-export { AskUserPort } from './ask/port.ts'
+export { AskUserPort, ConfirmPort, type ConfirmReply } from './ask/port.ts'
 export {
   BROWSER_DIALOG_NAMES,
   type BrowserActInput,
@@ -159,6 +160,7 @@ export {
   workspacePythonBin,
   workspacePythonDir,
 } from './paths.ts'
+export { PlanPort } from './plan/port.ts'
 export { PluginPort } from './plugin-install/port.ts'
 // `collectProcess` 与 `spawnGuarded` 配对使用：启动子进程与等待子进程各有唯一入口。
 // 各处自行编写等待逻辑即各自实现一遍完成判据，写错的一处不会报错，只会无限期阻塞。
@@ -366,8 +368,8 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
     readGoalTool,
     // 章节由主会话的会话索引列出：成员会话只在右侧面板中只读显示，没有会话索引（B5）。
     ...(user ? [markChapterTool] : []),
-    // 提问由界面作答：成员会话没有面向用户的界面，端口也只提供给顶层会话（B5）。
-    ...(user ? [askUserTool] : []),
+    // 提问与计划由界面作答：成员会话没有面向用户的界面，端口也只提供给顶层会话（B5）。
+    ...(user ? [askUserTool, submitPlanTool] : []),
     webFetchTool,
     webSearchTool,
     ...browserTools.map(withDeferredControl),

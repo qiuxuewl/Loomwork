@@ -8,7 +8,8 @@ import {
   IDLE_COMPACTION_MIN_TOKENS_MIN,
   IDLE_COMPACTION_MIN_TOKENS_STEP,
   isDefaultPersonalization,
-  type PermissionMode,
+  PERMISSION_MODE_LABELS,
+  PERMISSION_MODES,
   type ThemePref,
 } from '@qywork/core'
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js'
@@ -65,11 +66,6 @@ const THEMES: { id: ThemePref; label: string }[] = [
 const FOLLOWUP_MODES: { id: FollowUpMode; label: string }[] = [
   { id: 'queue', label: '加入队列' },
   { id: 'steer', label: '调整方向' },
-]
-
-const PERMISSION_MODES: { id: PermissionMode; label: string }[] = [
-  { id: 'auto', label: '自动审批' },
-  { id: 'full', label: '完全访问' },
 ]
 
 /**
@@ -393,13 +389,13 @@ export function GeneralSettings() {
                 {(m) => (
                   <button
                     class="seg-item"
-                    classList={{ active: !!config() && (config()?.mode ?? 'auto') === m.id }}
+                    classList={{ active: !!config() && (config()?.mode ?? 'auto') === m }}
                     type="button"
-                    aria-pressed={!!config() && (config()?.mode ?? 'auto') === m.id}
+                    aria-pressed={!!config() && (config()?.mode ?? 'auto') === m}
                     disabled={!config()}
-                    onClick={() => void patchConfig({ mode: m.id })}
+                    onClick={() => void patchConfig({ mode: m })}
                   >
-                    {m.label}
+                    {PERMISSION_MODE_LABELS[m]}
                   </button>
                 )}
               </For>

@@ -280,6 +280,7 @@ describe('内置工具分档', () => {
    * 用户消息发起的一轮中模型只能经 read_goal 取得完成条件，子 agent 运行时主会话须能直接停止它。
    * ask_user 常驻：没有使用记录可作为按需的依据；按需时模型须先调用一次 load_tool 才能提问。
    * mark_chapter 常驻，理由相同：没有使用记录，按需时模型须先调用一次 load_tool 才能标记章节。
+   * submit_plan 常驻，理由相同：计划模式的快照要求调用它，按需时模型须先调用一次 load_tool 才能提交。
    */
   test('按需的内置工具恰为下列各项（低使用率工具、生成工具与画布、Office、工作流领域工具），通用工具与目标、停止子 agent 常驻', () => {
     const registry = new ToolRegistry()
@@ -289,7 +290,7 @@ describe('内置工具分档', () => {
       .filter((s) => s.deferred)
       .map((s) => s.name)
       .sort()
-    expect(registry.schemas()).toHaveLength(71)
+    expect(registry.schemas()).toHaveLength(72)
     expect(deferred).toEqual(
       [
         'browser_act',

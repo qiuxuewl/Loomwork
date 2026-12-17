@@ -1,17 +1,67 @@
 /**
- * 模型在一轮之中向用户提出的带选项问题（`ask_user` 工具）与用户的回答。
+ * 一轮之中等待用户回答的三种问题：模型提出的带选项问题（`ask_user`）、计划的批准（`submit_plan`），
+ * 与「自动审批」下被规则拒绝的调用的逐次确认。三者经同一张等待表（`server/src/questions/table.ts`）等待，
+ * 回答只有一条指令（`question.answer`），按同一个 `answerProblem` 校验；输入框发送的消息同样作为回答交给该表。
  *
- * 不设「问题出现」事件：问题随 `tool.started` 的 `args` 送达界面，回答随 `tool.finished` 的 `outcome.data` 返回，
- * 刷新后由历史页的同一条 step 重建。另发一条事件即在两处表达同一事实。
- * 回答只有一条指令（`question.answer`）；输入框发送的消息在服务端交给同一张等待表（`server/src/questions/table.ts`）。
+ * 提问与计划不设「问题出现」事件：内容随 `tool.started` 的 `args` 送达界面，回答随 `tool.finished` 的 `outcome.data` 返回，
+ * 刷新后由历史页的同一条 step 重建。权限确认的内容不在参数中，由 `tool.permission` 事件送达，刷新后由历史页的
+ * `live.permission` 重建，两者读取同一张等待表。
  *
  * 问题的形状由 `parseQuestions` 一处判定，工具与界面都调用它：两处各写一份时，界面可能显示一张工具随即拒绝的卡片。
  */
 
 import type { ConversationId } from '../domain/ids.ts'
+import type { PermissionMode } from '../domain/model.ts'
 
 /** 提问工具的注册名。工具、界面的卡片表与待回答判定都取这一个值。 */
 export const ASK_USER_TOOL = 'ask_user'
+
+/** 提交计划的工具名。工具、界面的卡片表与待回答判定都取这一个值。 */
+export const SUBMIT_PLAN_TOOL = 'submit_plan'
+
+/**
+ * 计划卡片的三个选项，按序号作答。`mode` 是批准后会话切换到的权限模式，`null` 表示不批准、继续修改。
+ * 服务端按序号取 `mode`，界面按同一顺序绘制按钮，两处读取这一份。
+ */
+export const PLAN_CHOICES: readonly {
+  label: string
+  mode: Exclude<PermissionMode, 'plan'> | null
+}[] = [
+  { label: '批准并以自动审批执行', mode: 'auto' },
+  { label: '批准并以完全访问执行', mode: 'full' },
+  { label: '继续修改', mode: null },
+]
+
+/** 计划的批准在等待表中的问题形状：单选，选项即 `PLAN_CHOICES`。 */
+export const PLAN_QUESTION: UserQuestion = {
+  question: '批准该计划？',
+  options: PLAN_CHOICES.map((c) => ({ label: c.label, description: '' })),
+  multiSelect: false,
+}
+
+/** 权限确认在等待表中的问题形状：序号 0 允许执行这一次调用，序号 1 拒绝。 */
+export const PERMISSION_QUESTION: UserQuestion = {
+  question: '允许执行该操作？',
+  options: [
+    { label: '允许一次', description: '' },
+    { label: '拒绝', description: '' },
+  ],
+  multiSelect: false,
+}
+
+/** 等待用户确认的一次调用：规则给出的拒绝理由与被拒绝的命令行。 */
+export interface PermissionRequest {
+  reason: string
+  command: string
+}
+
+/**
+ * 用户对计划的决定，也是 `submit_plan` 成功结果的 `data`。批准时会话的权限模式已改为 `mode`；
+ * `feedback` 是用户在输入框中发送的修改意见，在卡片上选择「继续修改」时为 null。
+ */
+export type PlanDecision =
+  | { kind: 'approved'; mode: Exclude<PermissionMode, 'plan'> }
+  | { kind: 'revise'; feedback: string | null }
 
 /** 一次调用的问题数上限。 */
 export const QUESTIONS_MAX = 4
@@ -51,11 +101,14 @@ export type QuestionResult =
   | { answers: { question: string; selected: string[]; text?: string }[] }
   | { message: string }
 
-/** 用户在问题卡片上提交回答。按 step 寻址：问题已结束（已回答、已停止）时服务端以 `conflict` 拒绝。 */
+/**
+ * 用户在问题卡片、计划卡片或权限确认上提交回答。按 step 寻址：问题已结束（已回答、已停止）时服务端以 `conflict` 拒绝。
+ * 计划与权限确认按 `PLAN_QUESTION` / `PERMISSION_QUESTION` 的选项序号作答。
+ */
 export interface QuestionAnswerCommand {
   type: 'question.answer'
   conversationId: ConversationId
-  /** 提问的 step id，即 `ask_user` 的 `tool.started.stepId`。 */
+  /** 等待回答的 step id，即该次调用的 `tool.started.stepId`。 */
   stepId: string
   answers: QuestionAnswer[]
 }

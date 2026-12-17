@@ -53,7 +53,7 @@ const GROUPS: Item[][] = [
       id: 'access',
       label: '权限',
       icon: IconShield,
-      // 只说明目录：凭证剥离与模式无关，两种模式行为相同（CLAUDE.md E）。
+      // 只说明目录：凭证剥离与模式无关，各模式行为相同（CLAUDE.md E）。
       desc: '「完全访问」模式不限制目录',
     },
     {
@@ -82,7 +82,7 @@ const GROUPS: Item[][] = [
       icon: IconPlug,
       desc: '为模型提供工具，全局安装对所有工作区生效',
     },
-    { id: 'hooks', label: '钩子', icon: IconBolt, desc: '对所有工作区生效，两种权限模式下都执行' },
+    { id: 'hooks', label: '钩子', icon: IconBolt, desc: '对所有工作区生效，各权限模式下都执行' },
     { id: 'schedules', label: '定时任务', icon: IconClock },
     { id: 'team', label: 'Agent Team', icon: IconUsers, desc: '多角色编排，作用域为当前工作区' },
   ],

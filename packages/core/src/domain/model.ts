@@ -50,13 +50,29 @@ export function isEffortLevel(value: unknown): value is EffortLevel {
 }
 
 /**
- * 权限模式，只有两种：`auto` 由路径边界与 `run_command` 的拒绝规则裁决，
- * `full` 全部放行，路径边界一并放开，只保留凭证剥离（`scrubEnv`）。
+ * 权限模式的取值，顺序即界面顺序。
+ *
+ * - `auto`：由路径边界与命令规则裁决；规则拒绝的命令在有界面的会话中交由用户逐次确认。
+ * - `full`：全部放行，路径边界一并放开，只保留凭证剥离（`scrubEnv`）。
+ * - `plan`：只放行读取类调用；模型以 `submit_plan` 提交计划，用户批准后会话切换为所选模式。
  *
  * 真源是会话行（`Conversation.mode`），随会话列表与 `conversation.updated` 传给客户端；
- * 客户端只负责显示与请求修改，不另存副本。
+ * 客户端只负责显示与请求修改，不另存副本。账本列的 CHECK 约束与本表一致（迁移 100）。
  */
-export type PermissionMode = 'auto' | 'full'
+export const PERMISSION_MODES = ['auto', 'full', 'plan'] as const
+export type PermissionMode = (typeof PERMISSION_MODES)[number]
+
+/** 权限模式的名称。界面、提示词与工具结果使用同一组名称，模型转述时与界面一致。 */
+export const PERMISSION_MODE_LABELS: Readonly<Record<PermissionMode, string>> = {
+  auto: '自动审批',
+  full: '完全访问',
+  plan: '计划',
+}
+
+/** 取值是否为权限模式。指令与配置的校验共用：两处各写一份时，新增取值只在其中一处生效。 */
+export function isPermissionMode(value: unknown): value is PermissionMode {
+  return typeof value === 'string' && (PERMISSION_MODES as readonly string[]).includes(value)
+}
 
 /**
  * 接口使用的协议。它表示协议而不是厂商：DeepSeek、OpenAI 与任何第三方接口都可以使用

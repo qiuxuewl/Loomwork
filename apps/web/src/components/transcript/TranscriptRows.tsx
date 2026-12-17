@@ -2,7 +2,7 @@ import type { Accessor, Component, Setter } from 'solid-js'
 import { createMemo, createSignal, For } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
 import { buildRenderItems, type RenderItem, sameRenderItem } from '../../lib/render-items.ts'
-import { isRunning, type TranscriptItem } from '../../lib/store/index.ts'
+import { confirmingSteps, isRunning, type TranscriptItem } from '../../lib/store/index.ts'
 import { Prose } from './Prose.tsx'
 import { RowStream } from './row-stream.ts'
 import { CompactionCard } from './status/CompactionCard.tsx'
@@ -87,7 +87,7 @@ export function TranscriptRows(props: {
   live?: () => boolean
   generatingToolCall?: () => boolean
 }) {
-  const rows = keyedRows(() => buildRenderItems(props.items))
+  const rows = keyedRows(() => buildRenderItems(props.items, confirmingSteps()))
   return (
     <RowStream.Provider
       value={{

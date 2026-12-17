@@ -220,7 +220,7 @@ export function officeLine(office: OfficeStatus, mode: PermissionMode): string {
         : `${head}安装命令（在 ${dir} 中执行）：${command}`
   return (
     `${cause}；也可由用户在${settings}中点击「安装」。安装完成后下一轮起提供 office 工具。` +
-    (mode === 'auto'
+    (mode !== 'full'
       ? '「自动审批」模式下写入用户目录的命令会被拒绝，此时由用户在设置中安装。'
       : '') +
     '文档库不可用时，按运行环境一节给出的原因与命令修复；修复失败时，将原因告知用户。'
@@ -229,8 +229,9 @@ export function officeLine(office: OfficeStatus, mode: PermissionMode): string {
 
 /**
  * 运行上下文中的「运行环境」一节。`python` 为基础解释器（office 的 `findPython`），未找到时为 null；
- * `venvError` 为创建工作区 Python 环境的失败原因（只在 auto 模式下创建）。
+ * `venvError` 为创建工作区 Python 环境的失败原因（只在 auto 与计划模式下创建）。
  * 安装位置按权限模式写明可选的范围，不替模型选择：auto 只能装入工作区环境，完全访问时全局与工作区均可。
+ * 计划模式按 auto 写：计划批准后本轮按所选模式执行命令，按 auto 写不会放宽范围。
  * `office` 为文档库的当前状态（`OfficeStatusPort`）；未提供时没有文档库一行。
  */
 export async function describeEnvironment(
@@ -264,7 +265,7 @@ export async function describeEnvironment(
       process.platform === 'win32' ? 'python.exe' : 'python',
     )
     sites.push(...(venv ? [venvSite] : []), base, ...(user ? [user] : []))
-    if (mode === 'auto')
+    if (mode !== 'full')
       lines.push(
         venv
           ? `- Python${version ? ` ${version}` : ''}：自动审批模式下，Python 包只能安装至工作区环境 ${shown(venvDir)}；` +
@@ -336,7 +337,7 @@ export async function describeEnvironment(
   const listed = [...models].map(([repo, at]) => `${repo}（${at.join('、')}）`)
   lines.push(
     `- 已下载的模型：${listed.length ? capped(listed, MAX_MODELS) : '无'}。` +
-      (mode === 'auto'
+      (mode !== 'full'
         ? `「自动审批」模式下新下载的模型放在 ${shown(join(tmp, 'models'))} 下。`
         : `新下载的模型可以放在全局缓存 ${globalHub}，也可以放在 ${shown(join(tmp, 'models'))} 下。`),
   )

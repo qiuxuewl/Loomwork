@@ -96,7 +96,7 @@ function projectLive(live: ConversationLiveSnapshot): RequestProjection | null {
 /**
  * 把快照写入一条会话的实时读数，返回轮次身份是否写入。
  *
- * 请求进度与轮次身份分别按 `liveSeq` 与 `runSeq` 裁决，序号小于对应序号的部分不写入：
+ * 请求进度与等待确认的调用按 `liveSeq`、轮次身份按 `runSeq` 裁决，序号小于对应序号的部分不写入：
  * 加载期间先到达的实时事件比它新，其中包括「没有运行中的轮次」的快照之后才到达的 `run.started`。
  *
  * 运行中的轮次只取快照的 `runId`（服务端 `RunManager` 的当前轮次），不按 runs 行的状态列推断：
@@ -115,6 +115,7 @@ function restoreLive(
     v.usage = same ? v.usage : (row?.usage ?? null)
     v.request = live.runId ? projectLive(live) : null
     v.generatingToolCall = v.request?.lastContentKind === 'tool_arguments'
+    v.permission = live.permission
   }
   if (live.seq < v.runSeq) return false
   v.runSeq = live.seq

@@ -124,7 +124,7 @@ test('保存的默认权限原样读取，非法权限值不能通过校验', as
     await saveConfig(selected)
     expect(await loadConfig()).toEqual(selected)
     expect(diagnoseConfig(cfg({ mode: 'invalid' as never }))).toContain(
-      '新对话默认权限必须是 auto 或 full',
+      '新对话默认权限必须是 auto、full、plan 之一',
     )
   } finally {
     if (previousHome === undefined) delete process.env.QYWORK_HOME

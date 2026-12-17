@@ -46,12 +46,14 @@ import {
   isChatOutput,
   isCloudMediaKind,
   isMediaKind,
+  isPermissionMode,
   log,
   MEDIA_OUTPUTS,
   type MediaKind,
   type MediaOutput,
   mediaKindOutput,
   mediaKinds,
+  PERMISSION_MODES,
   type PermissionMode,
   PROVIDER_KINDS,
   type ProviderKind,
@@ -66,16 +68,17 @@ import {
 import { CREDENTIAL_NAME_PATTERN, normalizeAdditionalDirectories } from '@qywork/tools'
 
 /**
- * 权限模式。只有两种，不提供逐次审批。
+ * 权限模式（`PermissionMode`）。不提供「每条命令都确认」的模式。
  *
- * 逐次审批的粒度与实际授权不一致：用户依据界面显示的 `npm test` 批准，
+ * 逐条审批的粒度与实际授权不一致：用户依据界面显示的 `npm test` 批准，
  * 实际批准的是「任意本机操作 + 全部凭证」：`run_command` 是唯一能同时
  * 绕过 `resolveInWorkspace` 与 SSRF 防护的路径。审批弹窗频繁时，用户会开启
- * 「全部自动批准」开关，审批随之失效。因此只提供两种边界明确的模式。
+ * 「全部自动批准」开关，审批随之失效。因此确认只出现在规则拒绝的调用上，并写明拒绝理由。
  *
- * - `auto`：不弹窗。文件工具的路径限定在工作区内，`run_command` 经 `policy.ts` 的
- *   拒绝清单检查。被拒绝时不弹窗，而是把理由作为工具失败返回给模型，由模型改用其他做法。
+ * - `auto`：文件工具的路径按 `resolveInWorkspace` 判定，`run_command` 经 `policy.ts` 的
+ *   拒绝清单检查。规则拒绝的命令在有界面的会话中交由用户确认这一次；没有界面时把理由作为工具失败返回给模型。
  * - `full`：不裁决，全部放行；路径边界与受保护目录同样不设。
+ * - `plan`：只放行读取；计划经用户批准后会话切换为所选模式。
  *
  * `full` 唯一不豁免的是凭证剥离：它防范的是凭证泄漏，不是越权。
  * 不要把「禁止写 `.qy/`」也写成不豁免：`resolveWritablePath` 在 `unrestricted` 下
@@ -1135,8 +1138,8 @@ function lanAccessProblems(value: unknown): string[] {
  */
 export function diagnoseConfig(cfg: QyConfig): string[] {
   const problems: string[] = []
-  if (cfg.mode !== undefined && cfg.mode !== 'auto' && cfg.mode !== 'full') {
-    problems.push('新对话默认权限必须是 auto 或 full')
+  if (cfg.mode !== undefined && !isPermissionMode(cfg.mode)) {
+    problems.push(`新对话默认权限必须是 ${PERMISSION_MODES.join('、')} 之一`)
   }
   if (
     cfg.updates !== undefined &&

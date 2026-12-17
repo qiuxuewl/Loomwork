@@ -12,6 +12,7 @@ export const VERB_KINDS = {
   查找: 'query',
   搜索: 'query',
   询问: 'query',
+  提交: 'query',
   读取: 'read',
   查看: 'read',
   获取: 'read',

@@ -32,6 +32,7 @@ import type {
   ToolActionStatus,
   ToolOutcomeWire,
 } from '../domain/model.ts'
+import type { PermissionRequest } from './questions.ts'
 import type { BrowserCapability, DesktopCapability } from './transport.ts'
 
 export interface EventEnvelope<T extends AgentEvent = AgentEvent> {
@@ -77,6 +78,7 @@ export type AgentEvent =
   | ToolDeltaEvent
   | ToolFinishedEvent
   | ToolImagesUndeliveredEvent
+  | ToolPermissionEvent
   // ── 状态面板 ──
   | UsageEvent
   | ContextEvent
@@ -586,6 +588,17 @@ export interface ToolImagesUndeliveredEvent {
   type: 'tool.images_undelivered'
   runId: RunId
   stepIds: StepId[]
+}
+
+/**
+ * 「自动审批」下被规则拒绝的一次调用开始等待用户确认（`request` 非空），或等待已结束（`null`：用户已作答，
+ * 或本轮已停止）。由等待表（`server/src/questions/table.ts`）发出；刷新与重连后由历史页的 `live.permission`
+ * 重建，两者读取同一张表。用户以 `question.answer` 按 `PERMISSION_QUESTION` 的序号作答。
+ */
+export interface ToolPermissionEvent {
+  type: 'tool.permission'
+  stepId: StepId
+  request: PermissionRequest | null
 }
 
 // ─────────────────────────────── 状态面板 ───────────────────────────────

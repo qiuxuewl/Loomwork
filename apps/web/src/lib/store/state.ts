@@ -28,6 +28,7 @@ import type {
   GoalCheck,
   MessageOrigin,
   NodeState,
+  PermissionRequest,
   ProviderRequestContentKind,
   RunUsage,
   ServerCapabilities,
@@ -270,10 +271,10 @@ export interface ConversationView {
    */
   runId: string | null
   /**
-   * 最近一次写入请求进度（`request`、`generatingToolCall`、`usage`）的事件或快照的序号。
+   * 最近一次写入实时读数（`request`、`generatingToolCall`、`usage`、`permission`）的事件或快照的序号。
    *
-   * 序号不大于它的事件已折叠在内，予以丢弃；序号更小的快照不写入这三项：加载期间先到达的
-   * 进度事件比快照新。事件流无法补发或已更换时与 `runSeq` 一同归零（`onResync`）：
+   * 序号不大于它的事件已折叠在内，予以丢弃；序号更小的快照不写入这几项：加载期间先到达的
+   * 事件比快照新。事件流无法补发或已更换时与 `runSeq` 一同归零（`onResync`）：
    * 两段事件流的序号不可比较。
    */
   liveSeq: number
@@ -303,6 +304,11 @@ export interface ConversationView {
    * 会写入当前会话的收尾条。
    */
   error: { code: string; message: string } | null
+  /**
+   * 等待用户确认的调用（`tool.permission`，刷新后取历史页的 `live.permission`）；没有时为 null。
+   * 卡片上的确认按 step id 读取它，只在该条目仍在执行时显示。
+   */
+  permission: ({ stepId: string } & PermissionRequest) | null
 }
 
 /** 尚未建表的会话读取到的视图。已冻结，写入一律经由 `openView`。 */
@@ -324,6 +330,7 @@ const EMPTY_VIEW: ConversationView = Object.freeze({
   generatingToolCall: false,
   request: null,
   error: null,
+  permission: null,
 })
 
 export interface AppState {
@@ -499,6 +506,7 @@ export function openView(id: string): void {
     generatingToolCall: false,
     request: null,
     error: null,
+    permission: null,
   })
 }
 

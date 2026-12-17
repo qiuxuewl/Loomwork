@@ -987,6 +987,108 @@ button.question-option:hover:not(:disabled) {
   color: var(--text-tertiary);
 }
 
+/* 模型提交的计划（`submit_plan`）。等待批准时边框用强调色，结束后只有细边框；计划正文按 Markdown 渲染。
+   选项按钮横排，第一项（批准并以自动审批执行）为实色。 */
+.plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  margin: var(--s-2) 0;
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  font-size: var(--fs-sm);
+}
+.plan-card.pending {
+  border-color: var(--accent);
+}
+.plan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--s-2);
+}
+.plan-choice {
+  height: 28px;
+  padding: 0 var(--s-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+}
+.plan-choice:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.plan-choice.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.plan-choice:disabled {
+  opacity: 0.4;
+}
+.plan-decision {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+.plan-feedback {
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.plan-state {
+  color: var(--text-tertiary);
+}
+
+/* 「自动审批」下被规则拒绝的命令等待用户确认：位于该工具卡片下方，强调色边框。
+   命令按等宽字体完整显示（可换行），拒绝理由在其下方。 */
+.permission-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin: var(--s-1) 0 var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--accent);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+}
+.permission-command {
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+}
+.permission-reason {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.permission-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+}
+.permission-choice {
+  height: 28px;
+  padding: 0 var(--s-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+}
+.permission-choice:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.permission-choice.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.permission-choice:disabled {
+  opacity: 0.4;
+}
+
 /* 无法附在运行读数条上的错误（未配置 key、配置档案解析失败）。
    本规则独立完整，不与 .notice-card 共用选择器：两者样式相近，共用时删除其中一个
    会使另一个一并失去底色、内边距与圆角，且 CSS 不报任何错误。

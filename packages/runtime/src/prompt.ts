@@ -7,6 +7,7 @@ import {
   type MediaOutput,
   type MediaUnit,
   type MentionStyle,
+  type PermissionMode,
   type RunContextSegment,
   retryScheduleText,
   SUBAGENT_KIND_LABEL,
@@ -577,6 +578,23 @@ export function viewingLine(path: string): string {
 }
 
 /**
+ * 快照中的权限模式一行。`auto` 下规则拒绝的命令是否交由用户确认取决于有无确认端口（只提供给顶层会话），
+ * 本行不能断定，具体的处理方式由工具结果给出（`session/permission.ts` 的 `decide`）。
+ */
+const PERMISSION_LINES: Readonly<Record<PermissionMode, string>> = {
+  full: '权限模式：完全访问。全部操作均可直接执行，不进行权限审批，访问路径不受限制。',
+  auto:
+    '权限模式：自动审批。下列操作不会直接执行：在用户主目录或系统目录中写入、删除文件（工作区及设置中添加的额外目录除外）；' +
+    '将 Python 包安装至全局环境；执行修改系统状态的命令；读取或写入凭证文件。其余操作均可直接执行。' +
+    '执行上述操作的命令在有界面的会话中交由用户逐次确认，用户允许后执行这一次；被拒绝时按工具结果中的说明处理，' +
+    '不得改用其他命令或写法执行同一操作。',
+  plan:
+    '权限模式：计划。只能执行读取类操作（读取文件、列出目录、搜索内容）；写入文件、执行命令、联网与其他操作都会被拒绝。' +
+    '先调查，再调用 submit_plan 提交计划，由用户批准；批准后权限模式切换为用户所选的模式，在本轮中按计划执行。' +
+    '用户要求修改时，按用户的意见修改计划后重新提交。没有 submit_plan 工具时，在回复中写明计划。',
+}
+
+/**
  * 生成一次 run 的非对话上下文快照。调用方只在 run 建立前调用一次并原子写入数据库；
  * 不得在每次 provider 请求前重新计算，否则同一 run 实际发出的字节会变化，重试与缓存均会出错。
  */
@@ -597,7 +615,7 @@ export function buildTailNotes(input: {
    * 权限模式。必须告知模型：未告知时模型只能逐次试探，每次被拒绝都多消耗一轮
    * 「被拒 → 改写 → 重发」的 token，而被拒绝的工具调用本身也已计费。
    */
-  mode: 'auto' | 'full'
+  mode: PermissionMode
   /**
    * 本轮开始时的上下文占用（`context-panel.ts` 的 `contextPanel`：与运行中读数、压缩触发同一口径）、
    * 窗口与本轮的压缩触发线（`softLimit`，与循环的触发判定取同一比例），单位 token。
@@ -672,14 +690,7 @@ export function buildTailNotes(input: {
     lines.push(`项目说明：${files}，记录本仓库的构建与测试命令和约定，开始修改前用 read_file 读取`)
   }
   if (input.tempDir) lines.push(`本会话临时目录：${input.tempDir}`)
-  lines.push(
-    input.mode === 'full'
-      ? '权限模式：完全访问。全部操作均可直接执行，不进行权限审批，访问路径不受限制。'
-      : '权限模式：自动审批。下列操作将被拒绝：在用户主目录或系统目录中写入、删除文件（工作区及设置中添加的额外目录除外）；' +
-          '将 Python 包安装至全局环境；执行修改系统状态的命令；读取或写入凭证文件。其余操作均可直接执行。' +
-          '如任务需要执行上述被拒绝的操作，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +
-          'need 填写「将权限模式更改为完全访问」，由用户完成更改。',
-  )
+  lines.push(PERMISSION_LINES[input.mode])
   let occupancyLine: string | undefined
   if (input.context) {
     const { used, window, compactAt } = input.context

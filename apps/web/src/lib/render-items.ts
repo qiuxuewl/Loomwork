@@ -18,6 +18,7 @@ import {
   foldWorkflow,
   MARK_CHAPTER_TOOL,
   type NodeState,
+  SUBMIT_PLAN_TOOL,
   workflowGroupId,
 } from '@qywork/core'
 import { resultImages } from './step-view.ts'
@@ -38,18 +39,20 @@ export type RenderItem =
  *
  * - `workflow` 的图与 `subagent` 的产出：每个都是一整条子会话的入口，是本轮中最需要首先看到的内容。
  *   实测实例：一张四节点的图被并入一个工具组，图的节点全部不可见。
- * - `ask_user` 的问题卡片：执行中需要用户作答，并入折叠后选项不可见。
+ * - `ask_user` 的问题卡片与 `submit_plan` 的计划卡片：执行中需要用户作答，并入折叠后选项不可见。
  * - `new_conversation` 的「打开」按钮：新开或转交的会话的入口，并入折叠后不可见。
  * - `mark_chapter` 的分隔线：它是会话流中的分界，并入折叠后不可见，会话索引也无法定位到它。
  *
  * 本表只决定是否并入工具组，用哪种卡片渲染由 `ToolCard.tsx` 的 `TOOL_CARDS` 决定，两者互不推导：
  * 工具组的成员同样经 `ToolCard` 渲染，有专用卡片的工具（如 `open_in_panel`）可以位于工具组中。
+ * 等待权限确认的条目同样不并入（`buildRenderItems` 的 `confirming`），理由与问题卡片相同。
  */
 const STANDALONE = new Set([
   'subagent',
   'workflow',
   'new_conversation',
   ASK_USER_TOOL,
+  SUBMIT_PLAN_TOOL,
   MARK_CHAPTER_TOOL,
 ])
 
@@ -60,7 +63,11 @@ function carriesPresentedImages(item: TranscriptItem): boolean {
   )
 }
 
-export function buildRenderItems(transcript: TranscriptItem[]): RenderItem[] {
+/** `confirming` 是等待权限确认的 step id（`confirmingSteps`），这些条目独立成条。 */
+export function buildRenderItems(
+  transcript: TranscriptItem[],
+  confirming: ReadonlySet<string> = new Set(),
+): RenderItem[] {
   transcript = collapseWorkflowItems(transcript)
   const out: RenderItem[] = []
   let segment: TranscriptItem[] = []
@@ -136,7 +143,9 @@ export function buildRenderItems(transcript: TranscriptItem[]): RenderItem[] {
     }
     if (
       item.kind === 'tool' &&
-      (STANDALONE.has(item.toolName ?? '') || carriesPresentedImages(item))
+      (STANDALONE.has(item.toolName ?? '') ||
+        carriesPresentedImages(item) ||
+        confirming.has(item.id))
     ) {
       flush()
       out.push({ kind: 'tool', id: item.id, item })

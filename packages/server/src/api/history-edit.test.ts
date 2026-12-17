@@ -86,6 +86,7 @@ async function setup(root = '/tmp/ws') {
     forkConversation: (id: ConversationId, title: string) =>
       forkWithAttachments(store, content, id, title, (owner) => delegating.has(owner)),
     readContent: (hash: string) => content.readAll(hash),
+    pendingPermission: () => null,
     commands: new CommandTaskTable(() => {}, store),
   } as unknown as ApiRequestDeps
   const post = (path: string, body: unknown = {}) => {

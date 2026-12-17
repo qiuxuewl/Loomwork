@@ -1278,6 +1278,7 @@ test.each(['running', 'success', 'failure'] as const)(
           generatingToolCall: false,
           request: null,
           error: null,
+          permission: null,
           transcript: [
             {
               id: 'tool-created-path',
@@ -1350,6 +1351,7 @@ test('分段读取的文件行在路径后显示行号范围', async () => {
         generatingToolCall: false,
         request: null,
         error: null,
+        permission: null,
         transcript: [
           {
             id: 'read-mid',
@@ -1414,6 +1416,7 @@ test('在面板中打开文件的工具行显示「面板控制 · 打开 page.h
         generatingToolCall: false,
         request: null,
         error: null,
+        permission: null,
         transcript: [
           {
             id: 'open-page',
@@ -1487,6 +1490,7 @@ describe('工具图片回放', () => {
           generatingToolCall: false,
           request: null,
           error: null,
+          permission: null,
           transcript: [
             {
               id: 'tool-image-history',
@@ -1548,6 +1552,7 @@ describe('工具图片回放', () => {
           generatingToolCall: false,
           request: null,
           error: null,
+          permission: null,
           transcript: [
             {
               id: 'tool-image-inline',
@@ -2329,6 +2334,7 @@ describe('子会话与主会话共用流式外壳', () => {
           generatingToolCall: false,
           request: null,
           error: null,
+          permission: null,
         },
       },
     } as never)
@@ -2624,6 +2630,7 @@ describe('子会话与主会话共用流式外壳', () => {
           generatingToolCall: false,
           request: null,
           error: null,
+          permission: null,
         },
       },
     } as never)
@@ -2735,6 +2742,7 @@ describe('子会话与主会话共用流式外壳', () => {
           generatingToolCall: false,
           request: null,
           error: null,
+          permission: null,
         },
       },
     } as never)
@@ -2791,6 +2799,7 @@ describe('定稿的正文不随会话流的增长重建', () => {
           generatingToolCall: false,
           request: null,
           error: null,
+          permission: null,
           transcript: [
             { id: 'u-short', kind: 'user', text: '短消息' },
             { id: 'u-long', kind: 'user', text: '这是一条需要收敛的长消息。'.repeat(12) },
@@ -2990,6 +2999,7 @@ describe('定稿的正文不随会话流的增长重建', () => {
           generatingToolCall: false,
           request: null,
           error: null,
+          permission: null,
           transcript: [
             { id: 'u1', kind: 'user', text: '问一句' },
             { id: 't1', kind: 'text', text: '# 标题\n\n一段正文。\n\n另一段正文。' },
@@ -3439,6 +3449,7 @@ describe('定稿的正文不随会话流的增长重建', () => {
           generatingToolCall: false,
           request: null,
           error: null,
+          permission: null,
           transcript: [],
         },
       },
@@ -3514,6 +3525,7 @@ describe('定稿的正文不随会话流的增长重建', () => {
           generatingToolCall: false,
           request: null,
           error: null,
+          permission: null,
           transcript: [{ id: 'ms_new', kind: 'user', text: '最新的问题' }],
         },
       },

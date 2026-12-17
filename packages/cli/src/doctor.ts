@@ -21,6 +21,7 @@
 
 import { stat } from 'node:fs/promises'
 import { relative, resolve } from 'node:path'
+import type { PermissionMode } from '@qywork/core'
 import {
   configDir,
   configNotices,
@@ -53,6 +54,13 @@ export interface Line {
   text: string
   /** 补充说明，缩进显示。内容应可直接据此操作，不写「请检查配置」这类笼统说明。 */
   detail?: string
+}
+
+/** 新会话的权限模式在体检中的说明。 */
+const MODE_DETAIL: Record<PermissionMode, string> = {
+  auto: '由硬边界与静态规则裁决，规则拒绝的命令在界面中由用户逐次确认',
+  full: '不裁决，全部放行（凭证剥离仍然生效）',
+  plan: '只放行读取，计划经用户批准后切换模式',
 }
 
 const MARK: Record<Level, string> = {
@@ -165,13 +173,11 @@ async function checkConfig(): Promise<Line[]> {
     })
   }
 
+  const mode = cfg.mode ?? 'auto'
   out.push({
     level: 'ok',
-    text: `新会话的权限模式 ${cfg.mode ?? 'auto'}`,
-    detail:
-      (cfg.mode ?? 'auto') === 'full'
-        ? '不裁决，全部放行（凭证剥离仍然生效）'
-        : '不弹出确认框，由硬边界与静态规则裁决',
+    text: `新会话的权限模式 ${mode}`,
+    detail: MODE_DETAIL[mode],
   })
 
   return out

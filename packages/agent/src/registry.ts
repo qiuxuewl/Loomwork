@@ -160,12 +160,17 @@ export interface ToolContext {
    *
    * 入参是工具名与参数：裁决按工具区分（`run_command` 与插件工具的执行目标形状相同，
    * 裁决路径完全不同）。拒绝必须带理由，见 `PermissionVerdict`。
+   * 裁决可能等待用户确认（`auto` 下规则拒绝的命令），等待期间本轮停止时以中止原因拒绝。
    */
   requestPermission(call: {
     toolName: string
     args: Record<string, unknown>
+    /** 本次调用的权限效果（`resolvePermissionEffect`）。计划模式据此只放行 `read`。 */
+    effect: PermissionEffect
     /** 本次调用将执行的命令（`ToolSpec.commandLine`）。不执行命令的调用没有该字段。 */
     command?: CommandLine
+    /** 本次调用的 step id。向用户确认时据此关联卡片；没有时不询问，按规则拒绝。 */
+    stepId?: string
   }): Promise<PermissionVerdict>
   /**
    * 已知凭证：传给子进程之前须剥离的值。
@@ -243,9 +248,8 @@ export type ToolContextBase = Omit<ToolContext, 'emit' | 'stepId' | 'unrestricte
 /**
  * 授权裁决。
  *
- * 拒绝**必须**带理由。这是两种模式设计的直接结果：`auto` 下没有弹窗，
- * 拒绝信息只能经由工具结果提供给模型，而模型只有取得理由才能改用其他做法
- * （「无法写入工作区外的路径」→ 改为写入工作区内）。
+ * 拒绝**必须**带理由：拒绝信息只能经由工具结果提供给模型，而模型只有取得理由才能改用其他做法
+ * （「无法写入工作区外的路径」→ 改为写入工作区内）。用户在确认中拒绝时同样如此。
  *
  * 放行时带上本次调用的路径范围：模式与路径边界取自同一次读取。
  */
@@ -502,11 +506,17 @@ export class ToolRegistry {
     return this.schemaCache
   }
 
-  /** 唯一执行入口。任何路径都不得绕过此处直接调用 spec.fn。 */
+  /**
+   * 唯一执行入口。任何路径都不得绕过此处直接调用 spec.fn。
+   *
+   * `beforeRun` 在裁决放行之后、调用执行器之前同步调用，调用方据此写入「即将执行」时间戳：崩溃恢复与停止以它区分
+   * 未执行与执行状态不明的调用。不要移到裁决之前：裁决可能等待用户确认，等待期间停止的调用并未执行。
+   */
   async execute(
     name: string,
     rawArgs: Record<string, unknown>,
     ctx: ToolContext,
+    beforeRun?: () => void,
   ): Promise<ToolOutcomeWire> {
     const spec = this.tools.get(name)
     if (!spec) {
@@ -558,15 +568,17 @@ export class ToolRegistry {
     if (effect !== 'internal_control') {
       let verdict: Awaited<ReturnType<typeof ctx.requestPermission>>
       /*
-       * 裁决本身抛出（读取会话的权限模式时账本损坏）时工具尚未执行：以 `executed: false` 的失败返回。
-       * 不要让异常越过本函数：调用方会以整轮失败结束，已登记「即将执行」的该调用随后被记为执行状态不明。
+       * 裁决本身抛出（读取会话的权限模式时账本损坏、等待确认期间本轮停止）时工具尚未执行：以 `executed: false`
+       * 的失败返回。不要让异常越过本函数：调用方会以整轮失败结束。
        */
       try {
         const command = (await spec.commandLine?.(args, ctx)) ?? null
         verdict = await ctx.requestPermission({
           toolName: name,
           args,
+          effect,
           ...(command !== null ? { command } : {}),
+          ...(ctx.stepId ? { stepId: ctx.stepId } : {}),
         })
       } catch (err) {
         return {
@@ -592,6 +604,7 @@ export class ToolRegistry {
       if (verdict.unrestrictedPaths) callCtx = { ...ctx, unrestrictedPaths: true }
     }
 
+    beforeRun?.()
     try {
       const out = await spec.fn(args, callCtx)
       return {

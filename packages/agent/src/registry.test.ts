@@ -120,9 +120,49 @@ describe('执行入口 fail-closed', () => {
     expect(await r.execute('runner', { cmd: 'ls' }, ctx)).toMatchObject({ executed: false })
     expect(await r.execute('plain', {}, ctx)).toMatchObject({ executed: false })
     expect(seen).toEqual([
-      { toolName: 'runner', args: { cmd: 'ls' }, command: { line: 'ls', cwd: '.' } },
-      { toolName: 'plain', args: {} },
+      {
+        toolName: 'runner',
+        args: { cmd: 'ls' },
+        effect: 'execute',
+        command: { line: 'ls', cwd: '.' },
+      },
+      { toolName: 'plain', args: {}, effect: 'write' },
     ])
+  })
+
+  /**
+   * 「即将执行」时间戳在裁决放行之后写入：裁决可能等待用户确认，等待期间停止的调用并未执行，
+   * 写在裁决之前时停止后被记为执行状态不明。裁决收到本次调用的 step id，用于关联待确认的卡片。
+   */
+  test('beforeRun 只在裁决放行之后、执行器之前调用；裁决收到 step id', async () => {
+    const r = new ToolRegistry()
+    const order: string[] = []
+    r.register({
+      ...spec('writer'),
+      permissionEffect: 'write',
+      fn: async () => {
+        order.push('run')
+        return { status: 'success', message: 'ok' }
+      },
+    })
+    let allow = false
+    const seen: unknown[] = []
+    const ctx = {
+      stepId: 'st_1',
+      requestPermission: async (call: unknown) => {
+        seen.push(call)
+        order.push('verdict')
+        return allow ? { allowed: true as const } : { allowed: false as const, reason: '拒绝' }
+      },
+    } as unknown as ToolContext
+    const mark = () => order.push('mark')
+
+    expect(await r.execute('writer', {}, ctx, mark)).toMatchObject({ executed: false })
+    expect(order).toEqual(['verdict'])
+    allow = true
+    expect(await r.execute('writer', {}, ctx, mark)).toMatchObject({ executed: true })
+    expect(order).toEqual(['verdict', 'verdict', 'mark', 'run'])
+    expect(seen[0]).toMatchObject({ toolName: 'writer', effect: 'write', stepId: 'st_1' })
   })
 
   /**

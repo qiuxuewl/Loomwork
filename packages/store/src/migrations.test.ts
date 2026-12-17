@@ -2295,3 +2295,72 @@ describe('迁移 99：会话列表的置顶、已完成与已读', () => {
     }
   })
 })
+
+describe('迁移 100：权限模式增加计划', () => {
+  /**
+   * 在迁移 99 的账本上以 `Store` 打开：迁移在外键开启时执行，会话的消息与轮次保留，
+   * 会话与定时任务的模式逐行保留（含定时任务的 NULL），之后可写入 `plan`，其他取值仍被拒绝。
+   */
+  test('已有会话与定时任务的模式与子行保留，可写入 plan，非法取值被拒绝', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'migration-100-'))
+    const path = join(dir, 'qywork.sqlite3')
+    try {
+      const raw = new Database(path, { create: true })
+      raw.exec(
+        'CREATE TABLE _migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)',
+      )
+      const insert = raw.query('INSERT INTO _migrations (id, name, applied_at) VALUES (?, ?, ?)')
+      for (const migration of MIGRATIONS) {
+        if (migration.id >= 100) break
+        executeMigration(raw, migration)
+        insert.run(migration.id, migration.name, 0)
+      }
+      raw.exec(`
+        INSERT INTO workspaces (id, name, root_path, last_opened_at, created_at) VALUES ('ws', 'w', '/w', 1, 1);
+        INSERT INTO conversations (id, workspace_id, model, created_at, updated_at, permission_mode)
+          VALUES ('cv_auto', 'ws', 'm', 1, 1, 'auto'), ('cv_full', 'ws', 'm', 1, 1, 'full');
+        INSERT INTO messages (id, conversation_id, role, content, created_at) VALUES ('ms_1', 'cv_full', 'user', 'x', 1);
+        INSERT INTO runs (id, conversation_id, workspace_id, model, client_request_id, status, created_at, finished_at)
+          VALUES ('rn_1', 'cv_full', 'ws', 'm', 'c1', 'done', 1, 2);
+        INSERT INTO schedules
+          (id, workspace_root, title, prompt, kind, every_minutes, enabled, created_at, permission_mode)
+        VALUES ('sch_full', '/w', 'a', 'p', 'interval', 30, 1, 1, 'full'),
+               ('sch_old', '/w', 'b', 'p', 'interval', 30, 1, 2, NULL);
+      `)
+      raw.close()
+
+      const store = new Store({ path })
+      try {
+        const db = store.db
+        expect(db.query('SELECT id, permission_mode FROM conversations ORDER BY id').all()).toEqual(
+          [
+            { id: 'cv_auto', permission_mode: 'auto' },
+            { id: 'cv_full', permission_mode: 'full' },
+          ],
+        )
+        expect(db.query('SELECT id FROM messages').all()).toEqual([{ id: 'ms_1' }])
+        expect(db.query('SELECT id FROM runs').all()).toEqual([{ id: 'rn_1' }])
+        expect(db.query('SELECT id, permission_mode FROM schedules ORDER BY id').all()).toEqual([
+          { id: 'sch_full', permission_mode: 'full' },
+          { id: 'sch_old', permission_mode: null },
+        ])
+
+        db.exec("UPDATE conversations SET permission_mode = 'plan' WHERE id = 'cv_auto'")
+        db.exec("UPDATE schedules SET permission_mode = 'plan' WHERE id = 'sch_old'")
+        expect(
+          db.query("SELECT permission_mode FROM conversations WHERE id = 'cv_auto'").get(),
+        ).toEqual({ permission_mode: 'plan' })
+        expect(() =>
+          db.exec("UPDATE conversations SET permission_mode = 'root' WHERE id = 'cv_auto'"),
+        ).toThrow()
+        expect(() =>
+          db.exec("UPDATE schedules SET permission_mode = 'root' WHERE id = 'sch_full'"),
+        ).toThrow()
+      } finally {
+        store.close()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})

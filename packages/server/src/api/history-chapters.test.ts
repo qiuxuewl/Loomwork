@@ -104,11 +104,12 @@ test('模型标记的章节在刷新后读取的最近一页中随 earlierTurns 
     expect(errors).toEqual([])
     expect(step).toBe(SCRIPT.length)
 
-    // 历史页路由只读取账本、正文库、当前轮次与事件序号。
+    // 历史页路由只读取账本、正文库、当前轮次、事件序号与等待确认的调用。
     const deps = {
       store,
       content,
       loadToolImages: () => {},
+      pendingPermission: () => null,
       runs: { isBusy: () => false, currentRunId: () => null },
       bus: { publish: () => {}, currentSeq: 0 },
     } as unknown as ApiDeps

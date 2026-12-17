@@ -130,6 +130,7 @@ export {
   compactionEpoch,
   deferredDefinition,
   markCompacted,
+  type PermissionEffect,
   type PermissionVerdict,
   resolveAction,
   type SinkPort,
