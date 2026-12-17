@@ -8,8 +8,11 @@ import {
   importMcp,
   isDesktopShell,
   loadMcp,
+  logoutMcp,
+  openInBrowser,
   pickFiles,
   type Scope,
+  startMcpLogin,
   workspace,
 } from '../../lib/store/index.ts'
 import { createConfirm } from '../confirm-target.tsx'
@@ -36,7 +39,24 @@ import { newMcpPrompt } from './ScopePrompts.ts'
  * 用户无法在界面上判断这些字段应填写的内容。
  * 因此「新增」把当前标签页的作用域一并交给模型（`askInChat`），由专用工具写入对应层的 `mcp.json`；
  * 「导入」合并一份现有配置。
+ *
+ * 要求 OAuth 登录的 HTTP 服务（失败记录带 `login`）在卡片上提供「登录」，持有令牌的服务标记「已登录」并提供「退出登录」。
+ * 经远程访问时（`login` 为 false）两个按钮都不显示：授权回调是本机服务的回环地址，在远端设备上无法到达。
  */
+
+/** 登录或退出登录的按钮。 */
+function AuthButton(props: { label: '登录' | '退出登录'; disabled: boolean; onClick: () => void }) {
+  return (
+    <button
+      class="btn-ghost sm"
+      type="button"
+      disabled={props.disabled}
+      onClick={() => props.onClick()}
+    >
+      {props.label}
+    </button>
+  )
+}
 
 function DeleteButton(props: { name: string; disabled: boolean; onDelete: () => void }) {
   return (
@@ -84,6 +104,35 @@ export default function McpSettings() {
     }
   }
 
+  /**
+   * 在系统浏览器中打开授权页。授权在浏览器中完成，服务端保存令牌后发出 `mcp.changed`，本页随之重新读取。
+   * `startMcpLogin` 必须在 `openInBrowser` 之前同步发起：网页中的弹出窗口只能在点击的处理过程中打开。
+   */
+  const login = async (name: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await openInBrowser(startMcpLogin(name))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const logout = async (name: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await logoutMcp(name)
+      await refetch()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const remove = async (name: string, targetScope: Scope) => {
     setBusy(true)
     setError(null)
@@ -113,6 +162,7 @@ export default function McpSettings() {
   /**
    * 本层已配置但未连接的 server，每项合并其连接失败原因并只渲染一张卡片。
    * 项目层待确认的服务尚未启动，不关联同名失败记录。
+   * 要求登录的失败（`needsLogin`）在可以登录时只显示「登录」按钮，不另显示原因。
    */
   const unconnected = () => {
     const d = loaded(data)
@@ -122,12 +172,15 @@ export default function McpSettings() {
         (c) =>
           c.scope === scope() && !d.servers.some((s) => s.name === c.name && s.scope === c.scope),
       )
-      .map((c) => ({
-        ...c,
-        reasons: c.pendingCommand
-          ? []
-          : d.failures.filter((f) => f.server === c.name).map((f) => f.reason),
-      }))
+      .map((c) => {
+        const failures = c.pendingCommand ? [] : d.failures.filter((f) => f.server === c.name)
+        const needsLogin = d.login && failures.some((f) => f.login)
+        return {
+          ...c,
+          needsLogin,
+          reasons: failures.filter((f) => !(needsLogin && f.login)).map((f) => f.reason),
+        }
+      })
   }
 
   /**
@@ -205,12 +258,26 @@ export default function McpSettings() {
                     <EntryCard
                       name={s.name}
                       desc={`${s.tools.length} 个工具 · MCP ${s.protocolVersion}`}
+                      badge={
+                        <Show when={s.signedIn}>
+                          <span class="entry-tag">已登录</span>
+                        </Show>
+                      }
                       actions={
-                        <DeleteButton
-                          name={s.name}
-                          disabled={busy()}
-                          onDelete={() => removal.ask({ name: s.name, scope: s.scope })}
-                        />
+                        <>
+                          <Show when={s.signedIn && d().login}>
+                            <AuthButton
+                              label="退出登录"
+                              disabled={busy()}
+                              onClick={() => void logout(s.name)}
+                            />
+                          </Show>
+                          <DeleteButton
+                            name={s.name}
+                            disabled={busy()}
+                            onDelete={() => removal.ask({ name: s.name, scope: s.scope })}
+                          />
+                        </>
                       }
                     >
                       <Show when={s.tools.length > 0}>
@@ -244,12 +311,33 @@ export default function McpSettings() {
                     <EntryCard
                       name={c.name}
                       {...(c.pendingCommand ? { desc: c.pendingCommand } : {})}
+                      badge={
+                        <Show when={c.signedIn}>
+                          <span class="entry-tag">已登录</span>
+                        </Show>
+                      }
                       actions={
-                        <DeleteButton
-                          name={c.name}
-                          disabled={busy()}
-                          onDelete={() => removal.ask({ name: c.name, scope: c.scope })}
-                        />
+                        <>
+                          <Show when={c.needsLogin}>
+                            <AuthButton
+                              label="登录"
+                              disabled={busy()}
+                              onClick={() => void login(c.name)}
+                            />
+                          </Show>
+                          <Show when={c.signedIn && d().login}>
+                            <AuthButton
+                              label="退出登录"
+                              disabled={busy()}
+                              onClick={() => void logout(c.name)}
+                            />
+                          </Show>
+                          <DeleteButton
+                            name={c.name}
+                            disabled={busy()}
+                            onDelete={() => removal.ask({ name: c.name, scope: c.scope })}
+                          />
+                        </>
                       }
                     >
                       <Show when={c.pendingCommand}>

@@ -46,6 +46,30 @@ export function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Pro
 }
 
 /**
+ * 在系统浏览器中打开 `pending` 给出的地址。桌面外壳经 `open_external` 交给系统的默认浏览器（只接受 http 与 https）。
+ * 网页中在调用时同步打开一个空白页，取得地址后再导航：取得地址需要一次请求，此后再调用 `window.open` 时
+ * 已超出点击的激活时限，浏览器拦截该弹出窗口。空白页的 `opener` 置空，授权页无法访问本页。
+ */
+export async function openInBrowser(pending: Promise<string>): Promise<void> {
+  if (isDesktopShell()) {
+    await tauriInvoke('open_external', { url: await pending })
+    return
+  }
+  const page = window.open('', '_blank')
+  if (!page) {
+    await pending.catch(() => {})
+    throw new Error('浏览器拦截了弹出窗口')
+  }
+  page.opener = null
+  try {
+    page.location.href = await pending
+  } catch (error) {
+    page.close()
+    throw error
+  }
+}
+
+/**
  * 订阅一个 Rust 侧 emit 的事件。
  *
  * 经由 `plugin:event|listen` 内部通道，而不是引入 `@tauri-apps/api`：

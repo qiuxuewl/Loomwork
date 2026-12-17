@@ -17,6 +17,7 @@ const APP_COMMANDS: &[&str] = &[
     "reveal_workspace",
     "reveal_file",
     "desktop_open_settings",
+    "open_external",
     "remember_workspace",
     "window_minimize",
     "window_toggle_maximize",

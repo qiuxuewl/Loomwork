@@ -13,6 +13,7 @@
     { "path": "../ooxml" },
     { "path": "../store" },
     { "path": "../tools" },
+    { "path": "../mcp" },
     { "path": "../team" },
     { "path": "../runtime" }
   ]

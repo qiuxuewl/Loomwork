@@ -14,6 +14,7 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { currentPath } from '@qywork/agent'
 import { createLineFramer, type HttpServerSpec, type StdioServerSpec } from '@qywork/core'
+import { bearerChallenge } from './oauth/challenge.ts'
 
 /**
  * stdio 与 SSE 的单行上限（字符）。一条 JSON-RPC 消息占一行，图片以 base64 内嵌其中：
@@ -24,9 +25,25 @@ const MAX_LINE_CHARS = 64 * 1024 * 1024
 
 export interface TransportHandlers {
   onMessage(msg: Record<string, unknown>): void
-  /** 传输层永久断开。须附带可读的原因：仅有「未运行」无法用于排查。 */
-  onClose(reason: string): void
+  /**
+   * 传输层永久断开。须附带可读的原因：仅有「未运行」无法用于排查。`cause` 是断开所因的错误，进行中的请求以它失败；
+   * 调用方按其类型区分失败（`McpLoginRequiredError`）。
+   */
+  onClose(reason: string, cause?: Error): void
   onLog?(line: string): void
+}
+
+/** HTTP 服务要求 OAuth 登录：未登录，或令牌被拒绝且续期失败。加载失败记录据此标记该服务需要登录。 */
+export class McpLoginRequiredError extends Error {}
+
+/** HTTP 传输的 OAuth 令牌来源（`oauth/token.ts` 的 `bearerFor`）。配置中已填写 `Authorization` 请求头的服务没有。 */
+export interface McpBearer {
+  /** 当前的访问令牌，即将过期时先续期；未登录或续期失败时为 null。 */
+  token(): Promise<string | null>
+  /** 服务以 401 拒绝了 `rejected`：续期一次，返回新的访问令牌；无法续期时清除令牌并返回 null。 */
+  renew(rejected: string): Promise<string | null>
+  /** 续期得到的令牌仍被拒绝：清除令牌，该服务需要重新登录。 */
+  forget(): void
 }
 
 export interface McpTransport {
@@ -291,6 +308,7 @@ export class HttpTransport implements McpTransport {
   constructor(
     private readonly name: string,
     private readonly spec: HttpServerSpec,
+    private readonly bearer: McpBearer | null = null,
   ) {}
 
   async start(handlers: TransportHandlers): Promise<void> {
@@ -317,21 +335,9 @@ export class HttpTransport implements McpTransport {
     const timer = setTimeout(() => abort.abort(), HTTP_CONNECT_TIMEOUT_MS)
 
     let res: Response
+    let bearer: boolean
     try {
-      res = await fetch(this.spec.url, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          // 两种类型都接受：server 可以返回单条 JSON，也可以返回 SSE 流。
-          // 只声明一种时，使用另一种形态的 server 直接返回 406。
-          accept: 'application/json, text/event-stream',
-          ...(this.sessionId ? { 'mcp-session-id': this.sessionId } : {}),
-          ...(this.protocolVersion ? { 'mcp-protocol-version': this.protocolVersion } : {}),
-          ...(this.spec.headers ?? {}),
-        },
-        body: JSON.stringify(payload),
-        signal: abort.signal,
-      })
+      ;({ res, bearer } = await this.post(JSON.stringify(payload), abort.signal))
     } catch (err) {
       clearTimeout(timer)
       this.finishRequest(abort)
@@ -342,6 +348,21 @@ export class HttpTransport implements McpTransport {
     if (!res.ok) {
       const text = await safeText(res)
       this.finishRequest(abort)
+      /*
+       * 带过令牌的 401（续期之后仍被拒绝或无法续期），或未登录时服务给出 Bearer 质询：该服务需要登录。
+       * 断开连接：令牌在会话中途失效时，扩展缓存据此重新连接，设置页列为需要登录。
+       */
+      if (
+        res.status === 401 &&
+        this.bearer &&
+        (bearer || bearerChallenge(res.headers.get('www-authenticate')))
+      ) {
+        const reason = `MCP server 要求登录（HTTP 401）：在设置的 MCP 页中登录该 server（server「${this.name}」）`
+        const error = new McpLoginRequiredError(reason)
+        this.dead = reason
+        this.handlers?.onClose(reason, error)
+        throw error
+      }
       const reason = this.describeHttpStatus(res.status, text)
       /*
        * 携带会话 id 时的 404 表示服务端已丢弃该会话，此后携带它的每个请求都得到同一个 404：该连接断开。
@@ -396,6 +417,42 @@ export class HttpTransport implements McpTransport {
     })
   }
 
+  /**
+   * 发送一次 POST。带 OAuth 令牌时每个请求都携带 `Authorization`；服务以 401 拒绝该令牌时续期一次并重发一次，
+   * 不再重复。`bearer` 表示本次发送是否带过令牌。
+   */
+  private async post(
+    body: string,
+    signal: AbortSignal,
+  ): Promise<{ res: Response; bearer: boolean }> {
+    const send = (token: string | null) =>
+      fetch(this.spec.url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          // 两种类型都接受：server 可以返回单条 JSON，也可以返回 SSE 流。
+          // 只声明一种时，使用另一种形态的 server 直接返回 406。
+          accept: 'application/json, text/event-stream',
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(this.sessionId ? { 'mcp-session-id': this.sessionId } : {}),
+          ...(this.protocolVersion ? { 'mcp-protocol-version': this.protocolVersion } : {}),
+          ...(this.spec.headers ?? {}),
+        },
+        body,
+        signal,
+      })
+    const first = (await this.bearer?.token()) ?? null
+    const res = await send(first)
+    if (res.status !== 401 || !this.bearer || first === null) return { res, bearer: first !== null }
+    // 带过令牌的 401 只按状态码与质询判定，不读取响应体；续期抛出时响应体已释放。
+    await res.body?.cancel().catch(() => {})
+    const next = await this.bearer.renew(first)
+    if (next === null) return { res, bearer: true }
+    const retried = await send(next)
+    if (retried.status === 401) this.bearer.forget()
+    return { res: retried, bearer: true }
+  }
+
   stop(): Promise<void> {
     if (this.closing) return this.closing
     this.stopped = true
@@ -419,9 +476,11 @@ export class HttpTransport implements McpTransport {
         clearTimeout(timer)
       }
       if (this.sessionId) {
+        const token = await this.bearer?.token().catch(() => null)
         const response = await fetch(this.spec.url, {
           method: 'DELETE',
           headers: {
+            ...(token ? { authorization: `Bearer ${token}` } : {}),
             'mcp-session-id': this.sessionId,
             ...(this.protocolVersion ? { 'mcp-protocol-version': this.protocolVersion } : {}),
             ...(this.spec.headers ?? {}),

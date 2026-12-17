@@ -54,6 +54,7 @@ import { uiMediaPort } from './api/canvas.ts'
 import { PROVIDER_KEY_PATH, watchConfig } from './api/config.ts'
 import { handleApi, json } from './api/index.ts'
 import { LAN_API_PATH } from './api/lan.ts'
+import { handleMcpOAuthCallback, MCP_OAUTH_CALLBACK } from './api/mcp.ts'
 import { publishPanelTabs } from './api/panel.ts'
 import type { ApiCaller } from './api/types.ts'
 import { serveArt } from './art.ts'
@@ -762,6 +763,25 @@ export function serve(opts: ServeOptions) {
         if (body.action === 'busy') return json({ busy: busyCount() })
         if (body.action !== 'claim') return json({ error: 'invalid action' }, 400)
         return json({ claimed: busyCount() === 0 && runs.claimUpdate(), busy: busyCount() })
+      }
+
+      /*
+       * MCP 服务 OAuth 授权的回调（`api/mcp.ts`）：浏览器的重定向不携带本机接口令牌，以回环地址与 `state` 判定。
+       * 远程监听器对 `/internal/` 一律返回 404，不提供该回调。
+       */
+      if (url.pathname === MCP_OAUTH_CALLBACK) {
+        const address = srv.requestIP(req)?.address
+        if (
+          req.method !== 'GET' ||
+          !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address ?? '')
+        ) {
+          return new Response('not found', { status: 404 })
+        }
+        return handleMcpOAuthCallback(url, {
+          bus,
+          workspaceRoot,
+          onError: (message) => log.error('mcp', message),
+        })
       }
 
       /*

@@ -15,8 +15,8 @@
  * （`cp -r <项目> backup`，其中有 `.aws/credentials`）；解释器代码中的路径。文件工具一侧没有这些写法。
  *
  * 全局数据目录（`globalScopeRoot`）中的 `config.json` 是本程序的全局配置（明文 apiKey、权限模式、额外根目录），
- * `mcp.json` 是全局 MCP 配置（server 的凭证写在 `env` 与 `headers` 中）。工作区中的 `.qy/` 与 `.agents/`
- * 是项目自身的 agent 配置，不在其中。
+ * `mcp.json` 是全局 MCP 配置（server 的凭证写在 `env` 与 `headers` 中），`mcp-oauth.json` 是 MCP 服务经 OAuth 登录
+ * 取得的访问令牌、刷新令牌与注册得到的客户端信息。工作区中的 `.qy/` 与 `.agents/` 是项目自身的 agent 配置，不在其中。
  */
 
 import { existsSync, realpathSync } from 'node:fs'
@@ -25,14 +25,17 @@ import { parse } from 'node:path'
 import { globalScopeRoot, pathForms } from './global-root.ts'
 import { driveForm, foldCase } from './place.ts'
 
+/** MCP 服务的 OAuth 令牌文件的名称，位于全局数据目录中。读写它的模块与凭证判定使用同一个名称。 */
+export const MCP_OAUTH_FILE = 'mcp-oauth.json'
+
 /** 全局数据目录中的凭证文件。 */
-const GLOBAL_CONFIG_FILES = ['config.json', 'mcp.json']
+const GLOBAL_CONFIG_FILES = ['config.json', 'mcp.json', MCP_OAUTH_FILE]
 
 /**
  * 按名称判定的凭证文件：相对路径，`/` 分隔，以 `/` 结尾的是目录，其中的文件都是凭证文件。在任何目录中都按名称判定，
  * 两种分隔符都识别，不区分大小写；目录本身（末尾没有分隔符）不匹配，其中的文件匹配。
  *
- * 任何 `.qywork` 目录中的 `config.json` 与 `mcp.json` 都按名称拒绝：`QYWORK_HOME` 指向别处时，
+ * 任何 `.qywork` 目录中的 `GLOBAL_CONFIG_FILES` 都按名称拒绝：`QYWORK_HOME` 指向别处时，
  * 家目录中的 `~/.qywork` 仍可能保存着用户的密钥。
  */
 const CREDENTIAL_NAMES = [
@@ -70,14 +73,15 @@ const CREDENTIAL_FILE = new RegExp(
 )
 
 /** 拒绝理由中对这类文件的称呼，两侧共用。 */
-export const CREDENTIAL_FILES = '凭证文件（SSH 私钥、云服务凭据、包管理器令牌或 Loomwork 配置）'
+export const CREDENTIAL_FILES =
+  '凭证文件（SSH 私钥、云服务凭据、包管理器令牌、Loomwork 配置或 MCP 登录令牌）'
 
 /** 上一次构造的全局配置文件模式及其所依据的目录。`grep` 逐个文件判定，不为每个文件重新解析目录。 */
 let built: { root: string; pattern: RegExp | null } | null = null
 
 /**
- * 全局数据目录中的两个配置文件，按该目录的实际位置判定。目录名不是 `.qywork` 时（设置了 `QYWORK_HOME`）
- * 名称规则无法识别它们；目录经链接指向别处时，文件工具判定的真实路径中同样没有目录的字面路径。
+ * 全局数据目录中的凭证文件（`GLOBAL_CONFIG_FILES`），按该目录的实际位置判定。目录名不是 `.qywork` 时
+ * （设置了 `QYWORK_HOME`）名称规则无法识别它们；目录经链接指向别处时，文件工具判定的真实路径中同样没有目录的字面路径。
  */
 function globalConfigFile(): RegExp | null {
   const root = globalScopeRoot()

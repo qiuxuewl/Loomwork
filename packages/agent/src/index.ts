@@ -101,7 +101,7 @@ export type { CompactionPort, CompactionRunInput, LoopPersistence } from './loop
 // 视频的时长与画面尺寸：tools 的读取、runtime 的附件与压缩估算、server 的画布尺寸共用同一读取函数；媒体播放时长见 `mediaDurationOfFile`
 export { mediaDurationOfFile } from './media-duration.ts'
 // 凭证文件的判定：命令裁决按命令全文、tools 的路径解析按真实路径调用同一个函数
-export { CREDENTIAL_FILES, mentionsCredentialFile } from './paths/credentials.ts'
+export { CREDENTIAL_FILES, MCP_OAUTH_FILE, mentionsCredentialFile } from './paths/credentials.ts'
 // 查找与启动外部程序所用的 PATH：tools、plugins、mcp、team、runtime 与 server 共用，含本进程启动后安装的程序
 export { currentEnv, currentPath, whichCurrent } from './paths/env-path.ts'
 // 全局数据目录：tools 的三层作用域、runtime 的配置目录与本包的凭证、位置判定共用这一个定义；

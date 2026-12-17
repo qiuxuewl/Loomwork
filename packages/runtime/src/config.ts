@@ -65,6 +65,7 @@ import {
   TOOL_SCHEMA_MODES,
   turnCompactionEveryProblems,
 } from '@qywork/core'
+import { mcpOAuthSecrets } from '@qywork/mcp'
 import { CREDENTIAL_NAME_PATTERN, normalizeAdditionalDirectories } from '@qywork/tools'
 
 /**
@@ -1040,9 +1041,9 @@ export function savedDisplayName(
  * 按值剥离是唯一不依赖命名习惯的规则：用户把 key 复制到 `MY_STUFF` 时，
  * 只有按值匹配才能识别。因此该函数的用途是收集全部明文。
  *
- * 凭证的位置有三处：接口的 `apiKey`；接口请求头中名称形似凭证（`CREDENTIAL_NAME_PATTERN`）的值；
- * MCP server 的 `env` 与 `headers` 中名称形似凭证的值。后者不在本配置中，由持有已加载 MCP 配置的
- * 调用方传入 `mcp`。
+ * 凭证的位置有四处：接口的 `apiKey`；接口请求头中名称形似凭证（`CREDENTIAL_NAME_PATTERN`）的值；
+ * MCP server 的 `env` 与 `headers` 中名称形似凭证的值，它不在本配置中，由持有已加载 MCP 配置的
+ * 调用方传入 `mcp`；MCP 服务经 OAuth 登录取得的令牌与客户端密钥（`mcpOAuthSecrets`），每次调用时读取。
  */
 export function collectSecrets(
   cfg: QyConfig,
@@ -1062,6 +1063,7 @@ export function collectSecrets(
     named(server.env)
     named(server.headers)
   }
+  for (const value of mcpOAuthSecrets()) values.add(value)
   return { values: [...values] }
 }
 

@@ -18,6 +18,7 @@
 
 import { isHttpSpec, type McpServerSpec } from '@qywork/core'
 import pkg from '../package.json' with { type: 'json' }
+import { bearerFor } from './oauth/token.ts'
 import type { McpResourceContents, McpResourceDef } from './resources.ts'
 import { HttpTransport, type McpTransport, StdioTransport } from './transport.ts'
 
@@ -190,18 +191,18 @@ export class McpClient {
     const transport: McpTransport =
       this.opts.transport ??
       (isHttpSpec(this.opts.spec)
-        ? new HttpTransport(this.opts.name, this.opts.spec)
+        ? new HttpTransport(this.opts.name, this.opts.spec, bearerFor(this.opts.spec))
         : new StdioTransport(this.opts.name, this.opts.spec, this.opts.cwd ?? process.cwd()))
     this.transport = transport
 
     await transport.start({
       onMessage: (msg) => this.dispatch(msg),
-      onClose: (reason) => {
+      onClose: (reason, cause) => {
         // 保留首个原因：单行溢出或启动失败之后进程退出，会再报告一次退出码，首个才是根因。
         this.closedReason ??= reason
         // 传输断开后，必须逐个拒绝在途请求。保留它们会使调用方
         // 一直等待至超时，而超时在用户侧表现为无响应。
-        this.failAll(new Error(reason))
+        this.failAll(cause ?? new Error(reason))
       },
       ...(this.opts.onLog ? { onLog: this.opts.onLog } : {}),
     })
@@ -257,7 +258,8 @@ export class McpClient {
         )) as never
       } catch (err) {
         lastErr = err
-        if (!looksLikeVersionRejection(err)) throw err
+        // 传输已断开（进程退出、要求登录）时不回退：此后的请求只会以「未运行」失败，掩盖断开的原因。
+        if (!looksLikeVersionRejection(err) || this.closed !== null) throw err
         this.opts.onLog?.(
           `[mcp:${this.opts.name}] server 不接受协议版本 ${version}，回退到更旧的版本重试`,
         )

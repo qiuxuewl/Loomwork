@@ -15,13 +15,85 @@
  * 写入项目层的条目不记为已确认，回到待确认，由本机用户经模型询问后启用；不读取凭证文件
  * （`mentionsCredentialFile`，按真实路径判定），全局层的 `mcp.json` 合并进项目层之后，其中的 `env` 与 `headers`
  * 即可经文件接口读取。三者都在吊销设备后仍然有效。本机界面的导入不受这些限制。
+ *
+ * **OAuth 登录。** `/api/mcp/<名称>/login` 返回授权地址，界面在系统浏览器中打开它；授权服务把浏览器重定向到本机服务的
+ * `MCP_OAUTH_CALLBACK`（`handleMcpOAuthCallback`），令牌写入全局数据目录的 `mcp-oauth.json`。回调地址是回环地址，
+ * 经远程访问到达的界面无法接收，因此远程访问的请求不能登录或退出登录，列表中的 `login` 为 false，界面不显示这两个按钮。
+ * 读接口只给出是否已登录（`signedIn`），不下发令牌。
  */
 
 import { readFile, realpath } from 'node:fs/promises'
 import { mentionsCredentialFile } from '@qywork/agent'
-import { parseMcpConfig } from '@qywork/core'
-import { MCP_CONFIG, mergeMcpServers, removeMcpServer } from '@qywork/runtime'
+import { isHttpSpec, type McpServerSpec, parseMcpConfig } from '@qywork/core'
+import { beginMcpLogin, completeMcpLogin, isMcpSignedIn, logoutMcp } from '@qywork/mcp'
+import {
+  loadScopedMcpConfig,
+  MCP_CONFIG,
+  mergeMcpServers,
+  refreshExtensions,
+  removeMcpServer,
+} from '@qywork/runtime'
+import type { EventBus } from '../bus.ts'
 import { type ApiHandler, json } from './types.ts'
+
+/**
+ * OAuth 授权的回调路径，由主监听器处理（`server.ts`）。位于 `/internal/` 之下：远程监听器对该前缀一律返回 404，
+ * 主监听器只接受回环地址的请求，以 `state` 识别本次登录，不校验本机接口令牌（浏览器的重定向不携带它）。
+ */
+export const MCP_OAUTH_CALLBACK = '/internal/mcp-oauth/callback'
+
+/** 配置中的 HTTP 服务是否持有 OAuth 令牌。 */
+function signedIn(spec: McpServerSpec | undefined): boolean {
+  return spec !== undefined && isHttpSpec(spec) && isMcpSignedIn(spec)
+}
+
+/**
+ * 登录状态改变之后：令牌按服务地址保存，与层无关，因此刷新全部已缓存的工作区（`global`），各连接按新的登录状态
+ * 重新连接（`mcpLoginStamp` 计入连接指纹）；完成后通知各屏幕重新读取。`root` 是任一已打开的工作区。
+ */
+async function afterLoginChange(bus: EventBus, root: string): Promise<void> {
+  try {
+    await refreshExtensions(root, true)
+  } finally {
+    bus.publish({ type: 'mcp.changed' })
+  }
+}
+
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+
+/**
+ * 处理授权服务重定向回来的请求：换取令牌、保存，返回一个只含结果的页面。连接的刷新在返回页面之后进行，
+ * 完成后发出 `mcp.changed`。页面不缓存、不发送 Referer：地址中有授权码。
+ */
+export async function handleMcpOAuthCallback(
+  url: URL,
+  deps: { bus: EventBus; workspaceRoot: string; onError(message: string): void },
+): Promise<Response> {
+  let status = 200
+  let text: string
+  try {
+    const name = await completeMcpLogin(url.searchParams)
+    text = `已登录 MCP 服务「${name}」，可以关闭此页面。`
+    void afterLoginChange(deps.bus, deps.workspaceRoot).catch((err: unknown) =>
+      deps.onError(
+        `登录后重新连接 MCP 服务失败：${err instanceof Error ? err.message : String(err)}`,
+      ),
+    )
+  } catch (err) {
+    status = 400
+    text = `登录失败：${err instanceof Error ? err.message : String(err)}`
+  }
+  const page = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Loomwork</title></head><body><p>${escapeHtml(text)}</p></body></html>`
+  return new Response(page, {
+    status,
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'none'",
+    },
+  })
+}
 
 /** 只有项目层与全局层可写。内置层随程序发布，写入的内容在下次升级时丢失。 */
 function writableScope(raw: string | null): 'project' | 'global' | null {
@@ -52,6 +124,7 @@ export const handleMcpApi: ApiHandler = async (url, req, d) => {
     const ext = await acquireExtensions(d.workspaceRoot)
     try {
       const config = ext.mcpConfig
+      const login = (name: string) => (signedIn(config.servers[name]) ? { signedIn: true } : {})
       return json({
         configPath: MCP_CONFIG,
         files: config.files,
@@ -62,6 +135,7 @@ export const handleMcpApi: ApiHandler = async (url, req, d) => {
           protocolVersion: s.protocolVersion,
           unsupported: s.unsupported,
           tools: s.tools.map((t) => ({ name: t.name, description: t.description ?? '' })),
+          ...login(s.name),
         })),
         failures: ext.mcp.failures,
         /** 已配置但本次未连接的 server 同样列出，否则它们在界面上消失。 */
@@ -70,6 +144,7 @@ export const handleMcpApi: ApiHandler = async (url, req, d) => {
             name,
             scope: config.scopeOf[name] ?? 'project',
             ...(config.servers[name]?.enabled === false ? { disabled: true } : {}),
+            ...login(name),
           })),
           // 项目配置中尚未确认的服务：未启动，列出将要运行的命令。
           ...config.pending.map((p) => ({
@@ -79,9 +154,45 @@ export const handleMcpApi: ApiHandler = async (url, req, d) => {
           })),
         ],
         error: config.error,
+        login: d.caller === 'local',
       })
     } finally {
       await releaseExtensions(ext)
+    }
+  }
+
+  /**
+   * 登录与退出登录。服务按名称在合并后的配置中查找（与连接所用的是同一份），只接受 HTTP 服务。
+   * 登录返回授权地址，令牌在回调中保存；退出登录删除令牌与注册得到的客户端，并重新连接。
+   */
+  const authMatch = /^\/api\/mcp\/([^/]+)\/(login|logout)$/.exec(p)
+  if (authMatch && req.method === 'POST') {
+    if (d.caller === 'remote') {
+      return json({ error: 'forbidden', message: '经远程访问不能登录或退出登录 MCP 服务' }, 403)
+    }
+    let name: string
+    try {
+      name = decodeURIComponent(authMatch[1] as string)
+    } catch {
+      return json({ error: 'bad request', message: '服务名编码无效' }, 400)
+    }
+    const spec = (await loadScopedMcpConfig(d.workspaceRoot)).servers[name]
+    if (!spec || !isHttpSpec(spec)) {
+      return json({ error: 'not found', message: `没有名为「${name}」的 HTTP 类 MCP 服务` }, 404)
+    }
+    if (authMatch[2] === 'logout') {
+      logoutMcp(spec)
+      await afterLoginChange(d.bus, d.workspaceRoot)
+      return json({ ok: true })
+    }
+    try {
+      const url = await beginMcpLogin(name, spec, `http://127.0.0.1:${d.port}${MCP_OAUTH_CALLBACK}`)
+      return json({ url })
+    } catch (err) {
+      return json(
+        { error: 'invalid', message: err instanceof Error ? err.message : String(err) },
+        422,
+      )
     }
   }
 

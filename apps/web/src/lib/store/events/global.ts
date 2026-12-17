@@ -15,7 +15,7 @@ import { setExportRequests } from '../canvas.ts'
 import { client } from '../client.ts'
 import { openFileInPanel } from '../files.ts'
 import { noteAttention } from '../notify.ts'
-import { setConfigChange } from '../settings.ts'
+import { invalidateExtensions, setConfigChange } from '../settings.ts'
 import { setState, settleBusy, state } from '../state.ts'
 import { supportChanged } from '../support.ts'
 import { syncSharedTabs, workspace } from '../ui.ts'
@@ -180,6 +180,12 @@ export const globalEvents = handlers({
   'config.changed': {
     process(_ev, seq) {
       setConfigChange(seq)
+    },
+  },
+  // MCP 服务的登录在浏览器中完成：列出 MCP 服务的页面重新读取。
+  'mcp.changed': {
+    process() {
+      invalidateExtensions()
     },
   },
   // 云端经隧道推送的变化（本机服务转为全局事件）：公告列表与客服对话重新读取。

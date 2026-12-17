@@ -1,7 +1,8 @@
 /**
- * 设置页「MCP」：已连接 / 未连接分组归并、空态展示与删除交互。
+ * 设置页「MCP」：已连接 / 未连接分组归并、空态展示、删除交互与 OAuth 登录按钮。
  *
- * 覆盖范围：`McpSettings.tsx` 的列表过滤、失败合并、空态判定与删除动作。
+ * 覆盖范围：`McpSettings.tsx` 的列表过滤、失败合并、空态判定、删除动作、「登录」「退出登录」的显示条件与动作；
+ * `lib/store/shell.ts` 的 `openInBrowser` 在网页中的打开方式。
  *
  * 原始失败形状：全局层配置了一个启动失败的 server，前端 `missing()` 未排除已在 `failures()`
  * 中的项，导致「未连接」下出现一空一错两张同名卡片；同时上方空态框重复渲染「导入」「新增」按钮，
@@ -44,6 +45,7 @@ function basePayload(over: Partial<McpPayload> = {}): McpPayload {
     failures: [],
     configured: [],
     error: null,
+    login: true,
     ...over,
   }
 }
@@ -53,6 +55,7 @@ async function mount(
   options: {
     initialScope?: 'project' | 'global'
     onDelete?: (path: string) => Promise<{ ok: boolean }>
+    onPost?: (path: string) => Promise<unknown>
   } = {},
 ) {
   const { render } = await import('solid-js/web')
@@ -74,6 +77,9 @@ async function mount(
       if (options.onDelete) return (await options.onDelete(path)) as T
       return { ok: true } as T
     }
+    if (path.startsWith('/api/mcp/') && method === 'POST' && options.onPost) {
+      return (await options.onPost(path)) as T
+    }
     throw new Error(`unexpected ${method} ${path}`)
   }
 
@@ -90,6 +96,11 @@ async function mount(
         (e) => e.textContent ?? '',
       ),
       deleteBtn: el.querySelector<HTMLButtonElement>('button[aria-label^="删除 MCP 服务 "]'),
+      tag: el.querySelector('.entry-tag')?.textContent ?? null,
+      button: (label: string) =>
+        Array.from(el.querySelectorAll<HTMLButtonElement>('.entry-actions button')).find(
+          (b) => b.textContent === label,
+        ) ?? null,
     }))
 
   const switchTab = (label: '全局' | '项目') => {
@@ -339,5 +350,172 @@ test('导入后连接失败的原因只显示在服务卡片上，重新读取�
     store.client.api = served
     page.done()
     g.__TAURI_INTERNALS__ = previousShell
+  }
+})
+
+/** 网页中的 `window.open`：记录打开的页，返回可导航的页对象。 */
+function stubWindowOpen() {
+  const opened: { location: { href: string }; opener: unknown; closed: boolean; close(): void }[] =
+    []
+  const previous = window.open
+  window.open = (() => {
+    const page = {
+      location: { href: '' },
+      opener: window as unknown,
+      closed: false,
+      close() {
+        page.closed = true
+      },
+    }
+    opened.push(page)
+    return page
+  }) as unknown as typeof window.open
+  return {
+    opened,
+    restore: () => {
+      window.open = previous
+    },
+  }
+}
+
+/**
+ * 原始失败形状：要求 OAuth 登录的 HTTP 服务只显示「MCP server 拒绝鉴权：检查 headers」，没有任何登录入口，
+ * 只能手工填写令牌，令牌过期后连接失败。
+ */
+test('要求登录的服务显示「登录」，点击后在新页中打开授权地址，原因不另显示', async () => {
+  const browser = stubWindowOpen()
+  let release!: (url: unknown) => void
+  const page = await mount(
+    basePayload({
+      configured: [
+        { name: 'docs', scope: 'global' },
+        { name: 'plain', scope: 'global' },
+      ],
+      failures: [
+        { server: 'docs', reason: 'MCP server 要求登录（HTTP 401）', login: true },
+        { server: 'docs', reason: '工具名冲突：mcp__docs__dup' },
+        { server: 'plain', reason: 'MCP server 拒绝鉴权（HTTP 401）：检查 headers' },
+      ],
+    }),
+    {
+      initialScope: 'global',
+      onPost: () =>
+        new Promise((resolve) => {
+          release = resolve
+        }),
+    },
+  )
+  try {
+    const [card, plain] = page.cards()
+    expect(card!.extras).toEqual(['工具名冲突：mcp__docs__dup'])
+    expect(card!.button('退出登录')).toBeNull()
+    // 没有登录标记的鉴权失败（配置了请求头、或服务未给出 Bearer 质询）不提供登录。
+    expect(plain?.button('登录')).toBeNull()
+    expect(plain?.extras).toEqual(['MCP server 拒绝鉴权（HTTP 401）：检查 headers'])
+    click(card!.button('登录')!)
+    // 空白页在点击的处理过程中打开，早于授权地址返回：之后再打开会被浏览器拦截。
+    expect(browser.opened).toHaveLength(1)
+    expect(browser.opened[0]?.opener).toBeNull()
+    expect(page.calls).toContainEqual({ path: '/api/mcp/docs/login', method: 'POST' })
+    release({ url: 'https://auth.example.com/authorize?state=s' })
+    expect(
+      await until(
+        () => browser.opened[0]?.location.href === 'https://auth.example.com/authorize?state=s',
+      ),
+    ).toBe(true)
+  } finally {
+    browser.restore()
+    page.done()
+  }
+})
+
+test('开始登录失败时关闭空白页并显示原因', async () => {
+  const browser = stubWindowOpen()
+  const page = await mount(
+    basePayload({
+      configured: [{ name: 'docs', scope: 'global' }],
+      failures: [{ server: 'docs', reason: 'MCP server 要求登录（HTTP 401）', login: true }],
+    }),
+    {
+      initialScope: 'global',
+      onPost: async () => {
+        throw new Error('授权服务不支持动态客户端注册，无法登录')
+      },
+    },
+  )
+  try {
+    click(page.cards()[0]!.button('登录')!)
+    expect(await until(() => page.notices().length === 1)).toBe(true)
+    expect(page.notices()[0]).toContain('授权服务不支持动态客户端注册')
+    expect(browser.opened[0]?.closed).toBe(true)
+  } finally {
+    browser.restore()
+    page.done()
+  }
+})
+
+test('经远程访问时不显示「登录」与「退出登录」，原因照常显示', async () => {
+  const page = await mount(
+    basePayload({
+      login: false,
+      configured: [
+        { name: 'docs', scope: 'global' },
+        { name: 'wiki', scope: 'global', signedIn: true },
+      ],
+      failures: [
+        { server: 'docs', reason: 'MCP server 要求登录（HTTP 401）', login: true },
+        { server: 'wiki', reason: 'MCP server 内部错误（HTTP 502）' },
+      ],
+    }),
+    { initialScope: 'global' },
+  )
+  try {
+    const [docs, wiki] = page.cards()
+    expect(docs?.button('登录')).toBeNull()
+    expect(docs?.extras).toEqual(['MCP server 要求登录（HTTP 401）'])
+    expect(wiki?.tag).toBe('已登录')
+    expect(wiki?.button('退出登录')).toBeNull()
+  } finally {
+    page.done()
+  }
+})
+
+test('已登录的服务显示「已登录」与「退出登录」，退出后重新读取', async () => {
+  const connected = basePayload({
+    servers: [
+      {
+        name: 'docs',
+        scope: 'global',
+        serverInfo: {},
+        protocolVersion: '2025-06-18',
+        unsupported: [],
+        tools: [{ name: 'read', description: '' }],
+        signedIn: true,
+      },
+    ],
+    configured: [{ name: 'docs', scope: 'global', signedIn: true }],
+  })
+  const page = await mount(connected, {
+    initialScope: 'global',
+    onPost: async () => {
+      page.setPayload(
+        basePayload({
+          configured: [{ name: 'docs', scope: 'global' }],
+          failures: [{ server: 'docs', reason: 'MCP server 要求登录（HTTP 401）', login: true }],
+        }),
+      )
+      return { ok: true }
+    },
+  })
+  try {
+    const card = page.cards()[0]!
+    expect(card.tag).toBe('已登录')
+    expect(card.button('登录')).toBeNull()
+    click(card.button('退出登录')!)
+    expect(await until(() => page.cards()[0]?.button('登录') !== null)).toBe(true)
+    expect(page.calls).toContainEqual({ path: '/api/mcp/docs/logout', method: 'POST' })
+    expect(page.cards()[0]?.tag).toBeNull()
+  } finally {
+    page.done()
   }
 })

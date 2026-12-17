@@ -575,6 +575,12 @@ describe('凭证文件', () => {
     expect(kind('cat ~/.qywork/mcp.json')).toBe('deny')
   })
 
+  /** MCP 服务经 OAuth 登录取得的访问令牌与刷新令牌。 */
+  test('qywork 的 MCP 登录令牌 mcp-oauth.json', () => {
+    expect(kind('cat ~/.qywork/mcp-oauth.json')).toBe('deny')
+    expect(kind('Get-Content ~\\.qywork\\mcp-oauth.json')).toBe('deny')
+  })
+
   test('写入 SSH 凭据', () => {
     expect(kind('echo mykey >> ~/.ssh/authorized_keys')).toBe('deny')
   })
@@ -730,7 +736,7 @@ describe('QYWORK_HOME 指向别处的全局数据目录', () => {
     }
   }
 
-  test('读取其中的 config.json 与 mcp.json：字面路径与环境变量写法', () => {
+  test('读取其中的 config.json、mcp.json 与 mcp-oauth.json：字面路径与环境变量写法', () => {
     withHome(() => {
       for (const cmd of [
         `cat '${join(data, 'config.json')}'`,
@@ -739,6 +745,8 @@ describe('QYWORK_HOME 指向别处的全局数据目录', () => {
         `cat \${QYWORK_HOME}/mcp.json`,
         'Get-Content $env:QYWORK_HOME\\config.json',
         'type %QYWORK_HOME%\\mcp.json',
+        `cat '${join(data, 'mcp-oauth.json')}'`,
+        'cat "$QYWORK_HOME/mcp-oauth.json"',
       ]) {
         expect(d(cmd)).toMatchObject({ kind: 'deny', reason: expect.stringContaining('凭证') })
       }

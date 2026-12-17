@@ -100,6 +100,7 @@ export type AgentEvent =
   | PreferencesChangedEvent
   | PetsChangedEvent
   | ConfigChangedEvent
+  | McpChangedEvent
   | SupportChangedEvent
   | AnnouncementsChangedEvent
   // ── 多智能体 ──
@@ -773,6 +774,16 @@ export interface PetsChangedEvent {
  */
 export interface ConfigChangedEvent {
   type: 'config.changed'
+}
+
+/**
+ * MCP 服务的登录状态已改变，连接已按新的状态刷新。本机级事件，所有客户端都能收到。
+ *
+ * 登录在浏览器中完成，回调由本机服务接收，不经过发起登录的界面；设置页据此重新读取 MCP 列表。
+ * 不携带内容：各屏幕经 `/api/mcp` 重新读取。
+ */
+export interface McpChangedEvent {
+  type: 'mcp.changed'
 }
 
 /**

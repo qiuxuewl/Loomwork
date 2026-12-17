@@ -1,7 +1,9 @@
 /**
- * MCP 配置接口：导入、删除与停用状态。
+ * MCP 配置接口：导入、删除、停用状态与 OAuth 登录。
  *
- * 覆盖范围：`api/mcp.ts` 的 `GET /api/mcp`（停用项标记）、`POST /api/mcp/import` 与 `DELETE /api/mcp/:name`。
+ * 覆盖范围：`api/mcp.ts` 的 `GET /api/mcp`（停用项与登录状态）、`POST /api/mcp/import`、`DELETE /api/mcp/:name`、
+ * `POST /api/mcp/:name/login|logout` 与 `handleMcpOAuthCallback`；登录状态改变后 runtime 扩展缓存的重新连接
+ * （`extensions.ts` 的连接指纹）。
  *
  * 锁定三种静默失败：它们都不报错，界面也没有任何变化。
  *
@@ -15,7 +17,10 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { handleMcpApi } from './mcp.ts'
+import { until } from '@qywork/core/until.test-helper'
+import { startOAuthFixture } from '@qywork/mcp/oauth.test-helper'
+import { acquireExtensions } from '@qywork/runtime'
+import { handleMcpApi, handleMcpOAuthCallback } from './mcp.ts'
 import type { ApiRequestDeps } from './types.ts'
 
 const dirs: string[] = []
@@ -254,6 +259,118 @@ describe('删除 MCP 配置与停用状态', () => {
       expect(body.servers).toEqual([])
       expect(body.failures).toEqual([])
       expect(body.configured).toEqual([{ name: 'off', scope: 'global', disabled: true }])
+    })
+  })
+})
+
+describe('OAuth 登录', () => {
+  type Listing = {
+    servers: { name: string; signedIn?: boolean; tools: { name: string }[] }[]
+    failures: { server: string; reason: string; login?: boolean }[]
+    configured: { name: string; scope: string; signedIn?: boolean }[]
+    login: boolean
+  }
+
+  /**
+   * 原始失败形状：要求 OAuth 登录的服务只能手工填写令牌。登录在浏览器中完成之后，服务端常驻持有的扩展缓存
+   * 仍保留「需要登录」的连接，设置页与模型都无法取得该服务的工具。
+   */
+  test('登录接口返回授权地址，回调保存令牌后常驻缓存重新连接；退出登录后回到需要登录', async () => {
+    const f = startOAuthFixture()
+    await withTempHome(async (home) => {
+      const { root } = await workspace()
+      await writeFile(
+        join(home, 'mcp.json'),
+        JSON.stringify({ mcpServers: { docs: { url: f.mcpUrl } } }),
+      )
+      const events: string[] = []
+      const bus = { publish: (e: { type: string }) => events.push(e.type) }
+      const deps = (caller: 'local' | 'remote') =>
+        ({ workspaceRoot: root, caller, port: 7717, bus }) as unknown as ApiRequestDeps
+      const api = (path: string, method: string, caller: 'local' | 'remote' = 'local') => {
+        const url = new URL(`http://x${path}`)
+        return handleMcpApi(url, new Request(url.href, { method }), deps(caller))
+      }
+      const list = async (caller: 'local' | 'remote' = 'local') =>
+        (await (await api('/api/mcp', 'GET', caller))!.json()) as Listing
+      // 服务端常驻持有扩展：登录之后的连接只能经缓存刷新改变。
+      const live = await acquireExtensions(root, undefined, true)
+      try {
+        const before = await list()
+        expect(before.failures).toEqual([
+          { server: 'docs', reason: expect.stringContaining('要求登录'), login: true },
+        ])
+        expect(before.login).toBe(true)
+        expect((await list('remote')).login).toBe(false)
+        expect((await api('/api/mcp/docs/login', 'POST', 'remote'))!.status).toBe(403)
+
+        const started = await api('/api/mcp/docs/login', 'POST')
+        expect(started!.status).toBe(200)
+        const { url } = (await started!.json()) as { url: string }
+        const authorize = new URL(url)
+        expect(authorize.searchParams.get('redirect_uri')).toBe(
+          'http://127.0.0.1:7717/internal/mcp-oauth/callback',
+        )
+        const callback = await f.authorize(url)
+        const page = await handleMcpOAuthCallback(callback, {
+          bus: bus as never,
+          workspaceRoot: root,
+          onError: (message) => {
+            throw new Error(message)
+          },
+        })
+        expect(page.status).toBe(200)
+        expect(page.headers.get('cache-control')).toBe('no-store')
+        expect(await page.text()).toContain('已登录 MCP 服务「docs」')
+        await until(() => events.includes('mcp.changed'), '登录后发出 mcp.changed')
+        expect(live.mcp.servers.map((s) => s.name)).toEqual(['docs'])
+
+        const after = await list()
+        expect(after.failures).toEqual([])
+        expect(after.servers).toMatchObject([
+          { name: 'docs', signedIn: true, tools: [{ name: 'whoami' }] },
+        ])
+        // 读接口只给出是否已登录，不下发令牌。
+        expect(JSON.stringify(after)).not.toContain('at-1')
+
+        events.length = 0
+        const out = await api('/api/mcp/docs/logout', 'POST')
+        expect(out!.status).toBe(200)
+        expect(events).toEqual(['mcp.changed'])
+        const signedOut = await list()
+        expect(signedOut.servers).toEqual([])
+        expect(signedOut.failures[0]).toMatchObject({ server: 'docs', login: true })
+        expect(signedOut.configured).toEqual([{ name: 'docs', scope: 'global' }])
+      } finally {
+        await live.stop()
+        await f.stop()
+      }
+    })
+  })
+
+  test('回调的 state 无效时返回登录失败的页面，不保存令牌', async () => {
+    const bus = { publish: () => {} }
+    const page = await handleMcpOAuthCallback(
+      new URL('http://127.0.0.1:7717/internal/mcp-oauth/callback?code=c&state=forged'),
+      { bus: bus as never, workspaceRoot: '.', onError: () => {} },
+    )
+    expect(page.status).toBe(400)
+    expect(await page.text()).toContain('登录失败：登录请求无效或已过期')
+  })
+
+  test('登录不存在的服务或 stdio 服务时返回 404', async () => {
+    await withTempHome(async (home) => {
+      const { root } = await workspace()
+      await writeFile(
+        join(home, 'mcp.json'),
+        JSON.stringify({ mcpServers: { fs: { command: 'echo' } } }),
+      )
+      const deps = { workspaceRoot: root, caller: 'local', port: 7717 } as unknown as ApiRequestDeps
+      for (const name of ['fs', 'absent']) {
+        const url = new URL(`http://x/api/mcp/${name}/login`)
+        const res = await handleMcpApi(url, new Request(url.href, { method: 'POST' }), deps)
+        expect(res!.status).toBe(404)
+      }
     })
   })
 })

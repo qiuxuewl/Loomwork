@@ -671,6 +671,41 @@ describe('收集凭证', () => {
     expect(s.values).toContain('mcp-header-token')
     expect(s.values).not.toContain('debug')
   })
+
+  /** 原始失败形状：MCP 服务经 OAuth 登录取得的令牌不在凭证集合中，命令输出中的令牌不被脱敏。 */
+  test('MCP 服务经 OAuth 登录取得的令牌与客户端密钥一并收集', async () => {
+    const file = join(process.env.QYWORK_HOME as string, 'mcp-oauth.json')
+    await writeFile(
+      file,
+      JSON.stringify({
+        servers: {
+          'https://mcp.example.com/mcp': {
+            issuer: 'https://auth.example.com',
+            tokenEndpoint: 'https://auth.example.com/token',
+            resource: 'https://mcp.example.com/mcp',
+            client: {
+              id: 'c1',
+              secret: 'oauth-client-secret',
+            },
+            tokens: { access: 'oauth-access-token', refresh: 'oauth-refresh-token', signedInAt: 1 },
+          },
+        },
+      }),
+    )
+    try {
+      const s = collectSecrets(cfg({ providers: {} }))
+      expect(s.values).toEqual(
+        expect.arrayContaining([
+          'oauth-access-token',
+          'oauth-refresh-token',
+          'oauth-client-secret',
+        ]),
+      )
+      expect(s.values).not.toContain('c1')
+    } finally {
+      await rm(file, { force: true })
+    }
+  })
 })
 
 describe('配置提醒', () => {

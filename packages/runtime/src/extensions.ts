@@ -9,8 +9,15 @@
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { globalScopeRoot, type ToolSpec } from '@qywork/agent'
-import { EFFORT_ORDER, isEffortLevel, type McpConfig, parseMcpConfig } from '@qywork/core'
-import { loadMcpServers, type McpRegistry, toolNamePrefix } from '@qywork/mcp'
+import {
+  EFFORT_ORDER,
+  isEffortLevel,
+  isHttpSpec,
+  type McpConfig,
+  type McpServerSpec,
+  parseMcpConfig,
+} from '@qywork/core'
+import { loadMcpServers, type McpRegistry, mcpLoginStamp, toolNamePrefix } from '@qywork/mcp'
 import { loadPlugins, type PluginRegistry, pluginToolPrefix } from '@qywork/plugins'
 import type { Role, TeamRules } from '@qywork/team'
 import {
@@ -175,6 +182,14 @@ async function installedPlugins(): Promise<string> {
   return JSON.stringify(names.map((name, i) => [name, stamps[i]]))
 }
 
+/**
+ * 一个 server 的连接指纹：配置与 OAuth 登录状态（`mcpLoginStamp`）。登录、退出登录与续期失败改变指纹，
+ * 该 server 随之重新连接；只比较配置时，登录之后连接仍停留在「需要登录」。
+ */
+function connectionFingerprint(spec: McpServerSpec): string {
+  return JSON.stringify({ spec, login: isHttpSpec(spec) ? mcpLoginStamp(spec) : null })
+}
+
 async function refreshEntry(
   entry: Entry,
   onLog?: (line: string) => void,
@@ -185,7 +200,10 @@ async function refreshEntry(
     [`${entry.root}/.agents/.extensions-${entry.key.replace(/[^a-z0-9]/gi, '_')}`],
     async () => {
       const config = await loadScopedMcpConfig(entry.root)
-      const configKey = JSON.stringify(config)
+      const configKey = JSON.stringify([
+        config,
+        Object.values(config.servers).map(connectionFingerprint),
+      ])
       /*
        * 重新连接两类 server：调用方请求重试的失败项，与连接已断开（进程退出）的已连接项。
        * 后者不重新连接时，其工具一直留在表中、每次调用都以「未运行」失败，设置页仍列为已连接，
@@ -220,7 +238,7 @@ async function refreshEntry(
           .filter(([, spec]) => spec.enabled !== false)
           .sort(([a], [b]) => a.localeCompare(b))
           .map(async ([name, spec]): Promise<[string, Connection]> => {
-            const fingerprint = JSON.stringify(spec)
+            const fingerprint = connectionFingerprint(spec)
             const prior = entry.connections.get(name)
             if (prior?.fingerprint === fingerprint && !retry.has(name)) return [name, prior]
             const registry = await loadMcpServers(

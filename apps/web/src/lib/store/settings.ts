@@ -947,19 +947,30 @@ export interface McpServerRow {
   protocolVersion: string
   unsupported: string[]
   tools: { name: string; description: string }[]
+  /** 该 HTTP 服务持有 OAuth 令牌。 */
+  signedIn?: boolean
 }
 export interface McpPayload {
   configPath: string
   files: { scope: Scope; path: string }[]
   servers: McpServerRow[]
-  failures: { server: string; reason: string }[]
+  /** `login`：该 HTTP 服务要求 OAuth 登录。 */
+  failures: { server: string; reason: string; login?: boolean }[]
   /**
    * 已配置的 server 清单（含未连接成功的项）。不列出时它们会从界面上消失。
    * `disabled`：配置中显式设置了 `enabled: false`。
    * `pendingCommand`：项目配置中尚未启用的服务将要运行的命令，经模型询问并取得同意后启用。
    */
-  configured: { name: string; scope: Scope; disabled?: boolean; pendingCommand?: string }[]
+  configured: {
+    name: string
+    scope: Scope
+    disabled?: boolean
+    pendingCommand?: string
+    signedIn?: boolean
+  }[]
   error: string | null
+  /** 本客户端能否登录与退出登录：回调地址是本机服务的回环地址，经远程访问时为 false。 */
+  login: boolean
 }
 export function loadMcp(): Promise<McpPayload> {
   return client.api<McpPayload>('/api/mcp')
@@ -999,6 +1010,23 @@ export function importMcp(
     body: JSON.stringify({ path }),
   })
 }
+/** 开始登录一个 MCP 服务，返回授权地址。令牌在授权完成后由本机服务保存，完成时服务端发出 `mcp.changed`。 */
+export async function startMcpLogin(name: string): Promise<string> {
+  try {
+    const { url } = await client.api<{ url: string }>(
+      `/api/mcp/${encodeURIComponent(name)}/login`,
+      { method: 'POST' },
+    )
+    return url
+  } catch (e) {
+    throw new Error(explainApiError(e, '登录失败'))
+  }
+}
+
+export function logoutMcp(name: string): Promise<{ ok: boolean }> {
+  return scheduleWrite(`/api/mcp/${encodeURIComponent(name)}/logout`, { method: 'POST' })
+}
+
 /** 从指定层的 mcp.json 中删除一个 server 并刷新连接。 */
 export function deleteMcp(name: string, scope: Scope): Promise<{ ok: boolean }> {
   return scheduleWrite(`/api/mcp/${encodeURIComponent(name)}?scope=${scope}`, {

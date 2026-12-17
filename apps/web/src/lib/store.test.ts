@@ -4249,6 +4249,13 @@ describe('读取配置后模型目录随之重新计算', () => {
   })
 })
 
+/** 原始失败形状：MCP 服务的登录在浏览器中完成，设置页仍显示「登录」，重新打开设置才更新。 */
+test('收到 mcp.changed 后列出 MCP 服务的页面重新读取', () => {
+  const before = extensionsRevision()
+  applyEvent({ seq: 9002, at: 0, event: { type: 'mcp.changed' } } as never)
+  expect(extensionsRevision()).toBe(before + 1)
+})
+
 /**
  * 工具卡的实时输出（`store/events/tools.ts` 的 `tool.delta`）。
  *

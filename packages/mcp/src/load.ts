@@ -15,6 +15,7 @@ import {
 } from './client.ts'
 import { specFor, toolName, toolNamePrefix } from './register.ts'
 import { resourceToolsFor } from './resources.ts'
+import { McpLoginRequiredError } from './transport.ts'
 
 export interface LoadedServer {
   name: string
@@ -36,8 +37,8 @@ export interface LoadedServer {
 
 export interface McpRegistry {
   servers: LoadedServer[]
-  /** 无法连接或握手失败的 server，界面需要显示。 */
-  failures: { server: string; reason: string }[]
+  /** 无法连接或握手失败的 server，界面需要显示。`login`：该 HTTP 服务要求 OAuth 登录（`McpLoginRequiredError`）。 */
+  failures: { server: string; reason: string; login?: true }[]
   /**
    * 产出的工具规格（名称含 `mcp__` 前缀）。与插件相同，只产出、不注册：
    * 注册由会话自行完成，扩展因此可以按工作区缓存，无需每条消息重新连接 server。
@@ -145,6 +146,7 @@ export async function loadMcpServers(
             : err instanceof Error
               ? err.message
               : String(err),
+          login: !options.signal?.aborted && err instanceof McpLoginRequiredError,
         }
       } finally {
         options.signal?.removeEventListener('abort', abort)
@@ -154,7 +156,11 @@ export async function loadMcpServers(
 
   for (const item of loaded) {
     if (!item.ok) {
-      out.failures.push({ server: item.name, reason: item.reason })
+      out.failures.push({
+        server: item.name,
+        reason: item.reason,
+        ...(item.login ? { login: true as const } : {}),
+      })
       continue
     }
     const seen = new Set(out.toolSpecs.map((s) => s.name))

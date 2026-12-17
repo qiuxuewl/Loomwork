@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./oauth.test-helper": "./src/oauth/oauth.test-helper.ts"
   },
   "dependencies": {
     "@qywork/agent": "workspace:*",

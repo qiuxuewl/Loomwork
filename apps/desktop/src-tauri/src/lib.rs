@@ -681,6 +681,29 @@ fn desktop_open_settings(app: AppHandle, grant: String) -> Result<(), String> {
     }
 }
 
+/// 在系统的默认浏览器中打开一个网页地址。MCP 服务的 OAuth 授权页经由此处打开：授权须在用户自己的浏览器中完成，
+/// 内置浏览器的页可由模型操作。
+///
+/// 只接受 http 与 https 地址（`web_url`）：其他 scheme 由系统交给对应的处理程序，允许 WebView 传入任意 URL
+/// 等于允许它启动任意 URL scheme 的处理程序。
+#[tauri::command]
+fn open_external(app: AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let url = web_url(&url)?;
+    app.opener()
+        .open_url(url.as_str(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+/// 解析一个 http 或 https 地址；其他 scheme 与无法解析的地址返回错误。
+fn web_url(raw: &str) -> Result<tauri::Url, String> {
+    let url = tauri::Url::parse(raw).map_err(|e| format!("地址无效：{e}"))?;
+    match url.scheme() {
+        "http" | "https" => Ok(url),
+        other => Err(format!("只能打开 http 或 https 地址，收到 {other}")),
+    }
+}
+
 /// 记录最后打开的项目。
 ///
 /// 该 IPC 只做路径校验与落盘。不要在此加入递归文件监听：Web 端没有
@@ -816,6 +839,7 @@ pub fn run() {
             reveal_workspace,
             reveal_file,
             desktop_open_settings,
+            open_external,
             remember_workspace,
             window_minimize,
             window_toggle_maximize,
@@ -1032,5 +1056,21 @@ mod tests {
         drop(again_lock);
         drop(second_lock);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod open_external_tests {
+    use super::web_url;
+
+    /// 系统浏览器只打开网页地址：`file:` 与其他 scheme 由系统交给对应的处理程序。
+    #[test]
+    fn only_web_addresses_reach_the_system_browser() {
+        assert!(web_url("https://auth.example.com/authorize?client_id=a&state=b").is_ok());
+        assert!(web_url("http://127.0.0.1:7717/internal/mcp-oauth/callback").is_ok());
+        assert!(web_url("file:///C:/Windows/System32/calc.exe").is_err());
+        assert!(web_url("ms-settings:privacy").is_err());
+        assert!(web_url("javascript:alert(1)").is_err());
+        assert!(web_url("auth.example.com/authorize").is_err());
     }
 }

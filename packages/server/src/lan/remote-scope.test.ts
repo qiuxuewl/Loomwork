@@ -7,6 +7,8 @@
  *   远程请求不能修改指向本机要执行的程序或命令的字段（`REMOTE_FIXED_FIELDS`），不能改变沿用已保存凭证的接口地址。
  * - 远程请求不能写入全局层的 MCP 配置，写入项目层的条目不记为已确认（`../api/mcp.ts`、`runtime` 的 `mergeMcpServers`），
  *   不能安装插件（`../api/plugins.ts`）。
+ * - MCP 服务的 OAuth 登录：远程监听器不提供授权回调，远程请求不能登录或退出登录；主监听器的回调不校验本机接口令牌，
+ *   按 `state` 判定（`../api/mcp.ts` 的 `MCP_OAUTH_CALLBACK`、`server.ts` 的分派）。
  * 是否为远程请求只由 `server.ts` 的远程监听器传入（`ApiDeps.caller`）。
  *
  * 监听器绑定回环地址（`ServeOptions.lanHost`），设备经配对码取得设备令牌后按局域网设备访问。
@@ -335,6 +337,34 @@ describe('远程请求不能写入的配置', () => {
       )
       expect((await loadConfig()).lanAccess).toEqual(before)
     }
+  })
+
+  /**
+   * 授权回调是主监听器上的回环地址：设备打开授权页时回调落在设备自身，远程监听器上提供该路径只会使经隧道到达的
+   * 请求绕过本机接口令牌。
+   */
+  test('MCP 登录：远程监听器不提供授权回调，远程请求不能登录；主监听器的回调按 state 判定', async () => {
+    const callback = '/internal/mcp-oauth/callback?code=c&state=forged'
+    expect((await fetch(lan(callback))).status).toBe(404)
+    const remoteLogin = await fetch(lan(`/api/mcp/docs/login?ws=${ws}`), {
+      method: 'POST',
+      headers: device(),
+    })
+    expect(remoteLogin.status).toBe(403)
+    const listed = (await (
+      await fetch(lan(`/api/mcp?ws=${ws}`), { headers: device() })
+    ).json()) as {
+      login: boolean
+    }
+    expect(listed.login).toBe(false)
+    const localListed = (await (
+      await fetch(main(`/api/mcp?ws=${ws}`), { headers: local() })
+    ).json()) as { login: boolean }
+    expect(localListed.login).toBe(true)
+
+    const page = await fetch(main(callback))
+    expect(page.status).toBe(400)
+    expect(await page.text()).toContain('登录请求无效或已过期')
   })
 
   /** 原始失败形状：设备上传一个附件作为 MCP 配置并导入全局层，其中的命令随即在本机启动，吊销设备后仍在全局配置中。 */
