@@ -83,8 +83,12 @@ function retryClock() {
   activeClock = clock
   return clock
 }
-/** 被限流、请求未发出或上传暂时不可用后的五次等待：与对话请求的重发相同，4 秒起每次加倍，不超过 60 秒。 */
-const BACKOFF = [4_000, 8_000, 16_000, 32_000, 60_000] as const
+/**
+ * 被限流、请求未发出或上传暂时不可用后的五次等待：与对话请求的重发相同（core 的 `resendDelay`），4 秒起每次加倍，不超过 30 秒。
+ * 必须与该上限一致：写成 32、60 秒时，第四次等待在推进到「差 1 毫秒」之前已经结束，`elapse` 的断言是否成立取决于
+ * 本机请求能否在让出的若干轮内完成，负载下间歇失败。
+ */
+const BACKOFF = [4_000, 8_000, 16_000, 30_000, 30_000] as const
 const BACKOFF_EXHAUSTED = '；已自动重试 5 次，仍失败'
 async function failure(work: Promise<unknown>): Promise<MediaError> {
   try {
