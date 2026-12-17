@@ -36,7 +36,7 @@ const chapterAction = (title: string) => ({
   target: null,
 })
 
-test('章节调用显示为带标题的分隔线，摘要在悬停 title 中；失败的调用按通用卡片显示，不并入工具组', async () => {
+test('章节调用显示为带标题的分隔线，摘要在悬停提示中；失败的调用按通用卡片显示，不并入工具组', async () => {
   const { render } = await import('solid-js/web')
   const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
   const read = (id: string, path: string) => ({
@@ -79,7 +79,7 @@ test('章节调用显示为带标题的分隔线，摘要在悬停 title 中；�
     expect(dividers).toHaveLength(1)
     expect(dividers[0]!.dataset.turn).toBe('st_c1')
     expect(dividers[0]!.textContent).toBe('登录缺陷修复')
-    expect(dividers[0]!.getAttribute('title')).toBe('修改校验逻辑')
+    expect(dividers[0]!.getAttribute('data-tip')).toBe('修改校验逻辑')
     // 分隔线位于两组工具之间，自身不是折叠条目。
     expect(dividers[0]!.previousElementSibling?.classList.contains('fold')).toBe(true)
     expect(dividers[0]!.querySelector('.fold')).toBeNull()

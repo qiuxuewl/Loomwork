@@ -249,7 +249,7 @@ export function archiveConversation(store: Store, id: ConversationId): boolean {
 }
 
 /**
- * 恢复一条已归档的会话：清除归档标记，会话按 `updated_at` 回到列表中原来的位置。
+ * 恢复一条已归档的会话：清除归档标记，会话按 `updated_at` 排回列表。
  * 未归档的会话不变。返回恢复后的一行；null 表示会话不存在。
  */
 export function unarchiveConversation(
