@@ -647,7 +647,7 @@ sidecar 这一步拦截的是只在打包时才暴露的失败（例如 Bun 升�
   含通配符的路径词与复制命令的来源另与凭证文件的位置逐段比较（`reachesCredentialFile`，按目录名推出的位置
   须实际存在）；文件工具按解析出的真实路径判定，
   经符号链接或目录联接指向凭证文件的路径同样拒绝，`grep` 遍历目录时逐个文件判定。
-  全局数据目录中的 `config.json` 与 `mcp.json` 按该目录的实际位置判定（`globalScopeRoot`，含 `QYWORK_HOME`
+  全局数据目录中的 `config.json`、`mcp.json` 与 `mcp-oauth.json`（MCP 服务经 OAuth 登录取得的令牌）按该目录的实际位置判定（`globalScopeRoot`，含 `QYWORK_HOME`
   与其真实路径），命令中以 `$QYWORK_HOME` 等环境变量写法引用时同样拒绝。
   有内核沙箱的平台上，沙箱屏蔽的凭证目录文件工具同样不可读；其中的技能目录与会话附件两侧都可读：
   文件工具的只读根（`readOnlyRoots`）与沙箱恢复读取的路径是同一份清单（tools `commandPolicy`）。
@@ -684,8 +684,8 @@ sidecar 这一步拦截的是只在打包时才暴露的失败（例如 Bun 升�
   Bun 中删除 `process.env` 的键之后，不传 `env` 启动的子进程仍取得原值。
   上次退出的信息（含 stderr 尾部）随同一行交付。
   全局数据目录（`~/.qywork/`，设置 `QYWORK_HOME` 时为该目录：明文 key、权限模式、会话历史）在 `auto` 下：
-  两侧的写入由同一个位置判定（家目录与全局数据目录中）拦截；两侧的读取只拦截凭证文件 `config.json` 与
-  `mcp.json`（同一个 `mentionsCredentialFile`），目录中的其余文件（包括会话账本）可读。Linux 与 macOS 上
+  两侧的写入由同一个位置判定（家目录与全局数据目录中）拦截；两侧的读取只拦截凭证文件 `config.json`、
+  `mcp.json` 与 `mcp-oauth.json`（同一个 `mentionsCredentialFile`），目录中的其余文件（包括会话账本）可读。Linux 与 macOS 上
   内核沙箱另外屏蔽整个全局数据目录（按实际位置，`~/.qywork` 同时保留在清单中），文件工具的读取随之拒绝；
   其中的工作区（默认工作区位于 `workspaces/`）保持可见：屏蔽目录中有可写根时，屏蔽排在可写根之前
   （`sandbox.ts` 的 `splitMasks`），顺序相反时该工作区中的每条命令都无法启动。
