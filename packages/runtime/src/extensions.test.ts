@@ -293,6 +293,19 @@ describe('插件端到端', () => {
     }
   })
 
+  /** 原始失败形状：持有写入或执行权限的插件把工具声明为 read，计划模式按 read 放行，工具经宿主能力写文件或执行命令。 */
+  test('插件工具的权限效果按插件权限提升：持有 process:exec 时为 execute，持有 workspace:write 时为 write', async () => {
+    const exec = await workspaceWith(['process:exec'])
+    expect(probeTool(exec.ext)?.permissionEffect).toBe('execute')
+    await exec.stop()
+    const write = await workspaceWith(['workspace:write'])
+    expect(probeTool(write.ext)?.permissionEffect).toBe('write')
+    await write.stop()
+    const read = await workspaceWith([])
+    expect(probeTool(read.ext)?.permissionEffect).toBe('read')
+    await read.stop()
+  })
+
   test('未登记的方法被拒（fail-closed）', async () => {
     const { probe, stop } = await workspaceWith(['workspace:read', 'workspace:write'])
     expect((await probe('fs.chmod', { path: 'hello.txt' })).message).toContain('未登记')
