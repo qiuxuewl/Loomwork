@@ -1,5 +1,5 @@
 /**
- * 覆盖 `gh/pull-request.ts`：gh 不可用时的形状、`gh pr view` 输出的解析（检查分档）、当前分支没有 PR 时
+ * 覆盖 `gh/pull-request.ts`：仓库没有远程或 gh 不可用时的形状、`gh pr view` 输出的解析（检查分档）、当前分支没有 PR 时
  * 能否创建（默认分支上不能）、其他错误原样返回、`gh pr create` 的参数与输出解析，以及 gh 所用环境保留登录信息的位置。
  *
  * gh 一律由注入的执行函数代替，不访问 GitHub；判定分支的部分使用临时 git 仓库。
@@ -34,14 +34,24 @@ function fakeGh(answers: Record<string, RunResult>): GhRun & { calls: string[][]
   return Object.assign(run, { calls })
 }
 
-async function repoOn(branch: string, originHead: string | null): Promise<string> {
+async function repoOn(branch: string, originHead: string | null, remote = true): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'qy-gh-'))
   const sh = (...args: string[]) => Bun.spawnSync(['git', ...args], { cwd: dir })
   sh('init', '-q', '-b', branch, '.')
+  if (remote) sh('remote', 'add', 'origin', 'https://example.com/team/repo.git')
   if (originHead)
     sh('symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${originHead}`)
   return dir
 }
+
+/** 原始失败形状：没有远程的仓库中 gh 以「no git remotes found」失败，PR 一栏显示这条错误。 */
+test('仓库没有远程时返回不可用，不调用 gh', async () => {
+  const gh = fakeGh({})
+  expect(await pullRequestState(await repoOn('main', null, false), CONFIG, gh)).toEqual({
+    available: false,
+  })
+  expect(gh.calls).toEqual([])
+})
 
 test('gh 未登录或未安装时只返回不可用，不再调用其他子命令', async () => {
   const gh = fakeGh({

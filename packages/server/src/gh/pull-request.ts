@@ -8,7 +8,14 @@
  */
 
 import type { QyConfig } from '@qywork/runtime'
-import { currentBranch, gitEnv, originDefaultBranch, type RunResult, runProgram } from '../git.ts'
+import {
+  currentBranch,
+  git,
+  gitEnv,
+  originDefaultBranch,
+  type RunResult,
+  runProgram,
+} from '../git.ts'
 
 /** 以给定参数执行 gh。测试注入替代实现，不访问 GitHub。 */
 export type GhRun = (args: string[], cwd: string) => Promise<RunResult>
@@ -44,7 +51,7 @@ export interface PullRequest {
 }
 
 /**
- * PR 一栏的数据。`available: false`：未安装 gh 或未登录（`gh auth status` 退出码不为 0），界面不显示该栏。
+ * PR 一栏的数据。`available: false`：仓库没有远程、未安装 gh 或未登录（`gh auth status` 退出码不为 0），界面不显示该栏。
  * `canCreate`：当前分支没有 PR，且不是 origin 的默认分支（默认分支上 `gh pr create` 必然失败）。
  */
 export type PullRequestState =
@@ -110,6 +117,9 @@ export async function pullRequestState(
   config: QyConfig,
   run: GhRun = ghRunner(config),
 ): Promise<PullRequestState> {
+  // 没有远程的仓库不可能有 PR：不判定时 gh 以「no git remotes found」失败，界面显示一条错误而不是隐藏该栏。
+  const remotes = await git(cwd, ['remote'], config)
+  if (!remotes.ok || remotes.out.trim() === '') return { available: false }
   if ((await run(['auth', 'status'], cwd)).code !== 0) return { available: false }
   const view = await run(['pr', 'view', '--json', 'number,url,state,title,statusCheckRollup'], cwd)
   if (view.code === 0) return { available: true, pr: pullRequestOf(view.out), canCreate: false }
