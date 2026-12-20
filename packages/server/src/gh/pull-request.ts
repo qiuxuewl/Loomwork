@@ -98,15 +98,21 @@ function checkOf(item: Record<string, unknown>): PullRequestCheck {
 }
 
 function pullRequestOf(json: string): PullRequest {
-  const raw = JSON.parse(json) as Record<string, unknown>
-  const state = String(raw.state).toLowerCase()
+  const raw: unknown = JSON.parse(json)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('unexpected gh pr view payload')
+  }
+  const obj = raw as Record<string, unknown>
+  const state = String(obj.state).toLowerCase()
   return {
-    number: Number(raw.number),
-    title: String(raw.title ?? ''),
-    url: String(raw.url ?? ''),
+    number: Number(obj.number),
+    title: String(obj.title ?? ''),
+    url: String(obj.url ?? ''),
     state: state === 'merged' || state === 'closed' ? state : 'open',
-    checks: Array.isArray(raw.statusCheckRollup)
-      ? raw.statusCheckRollup.map((c) => checkOf(c as Record<string, unknown>))
+    checks: Array.isArray(obj.statusCheckRollup)
+      ? obj.statusCheckRollup
+          .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+          .map(checkOf)
       : [],
   }
 }
@@ -122,7 +128,13 @@ export async function pullRequestState(
   if (!remotes.ok || remotes.out.trim() === '') return { available: false }
   if ((await run(['auth', 'status'], cwd)).code !== 0) return { available: false }
   const view = await run(['pr', 'view', '--json', 'number,url,state,title,statusCheckRollup'], cwd)
-  if (view.code === 0) return { available: true, pr: pullRequestOf(view.out), canCreate: false }
+  if (view.code === 0) {
+    try {
+      return { available: true, pr: pullRequestOf(view.out), canCreate: false }
+    } catch {
+      return { available: true, error: 'gh 返回的 PR 信息无法解析' }
+    }
+  }
   if (!NO_PULL_REQUEST.test(view.err)) {
     return { available: true, error: view.err.trim() || `gh 以退出码 ${view.code} 结束` }
   }

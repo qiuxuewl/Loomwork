@@ -2835,6 +2835,50 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
     usage: null,
   }
 
+  /**
+   * 历史页在请求开始时可能落后于实时流。相同 text step 的正文只追加，合并时须保留较长的实时值。
+   */
+  test('重新获取期间的旧历史正文快照不覆盖同一 text step 的实时尾部', async () => {
+    setState({ activeConversation: 'cv_1', busyConversations: ['cv_1'] })
+    freshView('cv_1')
+    applyEvent({
+      seq: 10,
+      at: 0,
+      conversationId: 'cv_1',
+      event: {
+        type: 'text.delta',
+        runId: 'rn_1',
+        stepId: 'st_1',
+        delta: '已经生成的完整正文',
+        at: 2,
+      },
+    } as never)
+    flushPace()
+    expect(viewOf('cv_1').transcript.find((item) => item.id === 'st_1')?.text).toBe(
+      '已经生成的完整正文',
+    )
+
+    stub(
+      [
+        {
+          id: 'st_1',
+          seq: 1,
+          kind: 'text',
+          content: '已经生成的',
+          payload: null,
+          status: 'done',
+          createdAt: 2,
+        },
+      ],
+      [interruptedRun],
+    )
+    await reloadActiveConversation()
+
+    expect(viewOf('cv_1').transcript.find((item) => item.id === 'st_1')?.text).toBe(
+      '已经生成的完整正文',
+    )
+  })
+
   /** 刷新之后由 step payload 还原：实时事件只存在于连接期间。 */
   test('图片未送达的工具 step 刷新后仍带标记', async () => {
     setState({ activeConversation: 'cv_1', busyConversations: [] })

@@ -9,7 +9,7 @@
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { globalScopeRoot } from '@qywork/agent'
-import type { ConversationId } from '@qywork/core'
+import { type ConversationId, log } from '@qywork/core'
 import { getConversation, type Store } from '@qywork/store'
 
 /**
@@ -64,25 +64,41 @@ export function stripPurgeBlocks(text: string): string {
   return text.replace(PURGE_BLOCK, '')
 }
 
-let excludeCache: { mtimeMs: number; ids: ReadonlySet<string> } | null = null
+let excludeCache: {
+  mtimeMs: number
+  ctimeMs: number
+  size: number
+  ids: ReadonlySet<string>
+} | null = null
 
 /**
  * 不注入插件内容会话的 id 集合。文件缺失、损坏或形状不符时返回空集：
  * 「全部注入」与没有这个文件时的行为逐字节一致，读取失败不阻断对话。
  *
- * 按 mtime 缓存：同一轮内多次读取（系统提示、重申、每轮提醒）只解析一次，
- * 插件修改后下一轮即生效。
+ * 按 mtimeMs、ctimeMs 与 size 缓存：同一轮内多次读取（系统提示、重申、每轮提醒）只解析一次，
+ * 同一毫秒内连续改写也能及时失效，插件修改后下一轮即生效。
  */
 export function excludedSessions(): ReadonlySet<string> {
   const path = join(instructionsDir(), EXCLUDED_SESSIONS_FILE)
   let mtimeMs: number
+  let ctimeMs: number
+  let size: number
   try {
-    mtimeMs = statSync(path).mtimeMs
+    const stat = statSync(path)
+    mtimeMs = stat.mtimeMs
+    ctimeMs = stat.ctimeMs
+    size = stat.size
   } catch {
     excludeCache = null
     return NO_SESSIONS
   }
-  if (excludeCache?.mtimeMs === mtimeMs) return excludeCache.ids
+  if (
+    excludeCache?.mtimeMs === mtimeMs &&
+    excludeCache.ctimeMs === ctimeMs &&
+    excludeCache.size === size
+  ) {
+    return excludeCache.ids
+  }
   let ids: ReadonlySet<string> = NO_SESSIONS
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
@@ -91,11 +107,19 @@ export function excludedSessions(): ReadonlySet<string> {
     if (Array.isArray(raw)) {
       const list = raw.filter((id): id is string => typeof id === 'string' && id.length > 0)
       ids = list.length ? new Set(list) : NO_SESSIONS
+    } else {
+      log.warn('instructions', '排除名单格式无效（sessions 须为数组），本轮按全部注入处理', {
+        path,
+      })
     }
-  } catch {
+  } catch (err) {
+    log.warn('instructions', '排除名单无法解析，本轮按全部注入处理', {
+      path,
+      error: err instanceof Error ? err.message : String(err),
+    })
     ids = NO_SESSIONS
   }
-  excludeCache = { mtimeMs, ids }
+  excludeCache = { mtimeMs, ctimeMs, size, ids }
   return ids
 }
 

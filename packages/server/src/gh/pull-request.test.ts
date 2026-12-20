@@ -194,3 +194,17 @@ test('gh 所用的环境保留配置目录的位置，剥离 GH_TOKEN', () => {
     }
   }
 })
+
+test('gh pr view 退出码为 0 但输出不是有效 JSON 对象时返回错误而不是抛异常', async () => {
+  const dir = await repoOn('feat', null)
+  const badJson = fakeGh({ 'auth status': ok(), 'pr view': ok('not json') })
+  expect(await pullRequestState(dir, CONFIG, badJson)).toEqual({
+    available: true,
+    error: 'gh 返回的 PR 信息无法解析',
+  })
+  const arrayJson = fakeGh({ 'auth status': ok(), 'pr view': ok('[]') })
+  expect(await pullRequestState(dir, CONFIG, arrayJson)).toEqual({
+    available: true,
+    error: 'gh 返回的 PR 信息无法解析',
+  })
+})

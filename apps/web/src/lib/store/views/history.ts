@@ -156,11 +156,17 @@ export function latestCompaction(
 
 function mergeHistoryItems(items: TranscriptItem[], current: TranscriptItem[]): TranscriptItem[] {
   const byId = new Map(current.map((item) => [item.id, item]))
-  const merged = items.map((item) =>
-    item.compaction
-      ? { ...item, compaction: latestCompaction(byId.get(item.id)?.compaction, item.compaction) }
-      : item,
-  )
+  const merged = items.map((item) => {
+    const live = byId.get(item.id)
+    if (item.kind === 'text' && live?.kind === 'text') {
+      // 历史请求与实时流并行时，账本快照可能少了刚到达的正文尾部；text step 只会追加，保留较长的一份。
+      return live.text.length > item.text.length ? live : item
+    }
+    if (item.compaction) {
+      return { ...item, compaction: latestCompaction(live?.compaction, item.compaction) }
+    }
+    return item
+  })
   const known = new Set(items.map((item) => item.id))
   return [...merged, ...current.filter((item) => !known.has(item.id))]
 }
